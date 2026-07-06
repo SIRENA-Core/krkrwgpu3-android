@@ -1,26 +1,13 @@
 #include "tjsCommHead.h"
 #include "Platform.h"
 
-#include <filesystem>
-#include <algorithm>
-#include <set>
 #include <fstream>
 
-#include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
-#include <sys/stat.h>
-#include <sys/sysinfo.h>
 #include <sys/time.h>
 
-#include "TVPSystem.h"
-#include "TVPEvent.h"
 #include "TVPMsg.h"
-#include "Random.h"
-#include "RenderManager.h"
-#include "TVPApplication.h"
-
-#include <SDL3/SDL.h>
 
 //---------------------------------------------------------------------------
 // tTVPFileMedia
@@ -204,32 +191,25 @@ void tTVPFileMedia::GetLocalName(ttstr& name)
     name = tmp;
 }
 //---------------------------------------------------------------------------
-
-//---------------------------------------------------------------------------
 iTVPStorageMedia* TVPCreateFileMedia()
 {
     return new tTVPFileMedia;
 }
 //---------------------------------------------------------------------------
 
-tjs_int TVPGetSystemFreeMemory()
+//---------------------------------------------------------------------------
+bool TVP_utime(const char* name, time_t modtime)
 {
-    struct sysinfo info;
-    if (sysinfo(&info) == -1)
-    {
-        return -1;
-    }
-    return (info.freeram * info.mem_unit) / (1024 * 1024);
+    timeval mt[2];
+    mt[0].tv_sec = modtime;
+    mt[0].tv_usec = 0;
+    mt[1].tv_sec = modtime;
+    mt[1].tv_usec = 0;
+    return utimes(name, mt) == 0;
 }
+//---------------------------------------------------------------------------
 
-tjs_int TVPGetSelfUsedMemory()
-{
-    std::ifstream statm{"/proc/self/statm"};
-    tjs_int pages = 0;
-    statm >> pages;
-    return (pages * sysconf(_SC_PAGESIZE)) / (1024 * 1024);
-}
-
+//---------------------------------------------------------------------------
 void TVPGetMemoryInfo(TVPMemoryInfo& m)
 {
     /* to read /proc/meminfo */
@@ -285,177 +265,27 @@ void TVPGetMemoryInfo(TVPMemoryInfo& m)
     }
     fclose(meminfo);
 }
-
-void TVPCheckAndSendDumps(const std::string& dumpdir,
-                          const std::string& packageName,
-                          const std::string& versionStr);
-bool TVPCheckStartupArg()
+tjs_int TVPGetSystemFreeMemory()
 {
-    return false;
+    TVPMemoryInfo m;
+    m.MemFree = 0;
+    TVPGetMemoryInfo(m);
+    return m.MemFree / 1024;
 }
-
-std::vector<std::string> TVPGetDriverPath()
+tjs_int TVPGetSelfUsedMemory()
 {
-    return {"/"};
+    std::ifstream statm{"/proc/self/statm"};
+    tjs_int pages = 0;
+    statm >> pages;
+    return (pages * sysconf(_SC_PAGESIZE)) / (1024 * 1024);
 }
-
-bool TVPCheckStartupPath(const std::string& path)
-{
-    return true;
-}
-
-std::string TVPGetPackageVersionString()
-{
-    return "linux";
-}
-
-void TVPControlAdDialog(int adType, int arg1, int arg2)
-{
-}
-void TVPForceSwapBuffer()
-{
-}
-
-void TVPReleaseFontLibrary();
-void TVPExitApplication(int code)
-{
-    // clear some static data for memory leak detect
-    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
-    if (!TVPIsSoftwareRenderManager())
-        iTVPTexture2D::RecycleProcess();
-
-    exit(code);
-}
-
-bool TVPDeleteFile(const std::string& filename)
-{
-    return unlink(filename.c_str()) == 0;
-}
-
-bool TVPRenameFile(const std::string& from, const std::string& to)
-{
-    tjs_int ret = rename(from.c_str(), to.c_str());
-    return !ret;
-}
-
-bool TVPCopyFolder(const std::string& from, const std::string& to)
-{
-    if (!TVPCheckExistentLocalFolder(to) && !TVPCreateFolders(to))
-    {
-        return false;
-    }
-
-    bool success = true;
-    TVPListDir(from,
-               [&](const std::string& _name, int mask)
-               {
-                   if (_name == "." || _name == "..")
-                       return;
-                   if (!success)
-                       return;
-                   if (mask & S_IFREG)
-                   {
-                       success = TVPCopyFile(from + "/" + _name, to + "/" + _name);
-                   }
-                   else if (mask & S_IFDIR)
-                   {
-                       success = TVPCopyFolder(from + "/" + _name, to + "/" + _name);
-                   }
-               });
-    return success;
-}
-bool TVPCopyFile(const std::string& from, const std::string& to)
-{
-    FILE* fFrom = fopen(from.c_str(), "rb");
-    if (!fFrom)
-    {
-        return TVPCopyFolder(from, to);
-    }
-    FILE* fTo = fopen(to.c_str(), "wb");
-    if (!fTo)
-    {
-        fclose(fFrom);
-        return false;
-    }
-    const int bufSize = 1 * 1024 * 1024;
-    std::vector<char> buffer;
-    buffer.resize(bufSize);
-    size_t index = 0;
-    while ((index = fread(&buffer.front(), 1, bufSize, fFrom)))
-    {
-        fwrite(&buffer.front(), 1, index, fTo);
-    }
-    fclose(fFrom);
-    fclose(fTo);
-    return true;
-}
-
-void TVPProcessInputEvents()
-{
-}
-void TVPShowIME(int x, int y, int w, int h)
-{
-}
-void TVPHideIME()
-{
-}
-
 void TVPRelinquishCPU()
 {
     sched_yield();
 }
+//---------------------------------------------------------------------------
 
-tjs_uint32 TVPGetRoughTickCount32()
-{
-    tjs_uint32 uptime = 0;
-    struct timespec on;
-    if (clock_gettime(CLOCK_MONOTONIC, &on) == 0)
-        uptime = on.tv_sec * 1000 + on.tv_nsec / 1000000;
-    return uptime;
-}
-
-void TVPPrintLog(const char* str)
-{
-    printf("%s", str);
-}
-
-bool TVP_stat(const char* name, tTVP_stat& s)
-{
-    struct stat t;
-    // static_assert(sizeof(t.st_size) == 4, "");
-    static_assert(sizeof(t.st_size) == 8, "");
-    bool ret = !stat(name, &t);
-    s.tvp_mode = t.st_mode;
-    s.tvp_size = t.st_size;
-    s.tvp_atime = t.st_atim.tv_sec;
-    s.tvp_mtime = t.st_mtim.tv_sec;
-    s.tvp_ctime = t.st_ctim.tv_sec;
-    return ret;
-}
-
-bool TVP_utime(const char* name, time_t modtime)
-{
-    timeval mt[2];
-    mt[0].tv_sec = modtime;
-    mt[0].tv_usec = 0;
-    mt[1].tv_sec = modtime;
-    mt[1].tv_usec = 0;
-    return utimes(name, mt) == 0;
-}
-
-void TVPSendToOtherApp(const std::string& filename)
-{
-}
-
-tTVPMemoryStream* GetResourceStream(const ttstr& filename)
-{
-    tTJSBinaryStream* tmp = TVPCreateBinaryStreamForRead(ExePath() + ttstr("/") + filename, 0);
-    tTVPMemoryStream* ret = new tTVPMemoryStream(nullptr, tmp->GetSize());
-    tmp->ReadBuffer(ret->GetInternalBuffer(), tmp->GetSize());
-    delete tmp;
-    return ret;
-}
-
+//---------------------------------------------------------------------------
 void TVPPreNormalizeStorageName(ttstr& name)
 {
     // if the name is an OS's native expression, change it according
@@ -472,3 +302,4 @@ void TVPPreNormalizeStorageName(ttstr& name)
         }
     }
 }
+//---------------------------------------------------------------------------
