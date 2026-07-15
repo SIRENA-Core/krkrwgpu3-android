@@ -13,7 +13,7 @@
 
 #include <map>
 #include <vector>
-#ifdef __EMSCRIPTEN__
+#ifdef _KRKRSDL3_EMSCRIPTEN
 #include <emscripten.h>
 #endif
 
