@@ -1604,11 +1604,19 @@ void emoteengine::progress(float tick, std::vector<emoteRender>& renderList, emo
 
     // 初始 _mainMotionRef
     if (_mainmotion == nullptr)
+    {
+        if (_mainMotionRef)
+        {
+            delete _mainMotionRef;
+            _mainMotionRef = nullptr;
+        }
         return;
-    if (_mainMotionRef == nullptr)
+    }
+    if (_mainMotionRef == nullptr || _mainMotionRef->currentMotion != _mainmotion)
+    {
+        delete _mainMotionRef;
         _mainMotionRef = new emotemotionref(_mainmotion, this);
-    if (_mainMotionRef->currentMotion != _mainmotion)
-        _mainMotionRef->currentMotion = _mainmotion;
+    }
 
     // progress
     _mainMotionRef->progress(tick, renderList, lim);

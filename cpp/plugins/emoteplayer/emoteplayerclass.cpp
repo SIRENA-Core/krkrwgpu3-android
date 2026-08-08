@@ -627,6 +627,11 @@ void EmotePlayer::unserialize(tTJSVariant data)
 }
 void EmotePlayer::play(tTJSString name, int flag)
 {
+    // stop() is a playback state, not a permanent lifetime state.  Several games reuse the
+    // same Player for consecutive splash/CG motions; leaving this latched makes every later
+    // progress() a no-op and produces a timed black screen until the script moves on.
+    _isStop = false;
+
     if (emtEngine._mainfile != nullptr && !isMotion) // motionKey的启动模式
     {
         // motion
@@ -819,6 +824,13 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr)
     {
         ResetDrawArea(ths->GetWidth(), ths->GetHeight());
+        if (!emtEngine.hasRenderState())
+        {
+            // progress() can run once before the target layer has established its draw area.
+            // Build the initial motion state here so the first visible draw is not transparent.
+            std::vector<emoteRender> initialRender(1, _renderMethod);
+            emtEngine.progress(std::max<tjs_real>(clockPassed, 0.0), initialRender, _limitArea);
+        }
         if (TVPSettings.renderer == "opengl")
         {
             if (withoutAdaptor)
@@ -952,7 +964,6 @@ void EmotePlayer::skipToSync()
     {
         clockPassed = emtEngine._mainfile->getSyncTime();
     }
-    TVPConsoleLog("EmotePlayer::skipToSync TODO");
 }
 void EmotePlayer::pass()
 {
@@ -963,7 +974,6 @@ void EmotePlayer::stop()
     _isStop = true;
     _playing = false;
     _allplaying = false;
-    TVPConsoleLog("EmotePlayer::stop TODO");
 }
 void EmotePlayer::playTimeline(tTJSString name, tjs_int flags)
 {

@@ -167,6 +167,7 @@ namespace emoteplayer
         float _zMax = 0.0f;
 
         ~emoteengine();
+        bool hasRenderState() const { return _mainMotionRef != nullptr; }
 
         // progress/draw接口(替代_mainMotionRef)
         void progress(float tick, std::vector<emoteRender>& renderList, emotelimit lim);
