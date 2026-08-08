@@ -31,7 +31,6 @@
 static iTJSDispatch2* g_allBitmaps = nullptr;     // 数组
 static iTJSDispatch2* g_itemMap = nullptr;        // 字典
 static iTJSDispatch2* g_defaultStyles = nullptr;  // 字典
-static iTJSDispatch2* g_win32DialogClass = nullptr; // 原生类强引用，用于加载前自愈
 static bool           g_modeless = false;         // modeless 标志（桩）
 
 static void EnsureSharedObjects()
@@ -43,7 +42,6 @@ static void EnsureSharedObjects()
 
 static void ReleaseSharedObjects()
 {
-    if (g_win32DialogClass) { g_win32DialogClass->Release(); g_win32DialogClass = nullptr; }
     if (g_allBitmaps) { g_allBitmaps->Release(); g_allBitmaps = nullptr; }
     if (g_itemMap) { g_itemMap->Release(); g_itemMap = nullptr; }
     if (g_defaultStyles) { g_defaultStyles->Release(); g_defaultStyles = nullptr; }
@@ -469,11 +467,9 @@ NCB_REGISTER_CLASS(WIN32Dialog)
     NCB_SUBCLASS(Blob, Blob);
 
     // 必需成员（属性）
-    // 这三个对象由 WIN32DialogEX 通过 global.WIN32Dialog.xxx 在类体中读取，
-    // 必须注册为类静态属性；flag=0 只会把属性暴露给实例。
-    NCB_PROPERTY_RAW_CALLBACK_RO(itemMap, &getItemMapCB, TJS_STATICMEMBER);
-    NCB_PROPERTY_RAW_CALLBACK_RO(allBitmaps, &getAllBitmapsCB, TJS_STATICMEMBER);
-    NCB_PROPERTY_RAW_CALLBACK_RO(DefaultStyles, &getDefaultStylesCB, TJS_STATICMEMBER);
+    NCB_PROPERTY_RAW_CALLBACK_RO(itemMap, &getItemMapCB, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(allBitmaps, &getAllBitmapsCB, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(DefaultStyles, &getDefaultStylesCB, 0);
 
     // 资源 / 模板 / 生命周期
     NCB_METHOD_RAW_CALLBACK(loadResource, &loadResourceCB, 0);
@@ -895,9 +891,6 @@ static void PostRegistCallback()
             if (d.Type() == tvtObject)
             {
                 iTJSDispatch2* cls = d.AsObjectNoAddRef();
-                if (g_win32DialogClass) g_win32DialogClass->Release();
-                g_win32DialogClass = cls;
-                g_win32DialogClass->AddRef();
                 static const tjs_char* members[] = {TJS_N("Header"), TJS_N("Items"),
                                                     TJS_N("Bitmap"), TJS_N("SolidBrush"),
                                                     TJS_N("DrawItem"), TJS_N("Notify"),
@@ -948,45 +941,6 @@ static void PostRegistCallback()
     WIN32DIALOG_LOGI("PostRegist diagnostic end");
 
     TVPExecuteExpression(Win32DialogPreScript);
-}
-
-// 某些游戏会在启动脚本期间替换全局 WIN32Dialog。system/win32dialog.tjs
-// 随后又把它当作原生插件类使用，并立即读取 Header/Items；此时应恢复我们
-// 注册的原生类。只在当前对象缺少必需成员时恢复，保留实现完整的游戏自定义类。
-void TVPEnsureWin32DialogClass()
-{
-    if (!g_win32DialogClass) return;
-
-    iTJSDispatch2* global = TVPGetScriptDispatch();
-    if (!global) return;
-
-    bool valid = false;
-    iTJSDispatch2* currentClass = nullptr;
-    tTJSVariant current;
-    if (TJS_SUCCEEDED(global->PropGet(0, TJS_N("WIN32Dialog"), 0, &current, global)) &&
-        current.Type() == tvtObject)
-    {
-        iTJSDispatch2* cls = current.AsObjectNoAddRef();
-        currentClass = cls;
-        tTJSVariant header, items;
-        valid = TJS_SUCCEEDED(cls->PropGet(TJS_MEMBERMUSTEXIST, TJS_N("Header"), 0,
-                                           &header, cls)) &&
-                TJS_SUCCEEDED(cls->PropGet(TJS_MEMBERMUSTEXIST, TJS_N("Items"), 0,
-                                           &items, cls));
-    }
-
-    WIN32DIALOG_LOGI("ensure before script: current=%p native=%p valid=%d",
-                     (void*)currentClass, (void*)g_win32DialogClass, (int)valid);
-
-    if (!valid)
-    {
-        tTJSVariant nativeClass(g_win32DialogClass, g_win32DialogClass);
-        tjs_error er = global->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP,
-                                       TJS_N("WIN32Dialog"), 0, &nativeClass, global);
-        WIN32DIALOG_LOGI("restored native WIN32Dialog before script load, PropSet=%d", (int)er);
-    }
-
-    global->Release();
 }
 
 static void PreUnregistCallback()

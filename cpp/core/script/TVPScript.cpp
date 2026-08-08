@@ -843,15 +843,28 @@ void TVPExecuteStorage(const ttstr& name,
         TVPThrowInternalError;
 
 #ifdef _KRKRSDL3_ANDROID
-    extern void TVPEnsureWin32DialogClass();
     // 诊断：打印 win32dialog.tjs 的实际加载路径（区分根目录明文版 vs xp3 内字节码版）
     if (name == TJS_N("win32dialog.tjs"))
     {
-        // 游戏脚本可能在启动阶段覆盖插件类；在字节码读取 Header/Items 前自愈。
-        TVPEnsureWin32DialogClass();
         ttstr ph(TVPSearchPlacedPath(name));
         __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd",
                             "loading win32dialog.tjs place=%s", ph.AsStdString().c_str());
+        // 执行前检查全局 WIN32Dialog 状态（异常时输出 EX）
+        try
+        {
+            tTJSVariant v1;
+            TVPExecuteExpression(
+                TJS_N("(function(){try{return 'WD='+(typeof WIN32Dialog)+' H='+(typeof "
+                      "WIN32Dialog.Header)+' I='+(typeof WIN32Dialog.Items);}catch(e){return "
+                      "'EX:'+e;}})()"),
+                &v1);
+            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "BEFORE %s",
+                                ttstr(v1.AsStringNoAddRef()).AsStdString().c_str());
+        }
+        catch (...)
+        {
+            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "BEFORE EX(throw)");
+        }
     }
 #endif
 
