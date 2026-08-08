@@ -1186,6 +1186,7 @@ public:
         return -1;
     }
     virtual void SetParameterColor4B(int id, tjs_uint32 v) { clr = v; }
+    unsigned int GetParameterColor4B() const override { return clr; }
 
     virtual void DoRender(iTVPTexture2D* _tar,
                           const tTVPRect& rect,
@@ -1347,6 +1348,7 @@ class tTVPRenderMethod_FillWithOpacity
         return -1;
     }
     virtual void SetParameterOpa(int id, int v) { inherit::SetParamValue(v); }
+    int GetParameterOpa() const override { return inherit::param; }
 };
 
 template<typename TDst, int THREAD_FACTOR, void (*&Func)(TDst*, tjs_int, tjs_uint32, tjs_int)>
@@ -5152,6 +5154,8 @@ class tTVPOpenGLRenderManager : public tTVPSoftwareRenderManager
     int OutputWidth = 0;
     int OutputHeight = 0;
     unsigned int GPUDrawCount = 0;
+    unsigned int GPUFallbackCount = 0;
+    std::map<std::string, unsigned int> GPUFallbackByMethod;
     bool LoggedActive = false;
 
     static GLuint CompileShader(GLenum type, const char* source)
@@ -5200,12 +5204,14 @@ void main() {
         const char* fragmentBody = R"(
 in vec2 uv;
 uniform sampler2D srcTexture;
+uniform sampler2D srcTexture2;
 uniform sampler2D dstTexture;
 uniform vec4 srcRect;
 uniform vec4 dstRect;
 uniform vec2 srcSize;
 uniform vec2 dstSize;
 uniform float opacity;
+uniform vec4 fillColor;
 uniform int mode;
 
 vec3 blendColor(vec3 d, vec3 s, int m) {
@@ -5229,8 +5235,12 @@ void main() {
     vec2 suv = (srcRect.xy + uv * srcRect.zw) / srcSize;
     vec2 duv = (dstRect.xy + uv * dstRect.zw) / dstSize;
     vec4 s = texture(srcTexture, suv);
+    vec4 s2 = texture(srcTexture2, suv);
     vec4 d = texture(dstTexture, duv);
     float o = clamp(opacity, 0.0, 1.0);
+    if (mode == 30) { outColor = fillColor; return; }
+    if (mode == 31) { outColor = vec4(d.rgb, d.a * (1.0 - o)); return; }
+    if (mode == 32) { outColor = mix(s, s2, o); return; }
     if (mode == 0) { outColor = s; return; }
     if (mode == 1) { outColor = vec4(s.rgb, 1.0); return; }
     if (mode == 21) { outColor = vec4(s.rgb, d.a); return; }
@@ -5321,24 +5331,49 @@ void main() {
                         const tTVPRect& rctar,
                         const tRenderTexRectArray& textures)
     {
-        if (!method || textures.size() != 1 || rctar.get_width() <= 0 ||
-            rctar.get_height() <= 0 || textures[0].second.get_width() <= 0 ||
-            textures[0].second.get_height() <= 0)
+        if (!method || rctar.get_width() <= 0 || rctar.get_height() <= 0)
             return false;
         const int mode = GetMode(method->GetName());
-        if (mode < 0)
+        const std::string& methodName = method->GetName();
+        const bool isFill = methodName == "FillARGB";
+        const bool isRemoveOpacity = methodName == "RemoveConstOpacity";
+        const bool isConstAlphaSD = methodName == "ConstAlphaBlend_SD";
+        if (mode < 0 && !isFill && !isRemoveOpacity && !isConstAlphaSD)
             return false;
         auto* target = dynamic_cast<tTVPGLTexture2D*>(tar);
-        auto* source = dynamic_cast<tTVPGLTexture2D*>(textures[0].first);
-        if (!target || !source || target->GetFormat() != TVPTextureFormat::RGBA ||
-            source->GetFormat() != TVPTextureFormat::RGBA || !EnsureProgram())
+        if (!target || target->GetFormat() != TVPTextureFormat::RGBA || !EnsureProgram())
+            return false;
+        if (isFill || isRemoveOpacity)
+        {
+            if (textures.size() != 0) return false;
+        }
+        else if (isConstAlphaSD)
+        {
+            if (textures.size() != 2) return false;
+        }
+        else if (textures.size() != 1)
             return false;
 
         const int width = rctar.get_width();
         const int height = rctar.get_height();
         EnsureOutput(width, height);
         const GLuint targetTexture = target->GetGLTexture();
-        const GLuint sourceTexture = source->GetGLTexture();
+        GLuint sourceTexture = targetTexture;
+        GLuint sourceTexture2 = targetTexture;
+        tTVPRect sourceRect = rctar;
+        if (!isFill && !isRemoveOpacity)
+        {
+            auto* source = dynamic_cast<tTVPGLTexture2D*>(textures[0].first);
+            if (!source || source->GetFormat() != TVPTextureFormat::RGBA) return false;
+            sourceTexture = source->GetGLTexture();
+            sourceRect = textures[0].second;
+            if (isConstAlphaSD)
+            {
+                auto* source2 = dynamic_cast<tTVPGLTexture2D*>(textures[1].first);
+                if (!source2 || source2->GetFormat() != TVPTextureFormat::RGBA) return false;
+                sourceTexture2 = source2->GetGLTexture();
+            }
+        }
 
         glBindFramebuffer(GL_FRAMEBUFFER, FBO);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, OutputTexture,
@@ -5356,17 +5391,25 @@ void main() {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, targetTexture);
         glUniform1i(glGetUniformLocation(Program, "dstTexture"), 1);
-        const tTVPRect& sourceRect = textures[0].second;
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, sourceTexture2);
+        glUniform1i(glGetUniformLocation(Program, "srcTexture2"), 2);
         glUniform4f(glGetUniformLocation(Program, "srcRect"), sourceRect.left, sourceRect.top,
                     sourceRect.get_width(), sourceRect.get_height());
         glUniform4f(glGetUniformLocation(Program, "dstRect"), rctar.left, rctar.top, width, height);
-        glUniform2f(glGetUniformLocation(Program, "srcSize"), source->GetWidth(),
-                    source->GetHeight());
+        glUniform2f(glGetUniformLocation(Program, "srcSize"),
+                    isFill || isRemoveOpacity ? target->GetWidth() : textures[0].first->GetWidth(),
+                    isFill || isRemoveOpacity ? target->GetHeight() : textures[0].first->GetHeight());
         glUniform2f(glGetUniformLocation(Program, "dstSize"), target->GetWidth(),
                     target->GetHeight());
         glUniform1f(glGetUniformLocation(Program, "opacity"),
                     method->GetParameterOpa() / 255.0f);
-        glUniform1i(glGetUniformLocation(Program, "mode"), mode);
+        const int effectiveMode = isFill ? 30 : isRemoveOpacity ? 31 : isConstAlphaSD ? 32 : mode;
+        const unsigned int color = method->GetParameterColor4B();
+        glUniform4f(glGetUniformLocation(Program, "fillColor"), (color & 0xff) / 255.0f,
+                    ((color >> 8) & 0xff) / 255.0f, ((color >> 16) & 0xff) / 255.0f,
+                    ((color >> 24) & 0xff) / 255.0f);
+        glUniform1i(glGetUniformLocation(Program, "mode"), effectiveMode);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
         glBindTexture(GL_TEXTURE_2D, targetTexture);
@@ -5431,7 +5474,19 @@ public:
                      const tRenderTexRectArray& textures) override
     {
         if (!GPUOperateRect(method, tar, rctar, textures))
+        {
+            ++GPUFallbackCount;
+            const std::string methodName = method ? method->GetName() : "(null)";
+            const unsigned int methodCount = ++GPUFallbackByMethod[methodName];
+            // A fallback may synchronize a full CPU shadow with glReadPixels.  Report it at
+            // a low frequency so device logs distinguish a slow GPU from CPU fallback churn.
+            if (methodCount == 1 || (GPUFallbackCount % 120) == 1)
+                TVPAddImportantLog(ttstr(TJS_N("GPU mixing CPU fallback count=")) +
+                                   TJSIntegerToString(GPUFallbackCount) + TJS_N(" method=") +
+                                   methodName.c_str() + TJS_N(" sources=") +
+                                   TJSIntegerToString((tjs_int)textures.size()));
             tTVPSoftwareRenderManager::OperateRect(method, tar, reftar, rctar, textures);
+        }
     }
 
     bool GetRenderStat(unsigned int& drawCount, uint64_t& vmemsize) override

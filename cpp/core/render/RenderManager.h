@@ -87,6 +87,7 @@ public:
     virtual void SetParameterPtr(int id, const void* Value){};
     virtual void SetParameterFloat(int id, float Value){};
     virtual void SetParameterColor4B(int id, unsigned int clr){};
+    virtual unsigned int GetParameterColor4B() const { return 0; }
     virtual void SetParameterOpa(int id, int Value){};
     virtual void SetParameterFloatArray(int id, float* Value, int nElem){};
     virtual int GetParameterOpa() const { return 255; }

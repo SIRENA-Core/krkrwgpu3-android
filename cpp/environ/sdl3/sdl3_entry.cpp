@@ -72,6 +72,38 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_RESIZABLE);
     tvp_window = SDL_CreateWindowWithProperties(props);
 
+    auto initSoftwareRenderer = [&]() -> bool {
+        if (!tvp_window)
+            return false;
+        // SDL may still use a hardware presenter here, but Layer composition remains CPU based.
+        tvp_renderer = SDL_CreateRenderer(tvp_window, NULL);
+        if (!tvp_renderer)
+        {
+            SDL_Log("Failed to create software renderer: %s", SDL_GetError());
+            return false;
+        }
+        SDL_SetRenderVSync(tvp_renderer, 1);
+        SDL_Log("SWRender Backend: %s", SDL_GetRendererName(tvp_renderer));
+        return true;
+    };
+    auto fallbackToSoftware = [&]() -> bool {
+        SDL_Log("OpenGL unavailable; recreating the window with the software renderer");
+        if (tvp_glContext)
+        {
+            SDL_GL_DestroyContext(tvp_glContext);
+            tvp_glContext = NULL;
+        }
+        if (tvp_window)
+        {
+            SDL_DestroyWindow(tvp_window);
+            tvp_window = NULL;
+        }
+        TVPSettings.renderer = "software";
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_RESIZABLE);
+        tvp_window = SDL_CreateWindowWithProperties(props);
+        return initSoftwareRenderer();
+    };
+
     if (TVPSettings.renderer == "opengl")
     {
 #ifdef _KRKRSDL3_GL
@@ -84,32 +116,34 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #endif
-        tvp_glContext = SDL_GL_CreateContext(tvp_window);
-        if (tvp_glContext == NULL)
-            return SDL_APP_FAILURE;
+        tvp_glContext = tvp_window ? SDL_GL_CreateContext(tvp_window) : NULL;
+        bool glReady = tvp_glContext != NULL;
         // 使用SDL3上下文
 #if _KRKRSDL3_GL
-        if (!gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress))
+        if (glReady)
+            glReady = gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #elif !defined(_KRKRSDL3_EMSCRIPTEN)
-        if (!gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress))
+        if (glReady)
+            glReady = gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #endif
-#if !defined(_KRKRSDL3_EMSCRIPTEN) || defined(_KRKRSDL3_GL)
+        if (!glReady)
         {
-            SDL_Log("Failed to initialize GLAD");
-            return SDL_APP_FAILURE;
+            SDL_Log("Failed to create or initialize the OpenGL context: %s", SDL_GetError());
+            if (!fallbackToSoftware())
+                return SDL_APP_FAILURE;
         }
-#endif
-        SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
-        SDL_GL_SetSwapInterval(1);
-        // GL相关信息初始化
-        krkrsdl3::fetchGLInfo();
+        else
+        {
+            SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
+            SDL_GL_SetSwapInterval(1);
+            // GL相关信息初始化
+            krkrsdl3::fetchGLInfo();
+        }
     }
     else
     {
-        // SDL模拟软渲染器，虽然可能选择GPU，但对于App来说是软渲染
-        tvp_renderer = SDL_CreateRenderer(tvp_window, NULL);
-        SDL_SetRenderVSync(tvp_renderer, 1);
-        SDL_Log("SWRender Backend: %s", SDL_GetRendererName(tvp_renderer));
+        if (!initSoftwareRenderer())
+            return SDL_APP_FAILURE;
     }
 
     // 初始化时不显示
@@ -422,7 +456,12 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     iTVPTexture2D::RecycleProcess();
     // 写入缓冲区
     int RW = 1280, RH = 720;
-    SDL_GetWindowSize(tvp_window, &RW, &RH);
+    // Android may expose a portrait logical window while the GLES drawable has already rotated
+    // to landscape.  The GL viewport must always use the drawable's physical pixel extent.
+    if (TVPSettings.renderer == "opengl")
+        SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH);
+    else
+        SDL_GetWindowSize(tvp_window, &RW, &RH);
     if (TVPSettings.renderer == "opengl")
     {
         // 合成器完成渲染
