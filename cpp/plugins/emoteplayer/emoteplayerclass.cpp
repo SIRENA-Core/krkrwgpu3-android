@@ -8,6 +8,13 @@
 #include "tjsNativeLayer.h"
 #include "TVPSettings.h"
 
+#ifdef _KRKRSDL3_ANDROID
+#include <android/log.h>
+#define EMOTE_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-emote", fmt, ##__VA_ARGS__)
+#else
+#define EMOTE_LOG(fmt, ...) TVPConsoleLog(fmt, ##__VA_ARGS__)
+#endif
+
 namespace emoteplayer
 {
 extern uint64_t createEmptyTexture(int width, int height);
@@ -93,14 +100,22 @@ ResourceManager::ResourceManager(iTJSDispatch2* kagWindow, tjs_int cacheSize)
         // kag.poolLayer作为父类
         tTJSVariant baseLayer;
         iTJSDispatch2* kag = kagWindow;
+        EMOTE_LOG("ResourceManager ctor: kagWindow=%p poolLayer lookup start", (void*)kag);
+        if (kag == nullptr)
+        {
+            EMOTE_LOG("create motionWorkLayer failed: kagWindow is NULL");
+            return;
+        }
         if (TJS_FAILED(kag->PropGet(0, TJS_N("poolLayer"), NULL, &baseLayer, kag)) ||
             baseLayer.Type() != tvtObject)
         {
-            TVPConsoleLog("create motionWorkLayer failed");
+            EMOTE_LOG("create motionWorkLayer failed: poolLayer PropGet failed or type=%d",
+                      (int)baseLayer.Type());
             return;
         }
         // 创建motionWorkLayer实例
         _motionWorkLayer = new SeparateLayerAdaptor(baseLayer.AsObjectThisNoAddRef());
+        EMOTE_LOG("motionWorkLayer created OK");
         // 置入全局变量
         tTJSVariant val = tTJSVariant(_motionWorkLayer);
         _motionWorkLayer->Release();
@@ -567,6 +582,11 @@ EmotePlayer::~EmotePlayer()
         delete[] m_bmpData;
     if (m_bmpDataMask != nullptr)
         delete[] m_bmpDataMask;
+    if (_drawTarget)
+    {
+        _drawTarget->Release();
+        _drawTarget = nullptr;
+    }
 }
 int32_t EmotePlayer::get_loopTime()
 {
@@ -631,6 +651,8 @@ void EmotePlayer::play(tTJSString name, int flag)
     // same Player for consecutive splash/CG motions; leaving this latched makes every later
     // progress() a no-op and produces a timed black screen until the script moves on.
     _isStop = false;
+    EMOTE_LOG("play name=%s flag=%d _isStop=false _playing=%d cacheSize=%d",
+              name.AsStdString().c_str(), flag, (int)_playing, (int)_resourceManager->cacheData.size());
 
     if (emtEngine._mainfile != nullptr && !isMotion) // motionKey的启动模式
     {
@@ -751,7 +773,15 @@ void EmotePlayer::clear(iTJSDispatch2* layer, tjs_uint32 neutralColor)
 void EmotePlayer::progress(tjs_real mstime)
 {
     if (_isStop)
+    {
+        static bool warned = false;
+        if (!warned)
+        {
+            EMOTE_LOG("progress SKIP(_isStop=true) mstime=%.1f", mstime);
+            warned = true;
+        }
         return;
+    }
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr && clockPassed > -1.0 &&
         _limitArea.width != _limitArea.originX && _limitArea.height != _limitArea.originY)
     {
@@ -805,20 +835,54 @@ void EmotePlayer::progress(tjs_real mstime)
 }
 void EmotePlayer::draw(iTJSDispatch2* objthis)
 {
+    // 记录绘制目标（stop 时用于强制渲染最后一帧，防止快速跳过 logo 后黑屏）
+    if (_drawTarget != objthis)
+    {
+        if (_drawTarget)
+            _drawTarget->Release();
+        _drawTarget = objthis;
+        if (_drawTarget)
+            _drawTarget->AddRef();
+    }
     auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(objthis);
     tTJSNI_BaseLayer* ths = NULL;
     if (self != nullptr)
     {
         ths = self->GetLayer();
         if (ths == NULL)
+        {
+            EMOTE_LOG("draw EARLY-RETURN: SeparateLayerAdaptor GetLayer()==NULL target=%p", (void*)objthis);
             return;
+        }
     }
     else
     {
         if (objthis->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
                                            (iTJSNativeInstance**)&ths) < 0)
+        {
+            EMOTE_LOG("draw EARLY-RETURN: NativeInstanceSupport fail target=%p", (void*)objthis);
             return;
+        }
         withoutAdaptor = true;
+    }
+
+    static void* lastMainfile = nullptr;
+    static void* lastMainmotion = nullptr;
+    static int lastPlaying = -1;
+    static int lastIsStop = -1;
+    static int lastW = -1, lastH = -1;
+    if (lastMainfile != (void*)emtEngine._mainfile || lastMainmotion != (void*)emtEngine._mainmotion ||
+        lastPlaying != (int)_playing || lastIsStop != (int)_isStop || lastW != _width || lastH != _height)
+    {
+        EMOTE_LOG("draw renderer=%s mainfile=%p mainmotion=%p _isStop=%d _playing=%d w=%d h=%d m_bmpData=%p withoutAdaptor=%d",
+                  TVPSettings.renderer.c_str(), (void*)emtEngine._mainfile, (void*)emtEngine._mainmotion,
+                  (int)_isStop, (int)_playing, _width, _height, (void*)m_bmpData, (int)withoutAdaptor);
+        lastMainfile = (void*)emtEngine._mainfile;
+        lastMainmotion = (void*)emtEngine._mainmotion;
+        lastPlaying = (int)_playing;
+        lastIsStop = (int)_isStop;
+        lastW = _width;
+        lastH = _height;
     }
 
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr)
@@ -956,10 +1020,13 @@ bool EmotePlayer::contains(tjs_real x, tjs_real y)
 }
 void EmotePlayer::skip()
 {
+    EMOTE_LOG("skip called (TODO stub)");
     TVPConsoleLog("EmotePlayer::skip TODO");
 }
 void EmotePlayer::skipToSync()
 {
+    EMOTE_LOG("skipToSync: old clockPassed=%.1f -> %s", clockPassed,
+              emtEngine._mainfile != nullptr ? "has mainfile" : "NO mainfile");
     if (emtEngine._mainmotion != nullptr)
     {
         clockPassed = emtEngine._mainfile->getSyncTime();
@@ -971,9 +1038,37 @@ void EmotePlayer::pass()
 }
 void EmotePlayer::stop()
 {
+    EMOTE_LOG("stop: _isStop false->true, _playing=%d, clockPassed=%.1f, mainfile=%p mainmotion=%p",
+              (int)_playing, clockPassed, (void*)emtEngine._mainfile, (void*)emtEngine._mainmotion);
+    bool wasPlaying = _playing;
     _isStop = true;
     _playing = false;
     _allplaying = false;
+    // 快速跳过（如点击跳过 logo/title 动画）时，脚本层在 stop() 前已调用
+    // skipToSync() + progress(0) 构建出 sync 帧状态，但 workMotion 的首帧
+    // progress/update/onPaint/draw 尚未执行 → 图层从未渲染 → 黑屏。
+    // 这里强制用已保存的绘制目标渲染一次 sync 帧，保证画面有内容。
+    // 新 Player（如 title.psb）的首帧尚未来得及 draw 时，不可以复用其他 Player
+    // 的目标：Logo 所属的 SeparateLayerAdaptor 可能已经析构，且它本来就不是
+    // title 的 message layer。KAG 的 current 始终指向正在执行标签所用的消息层，
+    // 因此只在本实例没有目标时，将它作为本次同步绘制的安全兜底。
+    tTJSVariant currentLayer;
+    iTJSDispatch2* target = _drawTarget;
+    if (target == nullptr && ResourceManager::_kagWindow != nullptr &&
+        TJS_SUCCEEDED(ResourceManager::_kagWindow->PropGet(
+            0, TJS_N("current"), nullptr, &currentLayer, ResourceManager::_kagWindow)) &&
+        currentLayer.Type() == tvtObject)
+    {
+        target = currentLayer.AsObjectThisNoAddRef();
+        EMOTE_LOG("stop: use KAG current layer as first-frame target %p", (void*)target);
+    }
+    if (wasPlaying && target != nullptr && emtEngine._mainfile != nullptr &&
+        emtEngine._mainmotion != nullptr)
+    {
+        EMOTE_LOG("stop: force draw sync frame to target %p (own=%p)", (void*)target,
+                  (void*)_drawTarget);
+        draw(target);
+    }
 }
 void EmotePlayer::playTimeline(tTJSString name, tjs_int flags)
 {

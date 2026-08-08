@@ -215,6 +215,8 @@ private:
     GLuint superfbo = 0;
     GLuint superfbotexture = 0;
     GLuint superfbodepthtexture = 0;
+    // 最近一次 draw 的目标对象（引用计数），stop 时用于强制渲染最后一帧
+    iTJSDispatch2* _drawTarget = nullptr;
     // transform
     void updateTransMat();
     void ResetDrawArea(tjs_int width, tjs_int height);
