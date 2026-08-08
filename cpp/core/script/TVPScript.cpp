@@ -926,6 +926,12 @@ void TVPExecuteBinaryStream(tTJSBinaryStream* stream,
     if (!TVPScriptEngine)
         TVPThrowInternalError;
 
+    // Resource-backed plug-ins may be built without their companion asset.
+    // Never pass a null binary stream into tTVPTextReadStream: its constructor
+    // reads from the stream immediately and would otherwise SIGSEGV.
+    if (!stream)
+        TVPThrowExceptionMessage(TVPCannotOpenStorage, fileName);
+
     { // for bytecode
         if (stream)
         {

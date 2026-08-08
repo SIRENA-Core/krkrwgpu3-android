@@ -15,7 +15,13 @@ void DrawDeviceD3D_init()
     try
     {
         ncbAutoRegister::LoadModule(TJS_N("emoteplayer.dll"));
-        TVPExecuteBinaryStream(GetResourceStream("D3DEmote.tjs"), ttstr("D3DEmote.tjs"));
+        tTJSBinaryStream* stream = GetResourceStream("D3DEmote.tjs");
+        if (!stream)
+        {
+            TVPAddImportantLog(TJS_N("(warning) drawdeviceD3D.dll: D3DEmote.tjs asset is missing"));
+            return;
+        }
+        TVPExecuteBinaryStream(stream, ttstr("D3DEmote.tjs"));
     } catch(...) {}
 }
 
