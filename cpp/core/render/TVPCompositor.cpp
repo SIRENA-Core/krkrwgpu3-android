@@ -313,21 +313,84 @@ void TVPCreateTexture(TVPSprite& sp)
 }
 
 // 更新素材
-void TVPUpdateTexture(TVPSprite* sp, uint8_t* buff, int width, int height, int pitch)
+void TVPUpdateTexture(TVPSprite* sp,
+                      uint8_t* buff,
+                      int width,
+                      int height,
+                      int pitch,
+                      int updateX,
+                      int updateY,
+                      int updateWidth,
+                      int updateHeight)
 {
+    if (!sp || !buff || width <= 0 || height <= 0 || pitch <= 0)
+        return;
+    if (updateWidth < 0)
+        updateWidth = width;
+    if (updateHeight < 0)
+        updateHeight = height;
+    updateX = std::max(0, updateX);
+    updateY = std::max(0, updateY);
+    updateWidth = std::min(updateWidth, width - updateX);
+    updateHeight = std::min(updateHeight, height - updateY);
+    if (updateWidth <= 0 || updateHeight <= 0)
+        return;
+
+    uint8_t* updateBuffer = buff + updateY * pitch + updateX * 4;
     if (TVPSettings.renderer == "opengl")
     {
         glBindTexture(GL_TEXTURE_2D, sp->texture.gpuTexture);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buff);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, updateX, updateY, updateWidth, updateHeight, GL_RGBA,
+                        GL_UNSIGNED_BYTE, updateBuffer);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
     else
     {
-        TVPUpdateTextureBackend(sp, buff, width, height, pitch);
+        TVPUpdateTextureBackend(sp, updateBuffer, updateX, updateY, updateWidth, updateHeight,
+                                pitch);
     }
+}
+
+bool TVPCopyTexture(TVPSprite* sp,
+                    uintptr_t sourceTexture,
+                    int sourceWidth,
+                    int sourceHeight,
+                    int updateX,
+                    int updateY,
+                    int updateWidth,
+                    int updateHeight)
+{
+    if (TVPSettings.renderer != "opengl" || !sp || !sourceTexture ||
+        !sp->texture.gpuTexture)
+        return false;
+    updateX = std::max(0, updateX);
+    updateY = std::max(0, updateY);
+    updateWidth = std::min(updateWidth, sourceWidth - updateX);
+    updateHeight = std::min(updateHeight, sourceHeight - updateY);
+    if (updateWidth <= 0 || updateHeight <= 0)
+        return false;
+
+    static GLuint copyFramebuffer = 0;
+    if (!copyFramebuffer)
+        glGenFramebuffers(1, &copyFramebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, copyFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           (GLuint)sourceTexture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return false;
+    glBindTexture(GL_TEXTURE_2D, (GLuint)sp->texture.gpuTexture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, updateX, updateY, updateX, updateY, updateWidth,
+                        updateHeight);
+    static bool loggedDirectPresent = false;
+    if (!loggedDirectPresent)
+    {
+        TVPAddImportantLog(TJS_N("GPU direct present active: no CPU readback"));
+        loggedDirectPresent = true;
+    }
+    return true;
 }
 
 // 清理素材

@@ -9,6 +9,14 @@
 #include "TVPEvent.h"
 #include "TVPStorage.h"
 #include "Platform.h"
+#include "TVPSettings.h"
+#include "TVPDebug.h"
+
+#ifdef _KRKRSDL3_GL
+#include "glad/glad.h"
+#else
+#include <GLES3/gl3.h>
+#endif
 
 // 速度慢到不能接受
 namespace TVPImageUtils {
@@ -1065,6 +1073,7 @@ public:
     }
 
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
     virtual void SetParameterColor4B(int id, unsigned int v) { color = v; }
     virtual void DoRender(iTVPTexture2D* _tar,
                           const tTVPRect& rctar,
@@ -1112,6 +1121,7 @@ public:
     }
 
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
     virtual void DoRender(iTVPTexture2D* _tar,
                           const tTVPRect& rctar,
                           iTVPTexture2D* _dst,
@@ -1727,6 +1737,7 @@ public:
         return -1;
     }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
 
     virtual void PartialProc(iTVPTexture2D* tar,
                              tjs_int tx,
@@ -1881,6 +1892,7 @@ public:
         return -1;
     }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
     virtual void PartialFill(iTVPTexture2D* _dst,
                              iTVPTexture2D* src,
                              tjs_int sx,
@@ -1924,6 +1936,7 @@ public:
         return -1;
     }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
     virtual void PartialFill(iTVPTexture2D* _dst,
                              iTVPTexture2D* src,
                              tjs_int sx,
@@ -1956,6 +1969,7 @@ public:
         return -1;
     }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    virtual int GetParameterOpa() const override { return opa; }
     virtual void PartialFill(iTVPTexture2D* _dst,
                              iTVPTexture2D* src,
                              tjs_int sx,
@@ -4923,6 +4937,526 @@ public:
     }
 };
 
+//---------------------------------------------------------------------------
+// OpenGL render manager
+//
+// Textures keep a CPU shadow because the public Kirikiri bitmap API permits
+// direct scan-line access.  GPU operations stay resident until a CPU reader
+// actually asks for the pixels; unsupported operations use the inherited
+// software implementation and synchronize automatically.
+//---------------------------------------------------------------------------
+class tTVPGLTexture2D : public iTVPTexture2D
+{
+    TVPTextureFormat::e Format;
+    int Pitch;
+    std::vector<tjs_uint8> Pixels;
+    GLuint Texture = 0;
+    bool CPUChanged = true;
+    bool GPUChanged = false;
+
+    int PixelSize() const { return Format == TVPTextureFormat::Gray ? 1 : 4; }
+
+    void AllocateCPU()
+    {
+        Pitch = Width * PixelSize();
+        Pixels.assign((size_t)Pitch * Height, 0);
+    }
+
+public:
+    tTVPGLTexture2D(const void* pixel,
+                    int pitch,
+                    unsigned int w,
+                    unsigned int h,
+                    TVPTextureFormat::e format)
+      : iTVPTexture2D(w, h), Format(format)
+    {
+        if (Format != TVPTextureFormat::RGBA && Format != TVPTextureFormat::RGB &&
+            Format != TVPTextureFormat::Gray)
+            TVPThrowExceptionMessage(TJS_N("unsupported GPU texture format %1"),
+                                     TJSIntegerToString((int)format));
+        if (Format == TVPTextureFormat::RGB)
+            Format = TVPTextureFormat::RGBA;
+        AllocateCPU();
+        if (pixel)
+        {
+            const tjs_uint8* src = static_cast<const tjs_uint8*>(pixel);
+            if (format == TVPTextureFormat::RGB)
+            {
+                for (unsigned int y = 0; y < h; ++y)
+                    TVPConvert24BitTo32Bit(reinterpret_cast<tjs_uint32*>(Pixels.data() + y * Pitch),
+                                           src + y * pitch, w);
+            }
+            else
+            {
+                const int rowBytes = w * PixelSize();
+                for (unsigned int y = 0; y < h; ++y)
+                    memcpy(Pixels.data() + y * Pitch, src + y * pitch, rowBytes);
+            }
+        }
+        _totalVMemSize += Pixels.size();
+    }
+
+    ~tTVPGLTexture2D() override
+    {
+        _totalVMemSize -= Pixels.size();
+        if (Texture)
+            glDeleteTextures(1, &Texture);
+    }
+
+    GLuint GetGLTexture()
+    {
+        if (!Texture)
+        {
+            glGenTextures(1, &Texture);
+            glBindTexture(GL_TEXTURE_2D, Texture);
+            const GLenum internalFormat = Format == TVPTextureFormat::Gray ? GL_R8 : GL_RGBA8;
+            const GLenum dataFormat = Format == TVPTextureFormat::Gray ? GL_RED : GL_RGBA;
+            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, Width, Height, 0, dataFormat,
+                         GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            CPUChanged = true;
+        }
+        if (CPUChanged)
+        {
+            glBindTexture(GL_TEXTURE_2D, Texture);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, Pitch / PixelSize());
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, Width, Height,
+                            Format == TVPTextureFormat::Gray ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE,
+                            Pixels.data());
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            CPUChanged = false;
+            GPUChanged = false;
+        }
+        return Texture;
+    }
+
+    void MarkGPUChanged()
+    {
+        CPUChanged = false;
+        GPUChanged = true;
+    }
+
+    void SyncCPU()
+    {
+        if (!GPUChanged || Format != TVPTextureFormat::RGBA)
+            return;
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, Texture, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, Width, Height, GL_RGBA, GL_UNSIGNED_BYTE, Pixels.data());
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glDeleteFramebuffers(1, &fbo);
+        GPUChanged = false;
+    }
+
+    TVPTextureFormat::e GetFormat() const override { return Format; }
+    tjs_int GetPitch() const override { return Pitch; }
+    bool IsStatic() override { return false; }
+    bool IsOpaque() override { return false; }
+
+    const void* GetScanLineForRead(tjs_uint line) override
+    {
+        SyncCPU();
+        return Pixels.data() + (size_t)Pitch * line;
+    }
+    void* GetScanLineForWrite(tjs_uint line) override
+    {
+        SyncCPU();
+        CPUChanged = true;
+        return Pixels.data() + (size_t)Pitch * line;
+    }
+    uint32_t GetPoint(int x, int y) override
+    {
+        SyncCPU();
+        if (Format == TVPTextureFormat::Gray)
+            return Pixels[(size_t)y * Pitch + x];
+        return reinterpret_cast<const uint32_t*>(Pixels.data() + (size_t)y * Pitch)[x];
+    }
+    void SetPoint(int x, int y, uint32_t color) override
+    {
+        SyncCPU();
+        if (Format == TVPTextureFormat::Gray)
+            Pixels[(size_t)y * Pitch + x] = (tjs_uint8)color;
+        else
+            reinterpret_cast<uint32_t*>(Pixels.data() + (size_t)y * Pitch)[x] = color;
+        CPUChanged = true;
+    }
+    void Update(const void* pixel,
+                TVPTextureFormat::e format,
+                int pitch,
+                const tTVPRect& rc) override
+    {
+        SyncCPU();
+        if (!pixel)
+            return;
+        const tjs_uint8* src = static_cast<const tjs_uint8*>(pixel);
+        const int copyWidth = std::min<int>(rc.get_width(), Width - rc.left);
+        const int copyHeight = std::min<int>(rc.get_height(), Height - rc.top);
+        if (copyWidth <= 0 || copyHeight <= 0)
+            return;
+        if (format == TVPTextureFormat::RGB && Format == TVPTextureFormat::RGBA)
+        {
+            for (int y = 0; y < copyHeight; ++y)
+                TVPConvert24BitTo32Bit(
+                    reinterpret_cast<tjs_uint32*>(Pixels.data() + (rc.top + y) * Pitch) + rc.left,
+                    src + y * pitch, copyWidth);
+        }
+        else
+        {
+            const int rowBytes = copyWidth * PixelSize();
+            for (int y = 0; y < copyHeight; ++y)
+                memcpy(Pixels.data() + (rc.top + y) * Pitch + rc.left * PixelSize(),
+                       src + y * pitch, rowBytes);
+        }
+        CPUChanged = true;
+    }
+    void SetSize(unsigned int w, unsigned int h) override
+    {
+        _totalVMemSize -= Pixels.size();
+        if (Texture)
+        {
+            glDeleteTextures(1, &Texture);
+            Texture = 0;
+        }
+        Width = w;
+        Height = h;
+        AllocateCPU();
+        _totalVMemSize += Pixels.size();
+        CPUChanged = true;
+        GPUChanged = false;
+    }
+    bool GetTextureData(void* picData, tjs_int& pic_pitch) override
+    {
+        SyncCPU();
+        *static_cast<void**>(picData) = Pixels.data();
+        pic_pitch = Pitch;
+        return false;
+    }
+    uintptr_t GetNativeHandle() override { return (uintptr_t)GetGLTexture(); }
+    size_t GetMemorySize() const { return Pixels.size() * 2; }
+};
+
+class tTVPOpenGLRenderManager : public tTVPSoftwareRenderManager
+{
+    GLuint Program = 0;
+    GLuint VAO = 0;
+    GLuint FBO = 0;
+    GLuint OutputTexture = 0;
+    int OutputWidth = 0;
+    int OutputHeight = 0;
+    unsigned int GPUDrawCount = 0;
+    bool LoggedActive = false;
+
+    static GLuint CompileShader(GLenum type, const char* source)
+    {
+        GLuint shader = glCreateShader(type);
+        glShaderSource(shader, 1, &source, nullptr);
+        glCompileShader(shader);
+        GLint ok = GL_FALSE;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (ok != GL_TRUE)
+        {
+            char message[1024] = {};
+            glGetShaderInfoLog(shader, sizeof(message), nullptr, message);
+            TVPAddImportantLog(ttstr(TJS_N("GPU mixing shader compile failed: ")) + message);
+            glDeleteShader(shader);
+            return 0;
+        }
+        return shader;
+    }
+
+    bool EnsureProgram()
+    {
+        if (Program)
+            return true;
+#ifdef _KRKRSDL3_GL
+        const char* vertexSource = R"(#version 330 core
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = p * 0.5;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+        const char* fragmentHeader = "#version 330 core\nout vec4 outColor;\n";
+#else
+        const char* vertexSource = R"(#version 300 es
+precision highp float;
+out vec2 uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    uv = p * 0.5;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+        const char* fragmentHeader =
+            "#version 300 es\nprecision highp float;\nout vec4 outColor;\n";
+#endif
+        const char* fragmentBody = R"(
+in vec2 uv;
+uniform sampler2D srcTexture;
+uniform sampler2D dstTexture;
+uniform vec4 srcRect;
+uniform vec4 dstRect;
+uniform vec2 srcSize;
+uniform vec2 dstSize;
+uniform float opacity;
+uniform int mode;
+
+vec3 blendColor(vec3 d, vec3 s, int m) {
+    if (m == 5 || m == 18) return min(vec3(1.0), d + s);
+    if (m == 6 || m == 19) return max(vec3(0.0), d - s);
+    if (m == 7) return d * s;
+    if (m == 8) return min(vec3(1.0), d / max(vec3(0.0039), vec3(1.0) - s));
+    if (m == 9) return min(d, s);
+    if (m == 10) return max(d, s);
+    if (m == 11) return vec3(1.0) - (vec3(1.0) - d) * (vec3(1.0) - s);
+    if (m == 12) return mix(2.0*d*s, vec3(1.0)-2.0*(vec3(1.0)-d)*(vec3(1.0)-s), step(vec3(0.5), d));
+    if (m == 13) return mix(2.0*d*s, vec3(1.0)-2.0*(vec3(1.0)-d)*(vec3(1.0)-s), step(vec3(0.5), s));
+    if (m == 14) return (vec3(1.0)-2.0*s)*d*d + 2.0*s*d;
+    if (m == 15) return vec3(1.0) - min(vec3(1.0), (vec3(1.0)-d) / max(vec3(0.0039), s));
+    if (m == 16) return abs(d - s);
+    if (m == 17) return d + s - 2.0*d*s;
+    return s;
+}
+
+void main() {
+    vec2 suv = (srcRect.xy + uv * srcRect.zw) / srcSize;
+    vec2 duv = (dstRect.xy + uv * dstRect.zw) / dstSize;
+    vec4 s = texture(srcTexture, suv);
+    vec4 d = texture(dstTexture, duv);
+    float o = clamp(opacity, 0.0, 1.0);
+    if (mode == 0) { outColor = s; return; }
+    if (mode == 1) { outColor = vec4(s.rgb, 1.0); return; }
+    if (mode == 21) { outColor = vec4(s.rgb, d.a); return; }
+    if (mode == 22) { outColor = vec4(d.rgb, s.a); return; }
+    if (mode == 2) { float a=s.a*o; outColor=vec4(mix(d.rgb,s.rgb,a),d.a); return; }
+    if (mode == 3) {
+        float a=s.a*o; float oa=a+d.a*(1.0-a);
+        outColor=vec4(oa>0.0?(s.rgb*a+d.rgb*d.a*(1.0-a))/oa:vec3(0.0),oa); return;
+    }
+    if (mode == 4) { float a=s.a*o; outColor=vec4(s.rgb*a+d.rgb*(1.0-a), min(1.0,a+d.a)); return; }
+    if (mode == 20) { outColor=vec4(mix(d.rgb,s.rgb,o),mix(d.a,s.a,o)); return; }
+    vec3 b=blendColor(d.rgb,s.rgb,mode);
+    outColor=vec4(mix(d.rgb,b,s.a*o),d.a);
+})";
+        const std::string fragmentSource = std::string(fragmentHeader) + fragmentBody;
+        GLuint vs = CompileShader(GL_VERTEX_SHADER, vertexSource);
+        GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fragmentSource.c_str());
+        if (!vs || !fs)
+            return false;
+        Program = glCreateProgram();
+        glAttachShader(Program, vs);
+        glAttachShader(Program, fs);
+        glLinkProgram(Program);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = GL_FALSE;
+        glGetProgramiv(Program, GL_LINK_STATUS, &ok);
+        if (ok != GL_TRUE)
+        {
+            glDeleteProgram(Program);
+            Program = 0;
+            return false;
+        }
+        glGenVertexArrays(1, &VAO);
+        glGenFramebuffers(1, &FBO);
+        return true;
+    }
+
+    void EnsureOutput(int width, int height)
+    {
+        if (OutputTexture && OutputWidth >= width && OutputHeight >= height)
+            return;
+        if (OutputTexture)
+            glDeleteTextures(1, &OutputTexture);
+        OutputWidth = std::max(OutputWidth, width);
+        OutputHeight = std::max(OutputHeight, height);
+        glGenTextures(1, &OutputTexture);
+        glBindTexture(GL_TEXTURE_2D, OutputTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, OutputWidth, OutputHeight, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    static int GetMode(const std::string& name)
+    {
+        if (name == "Copy") return 0;
+        if (name == "CopyOpaqueImage") return 1;
+        if (name == "CopyColor") return 21;
+        if (name == "CopyMask") return 22;
+        if (name == "ConstAlphaBlend" || name == "ConstAlphaBlend_a" ||
+            name == "ConstAlphaBlend_d") return 20;
+        if (name == "AlphaBlend_d") return 3;
+        if (name == "AlphaBlend_a" || name == "AdditiveAlphaBlend" ||
+            name == "AdditiveAlphaBlend_a") return 4;
+        if (name == "AlphaBlend" || name == "AlphaBlend_SD" || name == "PsAlphaBlend") return 2;
+        if (name == "AddBlend" || name == "AddBlend_HDA" || name == "PsAddBlend") return 5;
+        if (name == "SubBlend" || name == "SubBlend_HDA" || name == "PsSubBlend") return 6;
+        if (name == "MulBlend" || name == "MulBlend_HDA" || name == "PsMulBlend") return 7;
+        if (name == "ColorDodgeBlend" || name == "ColorDodgeBlend_HDA" ||
+            name == "PsColorDodgeBlend" || name == "PsColorDodge5Blend") return 8;
+        if (name == "DarkenBlend" || name == "DarkenBlend_HDA" || name == "PsDarkenBlend") return 9;
+        if (name == "LightenBlend" || name == "LightenBlend_HDA" || name == "PsLightenBlend") return 10;
+        if (name == "ScreenBlend" || name == "ScreenBlend_HDA" || name == "PsScreenBlend") return 11;
+        if (name == "PsOverlayBlend") return 12;
+        if (name == "PsHardLightBlend") return 13;
+        if (name == "PsSoftLightBlend") return 14;
+        if (name == "PsColorBurnBlend") return 15;
+        if (name == "PsDiffBlend" || name == "PsDiff5Blend") return 16;
+        if (name == "PsExclusionBlend") return 17;
+        return -1;
+    }
+
+    bool GPUOperateRect(iTVPRenderMethod* method,
+                        iTVPTexture2D* tar,
+                        const tTVPRect& rctar,
+                        const tRenderTexRectArray& textures)
+    {
+        if (!method || textures.size() != 1 || rctar.get_width() <= 0 ||
+            rctar.get_height() <= 0 || textures[0].second.get_width() <= 0 ||
+            textures[0].second.get_height() <= 0)
+            return false;
+        const int mode = GetMode(method->GetName());
+        if (mode < 0)
+            return false;
+        auto* target = dynamic_cast<tTVPGLTexture2D*>(tar);
+        auto* source = dynamic_cast<tTVPGLTexture2D*>(textures[0].first);
+        if (!target || !source || target->GetFormat() != TVPTextureFormat::RGBA ||
+            source->GetFormat() != TVPTextureFormat::RGBA || !EnsureProgram())
+            return false;
+
+        const int width = rctar.get_width();
+        const int height = rctar.get_height();
+        EnsureOutput(width, height);
+        const GLuint targetTexture = target->GetGLTexture();
+        const GLuint sourceTexture = source->GetGLTexture();
+
+        glBindFramebuffer(GL_FRAMEBUFFER, FBO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, OutputTexture,
+                               0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return false;
+        glViewport(0, 0, width, height);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(Program);
+        glBindVertexArray(VAO);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sourceTexture);
+        glUniform1i(glGetUniformLocation(Program, "srcTexture"), 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, targetTexture);
+        glUniform1i(glGetUniformLocation(Program, "dstTexture"), 1);
+        const tTVPRect& sourceRect = textures[0].second;
+        glUniform4f(glGetUniformLocation(Program, "srcRect"), sourceRect.left, sourceRect.top,
+                    sourceRect.get_width(), sourceRect.get_height());
+        glUniform4f(glGetUniformLocation(Program, "dstRect"), rctar.left, rctar.top, width, height);
+        glUniform2f(glGetUniformLocation(Program, "srcSize"), source->GetWidth(),
+                    source->GetHeight());
+        glUniform2f(glGetUniformLocation(Program, "dstSize"), target->GetWidth(),
+                    target->GetHeight());
+        glUniform1f(glGetUniformLocation(Program, "opacity"),
+                    method->GetParameterOpa() / 255.0f);
+        glUniform1i(glGetUniformLocation(Program, "mode"), mode);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+
+        glBindTexture(GL_TEXTURE_2D, targetTexture);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, rctar.left, rctar.top, 0, 0, width, height);
+        target->MarkGPUChanged();
+        ++GPUDrawCount;
+        if (!LoggedActive)
+        {
+            TVPAddImportantLog(ttstr(TJS_N("GPU mixing active: OpenGL render manager, first method=")) +
+                               method->GetName().c_str());
+            LoggedActive = true;
+        }
+        return true;
+    }
+
+public:
+    ~tTVPOpenGLRenderManager() override
+    {
+        if (OutputTexture) glDeleteTextures(1, &OutputTexture);
+        if (FBO) glDeleteFramebuffers(1, &FBO);
+        if (VAO) glDeleteVertexArrays(1, &VAO);
+        if (Program) glDeleteProgram(Program);
+    }
+
+    const char* GetName() override { return "OpenGL"; }
+    bool IsSoftware() override { return false; }
+
+    iTVPTexture2D* CreateTexture2D(const void* pixel,
+                                   int pitch,
+                                   unsigned int w,
+                                   unsigned int h,
+                                   TVPTextureFormat::e format,
+                                   int flags = RENDER_CREATE_TEXTURE_FLAG_ANY) override
+    {
+        return new tTVPGLTexture2D(pixel, pitch, w, h, format);
+    }
+    iTVPTexture2D* CreateTexture2D(tTVPBitmap* bmp) override
+    {
+        return new tTVPGLTexture2D(bmp->GetBits(), bmp->GetPitch(), bmp->GetWidth(),
+                                   bmp->GetHeight(),
+                                   bmp->GetBPP() == 8 ? TVPTextureFormat::Gray
+                                                      : TVPTextureFormat::RGBA);
+    }
+    iTVPTexture2D* CreateTexture2D(unsigned int neww,
+                                   unsigned int newh,
+                                   iTVPTexture2D* texture) override
+    {
+        auto* result = new tTVPGLTexture2D(nullptr, 0, neww, newh, texture->GetFormat());
+        const unsigned int h = std::min(newh, texture->GetHeight());
+        const unsigned int w = std::min(neww, texture->GetWidth());
+        const int pixelSize = texture->GetFormat() == TVPTextureFormat::Gray ? 1 : 4;
+        for (unsigned int y = 0; y < h; ++y)
+            memcpy(result->GetScanLineForWrite(y), texture->GetScanLineForRead(y), w * pixelSize);
+        return result;
+    }
+    iTVPTexture2D* CreateTexture2D(tTJSBinaryStream* stream) override { return nullptr; }
+
+    void OperateRect(iTVPRenderMethod* method,
+                     iTVPTexture2D* tar,
+                     iTVPTexture2D* reftar,
+                     const tTVPRect& rctar,
+                     const tRenderTexRectArray& textures) override
+    {
+        if (!GPUOperateRect(method, tar, rctar, textures))
+            tTVPSoftwareRenderManager::OperateRect(method, tar, reftar, rctar, textures);
+    }
+
+    bool GetRenderStat(unsigned int& drawCount, uint64_t& vmemsize) override
+    {
+        unsigned int softwareCount = 0;
+        tTVPSoftwareRenderManager::GetRenderStat(softwareCount, vmemsize);
+        drawCount = softwareCount + GPUDrawCount;
+        GPUDrawCount = 0;
+        return true;
+    }
+    bool GetTextureStat(iTVPTexture2D* texture, uint64_t& vmemsize) override
+    {
+        auto* glTexture = dynamic_cast<tTVPGLTexture2D*>(texture);
+        if (!glTexture)
+            return tTVPSoftwareRenderManager::GetTextureStat(texture, vmemsize);
+        vmemsize = glTexture->GetMemorySize();
+        return true;
+    }
+};
+
+static iTVPRenderManager* TVPGetOpenGLRenderManager()
+{
+    return new tTVPOpenGLRenderManager();
+}
+
 static std::map<ttstr, std::pair<iTVPRenderManager* (*)(), iTVPRenderManager*>>*
     _RenderManagerFactory;
 
@@ -4956,7 +5490,7 @@ iTVPRenderManager* TVPGetRenderManager()
     static iTVPRenderManager* _RenderManager;
     if (!_RenderManager)
     {
-        ttstr str = "software";
+        ttstr str = TVPSettings.renderer == "opengl" ? "opengl" : "software";
         _RenderManager = TVPGetRenderManager(str);
     }
     return _RenderManager;
@@ -4982,3 +5516,12 @@ public:
         TVPRegisterRenderManager("software", TVPGetSoftwareRenderManager);
     }
 } __tTVPSoftwareRenderManagerAutoReigster_instance;
+
+static class __tTVPOpenGLRenderManagerAutoRegister
+{
+public:
+    __tTVPOpenGLRenderManagerAutoRegister()
+    {
+        TVPRegisterRenderManager("opengl", TVPGetOpenGLRenderManager);
+    }
+} __tTVPOpenGLRenderManagerAutoRegister_instance;

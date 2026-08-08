@@ -88,7 +88,7 @@ public:
     virtual tjs_int GetHeight() const = 0;
     virtual void GetWinSize(tjs_int& w, tjs_int& h) = 0;
     virtual void SetZoom(tjs_int numer, tjs_int denom) = 0;
-    virtual void UpdateDrawBuffer(iTVPTexture2D* tex) = 0;
+    virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) = 0;
     virtual void InvalidateClose() = 0;
     virtual bool GetWindowActive() = 0;
     virtual void Close() = 0;

@@ -41,6 +41,7 @@ tTVPLayerManager::tTVPLayerManager(iTVPLayerTreeOwner* owner)
     EnabledWorkRefCount = 0;
     FocusChangeLock = false;
     VisualStateChanged = true;
+    DrawBufferUpdateRectPending = false;
     LastMouseMoveX = -1;
     LastMouseMoveY = -1;
     InNotifyingHintOrCursorChange = false;
@@ -186,6 +187,7 @@ void tTVPLayerManager::AttachPrimary(tTJSNI_BaseLayer* pri)
         EnabledWorkRefCount = 0;
         OverallOrderIndexValid = false;
         UpdateRegion.Clear();
+        DrawBufferUpdateRectPending = false;
         pri->SetVisible(true);
         pri->SetOpacity(255);
     }
@@ -202,6 +204,7 @@ void tTVPLayerManager::DetachPrimary()
         ForceMouseLeave();
         NotifyPart(Primary);
         Primary = NULL;
+        DrawBufferUpdateRectPending = false;
     }
 }
 //---------------------------------------------------------------------------
@@ -1196,7 +1199,38 @@ void tTVPLayerManager::UpdateToDrawDevice()
     // drawdevice -> layer
     if (!Primary)
         return;
+
+    const bool has_update = UpdateRegion.GetCount() != 0;
+    tTVPRect completed_rect;
+    if (has_update)
+        completed_rect = UpdateRegion.GetBound();
+
     Primary->CompleteForWindow(this);
+
+    if (has_update)
+    {
+        if (DrawBufferUpdateRectPending)
+        {
+            DrawBufferUpdateRect.left = std::min(DrawBufferUpdateRect.left, completed_rect.left);
+            DrawBufferUpdateRect.top = std::min(DrawBufferUpdateRect.top, completed_rect.top);
+            DrawBufferUpdateRect.right = std::max(DrawBufferUpdateRect.right, completed_rect.right);
+            DrawBufferUpdateRect.bottom = std::max(DrawBufferUpdateRect.bottom, completed_rect.bottom);
+        }
+        else
+        {
+            DrawBufferUpdateRect = completed_rect;
+            DrawBufferUpdateRectPending = true;
+        }
+    }
+}
+//---------------------------------------------------------------------------
+bool tTVPLayerManager::ConsumeDrawBufferUpdateRect(tTVPRect& rect)
+{
+    if (!DrawBufferUpdateRectPending)
+        return false;
+    rect = DrawBufferUpdateRect;
+    DrawBufferUpdateRectPending = false;
+    return true;
 }
 //---------------------------------------------------------------------------
 void tTVPLayerManager::NotifyUpdateRegionFixed()

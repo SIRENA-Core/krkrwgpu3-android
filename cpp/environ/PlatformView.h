@@ -36,6 +36,12 @@ std::vector<std::string> TVPListAllRenderBackend();
 // 对于GPU渲染，需要加载GPU函数(后端自行处理，TVPSettings.renderer告知当前渲染后端)
 // 对于软渲染，需要提供相应的处理函数
 void TVPCreateTextureBackend(TVPSprite& sp);
-void TVPUpdateTextureBackend(TVPSprite* sp, uint8_t* buff, int width, int height, int pitch);
+void TVPUpdateTextureBackend(TVPSprite* sp,
+                             uint8_t* buff,
+                             int updateX,
+                             int updateY,
+                             int updateWidth,
+                             int updateHeight,
+                             int pitch);
 void TVPDestroyTextureBackend(TVPSprite* sp);
 void TVPRenderTextureBackend(TVPSprite* sp, int posX, int posY, int width, int height);

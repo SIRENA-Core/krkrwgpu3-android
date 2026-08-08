@@ -1468,19 +1468,22 @@ tjs_int tTJSInterCodeContext::ExecuteCode(
     catch (eTJS& e)
     {
         DEBUGGER_EXCEPTION_HOOK;
-        DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
+        if (TJSEnableDebugMode)
+            DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
         TJS_eTJSScriptError(e.GetMessage(), this, (tjs_int)(codesave - CodeArea));
     }
     catch (std::exception& e)
     {
         DEBUGGER_EXCEPTION_HOOK;
-        DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
+        if (TJSEnableDebugMode)
+            DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
         TJS_eTJSScriptError(e.what(), this, (tjs_int)(codesave - CodeArea));
     }
     catch (const char* text)
     {
         DEBUGGER_EXCEPTION_HOOK;
-        DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
+        if (TJSEnableDebugMode)
+            DisplayExceptionGeneratedCode((tjs_int)(codesave - CodeArea), ra_org);
         TJS_eTJSScriptError(text, this, (tjs_int)(codesave - CodeArea));
     }
 #undef DEBUGGER_EXCEPTION_HOOK

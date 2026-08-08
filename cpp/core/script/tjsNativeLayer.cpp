@@ -7450,6 +7450,8 @@ void tTJSNI_BaseLayer::InternalComplete2_GPU(tTVPRect updateregion, tTVPDrawable
         Manager->QueryUpdateExcludeRect();
     updateregion.add_offsets(Rect.left, Rect.top);
     Draw_GPU(drawable, 0, 0, updateregion, false);
+    if (Manager)
+        Manager->GetUpdateRegionForCompletion().Clear();
 }
 
 //---------------------------------------------------------------------------

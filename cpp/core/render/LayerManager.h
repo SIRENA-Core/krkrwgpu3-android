@@ -209,6 +209,7 @@ public:
     //! @brief		(Window->DrawDevice) レイヤ構造をコンソールにダンプする
     virtual void DumpLayerStructure() = 0;
     virtual iTVPBaseBitmap* GetDrawBuffer() = 0;
+    virtual bool ConsumeDrawBufferUpdateRect(tTVPRect& rect) = 0;
 };
 //---------------------------------------------------------------------------
 /*]*/
@@ -273,6 +274,8 @@ class tTVPLayerManager : public iTVPLayerManager, public tTVPDrawable
     // hold overall nodes;
     // use GetAllNodes to retrieve the newest information of this
     tTVPComplexRect UpdateRegion; // window update region
+    tTVPRect DrawBufferUpdateRect;
+    bool DrawBufferUpdateRectPending;
 
     bool FocusChangeLock;
 
@@ -320,6 +323,7 @@ public: // methods from tTVPDrawable
                                tTVPLayerType type,
                                tjs_int opacity) override;
     virtual tTVPBaseTexture* GetDrawBuffer() override { return DrawBuffer; }
+    virtual bool ConsumeDrawBufferUpdateRect(tTVPRect& rect) override;
     tTVPBaseTexture* GetOrCreateDrawBuffer();
 
 public:

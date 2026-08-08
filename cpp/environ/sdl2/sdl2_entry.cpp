@@ -651,9 +651,16 @@ void TVPCreateTextureBackend(TVPSprite& sp)
     SDL_SetTextureBlendMode((SDL_Texture*)sp.texture.swTexture, SDL_BLENDMODE_BLEND);
 }
 
-void TVPUpdateTextureBackend(TVPSprite* sp, uint8_t* buff, int width, int height, int pitch)
+void TVPUpdateTextureBackend(TVPSprite* sp,
+                             uint8_t* buff,
+                             int updateX,
+                             int updateY,
+                             int updateWidth,
+                             int updateHeight,
+                             int pitch)
 {
-    SDL_UpdateTexture((SDL_Texture*)sp->texture.swTexture, nullptr, buff, pitch);
+    SDL_Rect rect = {updateX, updateY, updateWidth, updateHeight};
+    SDL_UpdateTexture((SDL_Texture*)sp->texture.swTexture, &rect, buff, pitch);
 }
 
 void TVPDestroyTextureBackend(TVPSprite* sp)

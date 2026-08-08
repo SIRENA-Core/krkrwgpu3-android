@@ -533,8 +533,23 @@ void tTVPBasicDrawDevice::Show()
         if (form && Manager)
         {
             iTVPBaseBitmap* buf = Manager->GetDrawBuffer();
+            tTVPRect updateRect;
             if (buf)
-                form->UpdateDrawBuffer(buf->GetTexture());
+            {
+                const bool hasDirtyRect = Manager->ConsumeDrawBufferUpdateRect(updateRect);
+                if (TVPSettings.renderer != "opengl")
+                {
+                    // SDL's software presenter historically uploaded the complete draw buffer.
+                    // Some transition/effect paths mutate it without a matching layer dirty rect;
+                    // restricting the upload to UpdateRegion leaves stale black/white pixels.
+                    updateRect = tTVPRect(0, 0, buf->GetWidth(), buf->GetHeight());
+                    form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                }
+                else if (hasDirtyRect)
+                {
+                    form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                }
+            }
         }
     }
 }

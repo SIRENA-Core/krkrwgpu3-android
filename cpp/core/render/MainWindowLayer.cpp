@@ -510,7 +510,7 @@ public:
         RecalcPaintBox();
     }
 
-    virtual void UpdateDrawBuffer(iTVPTexture2D* tex) override
+    virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) override
     {
         if (!tex)
             return;
@@ -518,18 +518,38 @@ public:
             return;
 
         {
+            bool textureResized = false;
             if (pSprite->width != tex->GetWidth() || pSprite->height != tex->GetHeight())
             {
                 SetSize(tex->GetWidth(), tex->GetHeight());
+                textureResized = true;
             }
 
-            tjs_uint8* picData = nullptr;
-            tjs_int pic_pitch;
-            bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
-            krkrsdl3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
-                                           pic_pitch);
-            if (isNeedFree)
-                free(picData);
+            tTVPRect clipped;
+            const tTVPRect textureRect(0, 0, pSprite->width, pSprite->height);
+            if (textureResized)
+                clipped = textureRect;
+            else if (!TVPIntersectRect(&clipped, updateRect, textureRect))
+                clipped.clear();
+            if (!clipped.is_empty())
+            {
+                const uintptr_t nativeTexture = tex->GetNativeHandle();
+                const bool copiedOnGPU = nativeTexture &&
+                    krkrsdl3::TVPCopyTexture(pSprite, nativeTexture, pSprite->width,
+                                             pSprite->height, clipped.left, clipped.top,
+                                             clipped.get_width(), clipped.get_height());
+                if (!copiedOnGPU)
+                {
+                    tjs_uint8* picData = nullptr;
+                    tjs_int pic_pitch;
+                    bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
+                    krkrsdl3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
+                                               pic_pitch, clipped.left, clipped.top,
+                                               clipped.get_width(), clipped.get_height());
+                    if (isNeedFree)
+                        free(picData);
+                }
+            }
         }
     }
 

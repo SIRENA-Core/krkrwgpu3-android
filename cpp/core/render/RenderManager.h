@@ -5,9 +5,8 @@
 #include <stdint.h>
 #include <string>
 
-// 由于gpu兼容软渲染，但软渲染不兼容gpu
-// 所以对于内核我们按照krkr2/krkrz原版思路，保持完全软渲染
-// gpu加速则放入插件中，使用特殊的Layer和DrawDevice来实现
+// The OpenGL manager keeps a CPU shadow for APIs that require direct bitmap access.
+// Unsupported GPU operations transparently fall back to the software implementation.
 struct TVPTextureFormat
 {
     enum e
@@ -63,6 +62,7 @@ public:
     virtual bool IsStatic() = 0; // aka. is readonly
     virtual bool IsOpaque() = 0;
     virtual bool GetTextureData(void* picData, tjs_int& pic_pitch) = 0;
+    virtual uintptr_t GetNativeHandle() { return 0; }
     virtual bool GetScale(float& x, float& y)
     {
         x = 1.f;
@@ -89,6 +89,7 @@ public:
     virtual void SetParameterColor4B(int id, unsigned int clr){};
     virtual void SetParameterOpa(int id, int Value){};
     virtual void SetParameterFloatArray(int id, float* Value, int nElem){};
+    virtual int GetParameterOpa() const { return 255; }
     virtual iTVPRenderMethod* SetBlendFuncSeparate(
         int func, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha)
     {
