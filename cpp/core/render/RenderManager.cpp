@@ -1159,10 +1159,16 @@ public:
 
 static tjs_int GetAdaptiveThreadNum(tjs_int pixelNum, float factor)
 {
-    if (pixelNum >= factor * 500)
-        return TVPGetThreadNum();
-    else
+    if (pixelNum < factor * 500)
         return 1;
+
+    const tjs_int available = TVPGetThreadNum();
+    // A parallel region is not free on Android.  Two workers are enough for
+    // ordinary layer/text updates; reserve four-way splitting for roughly
+    // full-screen work.  The thresholds retain the method-specific factor.
+    if (pixelNum < factor * 2000)
+        return std::min<tjs_int>(available, 2);
+    return std::min<tjs_int>(available, 4);
 }
 
 class tTVPRenderMethod_FillARGB : public tTVPRenderMethod_Software

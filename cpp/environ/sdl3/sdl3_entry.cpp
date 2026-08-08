@@ -447,6 +447,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         default:
             break;
     }
+    // A paused SDL renderer can lose its backbuffer when the Android surface
+    // is exposed or focus/input changes.  Input must also be able to reveal a
+    // script-side visual update that does not touch a Layer texture in the
+    // same event turn.  Submit one frame for each SDL event; static idle still
+    // remains throttled because no events means no request.
+    if (event->type != SDL_EVENT_QUIT)
+        krkrsdl3::TVPRequestPresent();
     return SDL_APP_CONTINUE;
 }
 
@@ -462,6 +469,15 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH);
     else
         SDL_GetWindowSize(tvp_window, &RW, &RH);
+
+    static int lastPresenterWidth = 0;
+    static int lastPresenterHeight = 0;
+    if (RW != lastPresenterWidth || RH != lastPresenterHeight)
+    {
+        lastPresenterWidth = RW;
+        lastPresenterHeight = RH;
+        krkrsdl3::TVPRequestPresent();
+    }
     if (TVPSettings.renderer == "opengl")
     {
         // 合成器完成渲染
@@ -471,6 +487,44 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     }
     else
     {
+        static Uint64 perfPeriodStart = 0;
+        static Uint64 lastSoftwarePresent = 0;
+        static Uint64 presentMs = 0;
+        static Uint32 presents = 0;
+        static Uint32 skippedPresents = 0;
+        const Uint64 now = SDL_GetTicks();
+        if (!perfPeriodStart)
+            perfPeriodStart = now;
+        // Application::Run and event processing must continue at their normal
+        // cadence, but an unchanged software frame has nothing to upload or
+        // present.  Texture/layer/window changes explicitly request a frame.
+        // Some legacy script/video paths change the final visible state without
+        // touching a Layer texture or emitting an SDL event.  A sparse
+        // keep-alive present recovers that state (and a lost SDL backbuffer)
+        // without returning to the old every-iteration busy renderer.
+        const bool requested = krkrsdl3::TVPConsumePresentRequest();
+        const bool keepAliveDue = !lastSoftwarePresent || now - lastSoftwarePresent >= 500;
+        if (!requested && !keepAliveDue)
+        {
+            ++skippedPresents;
+            if (now - perfPeriodStart >= 1000)
+            {
+                TVPAddImportantLog(TJS_N("SWRender present: count=") + ttstr((tjs_int)presents) +
+                                   TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                                   TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+                perfPeriodStart = now;
+                presentMs = 0;
+                presents = 0;
+                skippedPresents = 0;
+            }
+            // SDL's callback loop otherwise immediately re-enters AppIterate
+            // and burns a full core while a visual-novel scene is static.
+            // One millisecond keeps input/timer latency intact while yielding
+            // the processor to audio and the operating system.
+            SDL_Delay(1);
+            return SDL_APP_CONTINUE;
+        }
+        const Uint64 presentBegin = SDL_GetTicks();
         // 写入缓冲区
         SDL_SetRenderDrawColor(tvp_renderer, 0, 0, 0, 0);
         SDL_RenderClear(tvp_renderer);
@@ -478,6 +532,19 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         krkrsdl3::TVPRenderOnce(RW, RH);
         // 渲染
         SDL_RenderPresent(tvp_renderer);
+        lastSoftwarePresent = SDL_GetTicks();
+        presentMs += SDL_GetTicks() - presentBegin;
+        ++presents;
+        if (SDL_GetTicks() - perfPeriodStart >= 1000)
+        {
+            TVPAddImportantLog(TJS_N("SWRender present: count=") + ttstr((tjs_int)presents) +
+                               TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                               TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+            perfPeriodStart = SDL_GetTicks();
+            presentMs = 0;
+            presents = 0;
+            skippedPresents = 0;
+        }
     }
     return SDL_APP_CONTINUE;
 }

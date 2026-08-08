@@ -18,12 +18,66 @@
 #include "TVPDebug.h"
 #include "TVPSystem.h"
 #include "TVPSettings.h"
+#include "Platform.h"
 
 //---------------------------------------------------------------------------
 // オプション
 //---------------------------------------------------------------------------
 static tjs_int TVPBasicDrawDeviceOptionsGeneration = 0;
 bool TVPZoomInterpolation = true;
+
+namespace
+{
+struct tTVPSoftwareUploadStats
+{
+    tjs_uint64 periodStart = 0;
+    tjs_uint64 composeMs = 0;
+    tjs_uint64 uploadMs = 0;
+    tjs_uint64 uploadedPixels = 0;
+    tjs_uint uploads = 0;
+    tjs_uint fullUploads = 0;
+    tjs_uint dirtyUploads = 0;
+    tjs_uint resizeUploads = 0;
+    tjs_uint transitionUploads = 0;
+    tjs_uint videoUploads = 0;
+    tjs_uint unknownUploads = 0;
+};
+
+tTVPSoftwareUploadStats TVPSoftwareUploadStats;
+
+void TVPLogSoftwareUploadStats(tjs_uint64 now)
+{
+    auto& stats = TVPSoftwareUploadStats;
+    if (!stats.periodStart)
+        stats.periodStart = now;
+    if (now - stats.periodStart < 1000)
+        return;
+    ttstr log = TJS_N("SWRender perf: compose=") + ttstr((tjs_int)stats.composeMs) +
+        TJS_N("ms upload=") + ttstr((tjs_int)stats.uploadMs) + TJS_N("ms uploads=") +
+        ttstr((tjs_int)stats.uploads) + TJS_N(" full=") + ttstr((tjs_int)stats.fullUploads) +
+        TJS_N(" dirty=") + ttstr((tjs_int)stats.dirtyUploads) + TJS_N(" pixels=") +
+        ttstr((tjs_int64)stats.uploadedPixels) + TJS_N(" reasons[r/t/v/u]=") +
+        ttstr((tjs_int)stats.resizeUploads) + TJS_N("/") +
+        ttstr((tjs_int)stats.transitionUploads) + TJS_N("/") +
+        ttstr((tjs_int)stats.videoUploads) + TJS_N("/") +
+        ttstr((tjs_int)stats.unknownUploads);
+    TVPAddImportantLog(log);
+    stats = tTVPSoftwareUploadStats{};
+    stats.periodStart = now;
+}
+
+void TVPCountFullUploadReason(tTVPDrawBufferUploadReason reason)
+{
+    switch (reason)
+    {
+    case dburResize: ++TVPSoftwareUploadStats.resizeUploads; break;
+    case dburTransition: ++TVPSoftwareUploadStats.transitionUploads; break;
+    case dburVideo: ++TVPSoftwareUploadStats.videoUploads; break;
+    case dburUnknownWrite: ++TVPSoftwareUploadStats.unknownUploads; break;
+    default: break;
+    }
+}
+} // namespace
 //---------------------------------------------------------------------------
 static void TVPInitBasicDrawDeviceOptions()
 {
@@ -519,7 +573,10 @@ void tTVPBasicDrawDevice::Update()
     // すべての layer manager の UpdateToDrawDevice を呼ぶ
     if (Manager)
     {
+        const tjs_uint64 begin = TVPGetRoughTickCount();
         Manager->UpdateToDrawDevice();
+        if (TVPSettings.renderer != "opengl")
+            TVPSoftwareUploadStats.composeMs += TVPGetRoughTickCount() - begin;
     }
 }
 //---------------------------------------------------------------------------
@@ -537,13 +594,30 @@ void tTVPBasicDrawDevice::Show()
             if (buf)
             {
                 const bool hasDirtyRect = Manager->ConsumeDrawBufferUpdateRect(updateRect);
+                tTVPDrawBufferUploadReason fullReason = dburNone;
+                const bool fullUpload = Manager->ConsumeFullDrawBufferUpload(fullReason);
                 if (TVPSettings.renderer != "opengl")
                 {
-                    // SDL's software presenter historically uploaded the complete draw buffer.
-                    // Some transition/effect paths mutate it without a matching layer dirty rect;
-                    // restricting the upload to UpdateRegion leaves stale black/white pixels.
-                    updateRect = tTVPRect(0, 0, buf->GetWidth(), buf->GetHeight());
-                    form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                    if (fullUpload || hasDirtyRect)
+                    {
+                        if (fullUpload)
+                            updateRect = tTVPRect(0, 0, buf->GetWidth(), buf->GetHeight());
+                        const tjs_uint64 begin = TVPGetRoughTickCount();
+                        form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                        auto& stats = TVPSoftwareUploadStats;
+                        ++stats.uploads;
+                        stats.uploadMs += TVPGetRoughTickCount() - begin;
+                        stats.uploadedPixels += (tjs_uint64)updateRect.get_width() *
+                                                (tjs_uint64)updateRect.get_height();
+                        if (fullUpload)
+                        {
+                            ++stats.fullUploads;
+                            TVPCountFullUploadReason(fullReason);
+                        }
+                        else
+                            ++stats.dirtyUploads;
+                        TVPLogSoftwareUploadStats(TVPGetRoughTickCount());
+                    }
                 }
                 else if (hasDirtyRect)
                 {

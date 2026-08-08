@@ -1189,6 +1189,7 @@ void TVPInitializeBaseSystems()
 // system initializer / uninitializer
 //---------------------------------------------------------------------------
 static tjs_uint64 TVPTotalPhysMemory = 0;
+
 void TVPBeforeSystemInit()
 {
     // set system archive delimiter after patch.tjs specified

@@ -17,6 +17,11 @@ void TVPJoinTexture(TVPSprite* sp);
 void TVPDepartTexture(TVPSprite* sp);
 // 渲染函数
 void TVPRenderOnce(int winWidth, int winHeight);
+// The SDL software presenter is driven by a high-frequency application loop.
+// Keep presentation demand separate from that loop so an unchanged scene does
+// not continuously clear, draw and present the same frame.
+void TVPRequestPresent();
+bool TVPConsumePresentRequest();
 void TVPCreateTexture(TVPSprite& sp);
 void TVPUpdateTexture(TVPSprite* sp,
                       uint8_t* buff,

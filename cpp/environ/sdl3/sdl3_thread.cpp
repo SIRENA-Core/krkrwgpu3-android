@@ -36,13 +36,28 @@ tTVPThread::tTVPThread(const char* name)
     Suspended = true;
 
     _impl = new TVPThreadImpl;
+    THR_IMPL->mutex = SDL_CreateMutex();
+    THR_IMPL->cond = SDL_CreateCondition();
+    // StartProc may immediately wait on these synchronization primitives.
+    // Creating the native thread first races that wait against initialization
+    // and intermittently crashes TVPWaveSoundBuf in pthread_mutex_lock.
+    if (!THR_IMPL->mutex || !THR_IMPL->cond)
+    {
+        SDL_DestroyCondition(THR_IMPL->cond);
+        SDL_DestroyMutex(THR_IMPL->mutex);
+        delete THR_IMPL;
+        _impl = NULL;
+        TVPThrowInternalError;
+    }
     THR_IMPL->thread = SDL_CreateThread(StartProc, name, this);
     if (!THR_IMPL->thread)
     {
+        SDL_DestroyCondition(THR_IMPL->cond);
+        SDL_DestroyMutex(THR_IMPL->mutex);
+        delete THR_IMPL;
+        _impl = NULL;
         TVPThrowInternalError;
     }
-    THR_IMPL->mutex = SDL_CreateMutex();
-    THR_IMPL->cond = SDL_CreateCondition();
 }
 //---------------------------------------------------------------------------
 tTVPThread::~tTVPThread()
@@ -190,6 +205,13 @@ static tjs_int TVPThreadTaskNum, TVPThreadTaskCount;
 int TVPGetThreadNum(void)
 {
     tjs_int threadNum = TVPDrawThreadNum ? TVPDrawThreadNum : TVPGetProcessorNum();
+#ifdef _KRKRSDL3_ANDROID
+    // On mobile, using every logical core for one blend competes with the
+    // script, audio and SDL threads, and frequently wakes efficiency cores.
+    // Explicit -drawthread values remain authoritative; only auto is capped.
+    if (!TVPDrawThreadNum)
+        threadNum = std::min<tjs_int>(threadNum, 4);
+#endif
     threadNum = std::min(threadNum, TVPMaxThreadNum);
     return threadNum;
 }

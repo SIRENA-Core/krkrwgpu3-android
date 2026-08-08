@@ -19,6 +19,20 @@ static std::vector<TVPSprite*> renderTexture;
 
 namespace krkrsdl3
 {
+static bool TVPPresentRequested = true;
+
+void TVPRequestPresent()
+{
+    TVPPresentRequested = true;
+}
+
+bool TVPConsumePresentRequest()
+{
+    const bool requested = TVPPresentRequested;
+    TVPPresentRequested = false;
+    return requested;
+}
+
 // base
 static std::unordered_set<std::string> sTVPGLExtensions;
 void fetchGLInfo()
@@ -235,6 +249,7 @@ static void SW_DrawTexture(TVPSprite* sp, int w, int h)
 void TVPJoinTexture(TVPSprite* sp)
 {
     renderTexture.push_back(sp);
+    TVPRequestPresent();
 }
 
 // 素材离开渲染
@@ -245,6 +260,7 @@ void TVPDepartTexture(TVPSprite* sp)
         if (renderTexture.at(i)->texture.gpuTexture == sp->texture.gpuTexture)
         {
             renderTexture.erase(renderTexture.begin() + i);
+            TVPRequestPresent();
             break;
         }
     }
@@ -310,6 +326,7 @@ void TVPCreateTexture(TVPSprite& sp)
     {
         TVPCreateTextureBackend(sp);
     }
+    TVPRequestPresent();
 }
 
 // 更新素材
@@ -352,6 +369,7 @@ void TVPUpdateTexture(TVPSprite* sp,
         TVPUpdateTextureBackend(sp, updateBuffer, updateX, updateY, updateWidth, updateHeight,
                                 pitch);
     }
+    TVPRequestPresent();
 }
 
 bool TVPCopyTexture(TVPSprite* sp,
@@ -407,6 +425,7 @@ void TVPDestroyTexture(TVPSprite* sp)
     {
         TVPDestroyTextureBackend(sp);
     }
+    TVPRequestPresent();
 }
 
 } // namespace krkrsdl3

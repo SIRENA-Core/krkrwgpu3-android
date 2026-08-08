@@ -17,6 +17,15 @@
 
 /*[*/
 class tTJSNI_BaseLayer;
+
+enum tTVPDrawBufferUploadReason
+{
+    dburNone,
+    dburResize,
+    dburTransition,
+    dburVideo,
+    dburUnknownWrite,
+};
 //---------------------------------------------------------------------------
 // abstract class of Layer Manager
 //---------------------------------------------------------------------------
@@ -210,6 +219,8 @@ public:
     virtual void DumpLayerStructure() = 0;
     virtual iTVPBaseBitmap* GetDrawBuffer() = 0;
     virtual bool ConsumeDrawBufferUpdateRect(tTVPRect& rect) = 0;
+    virtual void ForceFullDrawBufferUpload(tTVPDrawBufferUploadReason reason) = 0;
+    virtual bool ConsumeFullDrawBufferUpload(tTVPDrawBufferUploadReason& reason) = 0;
 };
 //---------------------------------------------------------------------------
 /*]*/
@@ -276,6 +287,8 @@ class tTVPLayerManager : public iTVPLayerManager, public tTVPDrawable
     tTVPComplexRect UpdateRegion; // window update region
     tTVPRect DrawBufferUpdateRect;
     bool DrawBufferUpdateRectPending;
+    bool DrawBufferFullUploadPending;
+    tTVPDrawBufferUploadReason DrawBufferFullUploadReason;
 
     bool FocusChangeLock;
 
@@ -324,6 +337,8 @@ public: // methods from tTVPDrawable
                                tjs_int opacity) override;
     virtual tTVPBaseTexture* GetDrawBuffer() override { return DrawBuffer; }
     virtual bool ConsumeDrawBufferUpdateRect(tTVPRect& rect) override;
+    virtual void ForceFullDrawBufferUpload(tTVPDrawBufferUploadReason reason) override;
+    virtual bool ConsumeFullDrawBufferUpload(tTVPDrawBufferUploadReason& reason) override;
     tTVPBaseTexture* GetOrCreateDrawBuffer();
 
 public:
@@ -340,6 +355,7 @@ public:
     tTVPComplexRect& GetUpdateRegionForCompletion() { return UpdateRegion; }
 
 private:
+    void AddDrawBufferUpdateRect(const tTVPRect& rect);
     void _RecreateOverallOrderIndex(tjs_uint& index, std::vector<tTJSNI_BaseLayer*>& nodes);
 
 public:

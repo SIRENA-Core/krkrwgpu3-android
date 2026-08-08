@@ -42,6 +42,8 @@ tTVPLayerManager::tTVPLayerManager(iTVPLayerTreeOwner* owner)
     FocusChangeLock = false;
     VisualStateChanged = true;
     DrawBufferUpdateRectPending = false;
+    DrawBufferFullUploadPending = false;
+    DrawBufferFullUploadReason = dburNone;
     LastMouseMoveX = -1;
     LastMouseMoveY = -1;
     InNotifyingHintOrCursorChange = false;
@@ -103,6 +105,7 @@ tTVPBaseTexture* tTVPLayerManager::GetDrawTargetBitmap(const tTVPRect& rect, tTV
         DrawBuffer = new tTVPDestTexture(w, h);
         DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
         static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
+        ForceFullDrawBufferUpload(dburResize);
     }
     else
     {
@@ -115,10 +118,12 @@ tTVPBaseTexture* tTVPLayerManager::GetDrawTargetBitmap(const tTVPRect& rect, tTV
             neww += (neww & 1); // align to even
             DrawBuffer->SetSize(neww, newh, false);
             DrawBuffer->Fill(tTVPRect(0, 0, neww, newh), 0xFF000000);
+            ForceFullDrawBufferUpload(dburResize);
         }
     }
 
     cliprect = rect;
+    AddDrawBufferUpdateRect(rect);
     return DrawBuffer;
 }
 //---------------------------------------------------------------------------
@@ -143,6 +148,7 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect& destrect,
         DrawBuffer = new tTVPDestTexture(w, h);
         DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
         static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
+        ForceFullDrawBufferUpload(dburResize);
     }
     else
     {
@@ -155,10 +161,12 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect& destrect,
             neww += (neww & 1); // align to even
             DrawBuffer->SetSize(neww, newh, false);
             DrawBuffer->Fill(tTVPRect(0, 0, neww, newh), 0xFF000000);
+            ForceFullDrawBufferUpload(dburResize);
         }
     }
 
     DrawBuffer->Blt(destrect.left, destrect.top, bmp, cliprect, type, opacity, HoldAlpha);
+    AddDrawBufferUpdateRect(destrect);
 }
 
 tTVPBaseTexture* tTVPLayerManager::GetOrCreateDrawBuffer()
@@ -171,6 +179,7 @@ tTVPBaseTexture* tTVPLayerManager::GetOrCreateDrawBuffer()
         DrawBuffer = new tTVPDestTexture(w, h);
         DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
         static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
+        ForceFullDrawBufferUpload(dburResize);
     }
     return DrawBuffer;
 }
@@ -188,6 +197,8 @@ void tTVPLayerManager::AttachPrimary(tTJSNI_BaseLayer* pri)
         OverallOrderIndexValid = false;
         UpdateRegion.Clear();
         DrawBufferUpdateRectPending = false;
+        DrawBufferFullUploadPending = false;
+        DrawBufferFullUploadReason = dburNone;
         pri->SetVisible(true);
         pri->SetOpacity(255);
     }
@@ -205,6 +216,8 @@ void tTVPLayerManager::DetachPrimary()
         NotifyPart(Primary);
         Primary = NULL;
         DrawBufferUpdateRectPending = false;
+        DrawBufferFullUploadPending = false;
+        DrawBufferFullUploadReason = dburNone;
     }
 }
 //---------------------------------------------------------------------------
@@ -1230,6 +1243,43 @@ bool tTVPLayerManager::ConsumeDrawBufferUpdateRect(tTVPRect& rect)
         return false;
     rect = DrawBufferUpdateRect;
     DrawBufferUpdateRectPending = false;
+    return true;
+}
+
+void tTVPLayerManager::AddDrawBufferUpdateRect(const tTVPRect& rect)
+{
+    if (rect.is_empty())
+        return;
+    if (DrawBufferUpdateRectPending)
+    {
+        DrawBufferUpdateRect.left = std::min(DrawBufferUpdateRect.left, rect.left);
+        DrawBufferUpdateRect.top = std::min(DrawBufferUpdateRect.top, rect.top);
+        DrawBufferUpdateRect.right = std::max(DrawBufferUpdateRect.right, rect.right);
+        DrawBufferUpdateRect.bottom = std::max(DrawBufferUpdateRect.bottom, rect.bottom);
+    }
+    else
+    {
+        DrawBufferUpdateRect = rect;
+        DrawBufferUpdateRectPending = true;
+    }
+}
+
+void tTVPLayerManager::ForceFullDrawBufferUpload(tTVPDrawBufferUploadReason reason)
+{
+    // Preserve the first concrete reason in a frame. Resize is intentionally
+    // preferred because a recreated texture cannot safely accept a sub-update.
+    if (!DrawBufferFullUploadPending || reason == dburResize)
+        DrawBufferFullUploadReason = reason;
+    DrawBufferFullUploadPending = true;
+}
+
+bool tTVPLayerManager::ConsumeFullDrawBufferUpload(tTVPDrawBufferUploadReason& reason)
+{
+    if (!DrawBufferFullUploadPending)
+        return false;
+    reason = DrawBufferFullUploadReason;
+    DrawBufferFullUploadPending = false;
+    DrawBufferFullUploadReason = dburNone;
     return true;
 }
 //---------------------------------------------------------------------------
