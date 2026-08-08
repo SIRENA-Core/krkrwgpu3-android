@@ -888,6 +888,11 @@ static tjs_uint TVPRebuildAutoPathTable()
             ttstr arcname(path, (int)(sharp_pos - path.c_str()));
             ttstr in_arc_name(sharp_pos + 1);
             tTVPArchive::NormalizeInArchiveStorageName(in_arc_name);
+            // Archive normalization removes the trailing slash. Restore it before prefix
+            // matching so that "main/" cannot be mistaken for the start of "main2/...",
+            // and so relative subdirectories are measured from after the delimiter.
+            if (!in_arc_name.IsEmpty() && in_arc_name.GetLastChar() != TJS_N('/'))
+                in_arc_name += TJS_N('/');
             tjs_int in_arc_name_len = in_arc_name.GetLen();
 
             tTVPArchive* arc;
@@ -912,15 +917,17 @@ static tjs_uint TVPRebuildAutoPathTable()
                             // （如 "UpdateConfig.tjs"）在纯归档模式下解析到
                             // "启动游戏.xp3>system/UpdateConfig.tjs"。
                             // 关键：value 必须保留子目录前缀，否则合并路径会丢失 "system/"。
-                            const tjs_char* sub =
-                                TJS_strchr(name.c_str() + in_arc_name_len, TJS_N('/'));
-                            ttstr subdir_prefix;
-                            if (sub)
-                                subdir_prefix =
-                                    ttstr(name.c_str() + in_arc_name_len,
-                                          (int)(sub - (name.c_str() + in_arc_name_len)) + 1);
+                            ttstr relative_name(name.c_str() + in_arc_name_len);
+                            ttstr subdir_prefix = TVPExtractStoragePath(relative_name);
                             ttstr sname = TVPExtractStorageName(name);
-                            TVPAutoPathTable.Add(sname, path + subdir_prefix);
+                            // `path` is the caller-provided auto-path and may be
+                            // "archive.xp3>main" without a trailing delimiter.
+                            // Build the value from the normalized archive prefix;
+                            // otherwise a child such as common/override.tjs becomes
+                            // "archive.xp3>maincommon/override.tjs".
+                            TVPAutoPathTable.Add(
+                                sname,
+                                arcname + TVPArchiveDelimiter + in_arc_name + subdir_prefix);
                             count++;
                         }
                         else

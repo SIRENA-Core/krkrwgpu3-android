@@ -12,6 +12,10 @@
 #include "tjsCommHead.h"
 #include "XP3Archive.h"
 
+#ifdef _KRKRSDL3_ANDROID
+#include <android/log.h>
+#endif
+
 #include "TVPSystem.h"
 #include "TVPMsg.h"
 #include "TVPDebug.h"
@@ -199,6 +203,11 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 delete[] indexdata;
 
             tjs_uint64 index_ofs = st->ReadI64LE();
+#ifdef _KRKRSDL3_ANDROID
+            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-xp3",
+                                "%s index_ofs=%llu (0x%llx)", ArchiveName.AsStdString().c_str(),
+                                (unsigned long long)index_ofs, (unsigned long long)index_ofs);
+#endif
             st->SetPosition(index_ofs + offset);
 
             // read index to memory
@@ -360,6 +369,23 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
     if (indexdata)
         delete[] indexdata;
     delete st;
+
+#ifdef _KRKRSDL3_ANDROID
+    {
+        std::string log = std::string("FILES count=") + std::to_string(Count) + " |";
+        for (size_t i = 0; i < ItemVector.size() && i < 40; i++)
+        {
+            log += " " + ItemVector[i].Name.AsStdString();
+        }
+        // 顺带标记 override 相关文件是否存在
+        bool hasOverride = false;
+        for (auto& it : ItemVector)
+            if (it.Name.AsStdString().find("override") != std::string::npos)
+                hasOverride = true;
+        log += " | override=" + std::string(hasOverride ? "YES" : "NO");
+        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-xp3", "%s", log.c_str());
+    }
+#endif
 
     TVPAddLog(TVPFormatMessage(TVPInfoDoneWithContains, ttstr(Count), ttstr(segmentcount)));
 }
