@@ -60,7 +60,27 @@ void tTVPFileMedia::NormalizeDomainName(ttstr& name)
 //---------------------------------------------------------------------------
 void tTVPFileMedia::NormalizePathName(ttstr& name)
 {
-    // do nothing
+    // 路径安全校验（本媒体为本地文件系统，路径最终会透传给 OS）：
+    // 1. 拒绝内嵌 NUL（c_str() 传给 SDL/OS 时会被截断，造成路径混淆/越权访问）；
+    // 2. 过滤控制字符（0x00-0x1F）；
+    // 3. 限制超长路径（防止路径长度溢出）。
+    tjs_int len = name.GetLen();
+    if (len <= 0)
+        return;
+
+    if (TJS_strlen(name.c_str()) != len)
+        TVPThrowExceptionMessage(TVPInvalidPathName, name); // 内嵌 NUL
+
+    const tjs_int kMaxPathLen = 4096;
+    if (len > kMaxPathLen)
+        TVPThrowExceptionMessage(TVPInvalidPathName, name); // 超长路径
+
+    tjs_char* p = name.Independ();
+    for (tjs_int i = 0; i < len; ++i)
+    {
+        if (p[i] != 0 && (tjs_uint)p[i] < 0x20)
+            p[i] = TJS_N('_'); // 控制字符以 '_' 替换，避免透传到 OS 层
+    }
 }
 //---------------------------------------------------------------------------
 bool tTVPFileMedia::CheckExistentStorage(const ttstr& name)

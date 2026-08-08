@@ -402,7 +402,13 @@ ttstr tTVPStorageMediaManager::NormalizeStorageName(const ttstr& name,
                     pb--;
                 }
                 if (pb < pc)
-                    TVPThrowExceptionMessage(TVPInvalidPathName, name);
+                {
+                    // .. 越界（尝试越过根目录）：裁剪到根，忽略越界的 .. 段，
+                    // 不再抛异常，避免脚本拼接路径时中断
+                    pb = pc;
+                    delim = 0;
+                    dot_count = 0;
+                }
             }
 
             if (!delim)
@@ -599,6 +605,12 @@ public:
 
         // not exist in the cache
         tTVPArchive* arc = TVPOpenArchive(name, true);
+        if (!arc)
+        {
+            // 非归档文件（如 .tjs）被当作归档打开时 TVPOpenArchive 返回空指针，
+            // 直接抛「无法打开存储」而非对空指针建引用，避免空指针解引用导致崩溃
+            TVPThrowExceptionMessage(TVPCannotOpenStorage, name);
+        }
         tHolder holder(arc);
         ArchiveCache.AddWithHash(name, hash, holder);
         return arc;
@@ -896,12 +908,20 @@ static tjs_uint TVPRebuildAutoPathTable()
 
                         if (name.StartsWith(in_arc_name))
                         {
-                            if (!TJS_strchr(name.c_str() + in_arc_name_len, TJS_N('/')))
-                            {
-                                ttstr sname = TVPExtractStorageName(name);
-                                TVPAutoPathTable.Add(sname, path);
-                                count++;
-                            }
+                            // 归档内子目录文件也要进入 AutoPath 表，才能让 KAG 的裸名加载
+                            // （如 "UpdateConfig.tjs"）在纯归档模式下解析到
+                            // "启动游戏.xp3>system/UpdateConfig.tjs"。
+                            // 关键：value 必须保留子目录前缀，否则合并路径会丢失 "system/"。
+                            const tjs_char* sub =
+                                TJS_strchr(name.c_str() + in_arc_name_len, TJS_N('/'));
+                            ttstr subdir_prefix;
+                            if (sub)
+                                subdir_prefix =
+                                    ttstr(name.c_str() + in_arc_name_len,
+                                          (int)(sub - (name.c_str() + in_arc_name_len)) + 1);
+                            ttstr sname = TVPExtractStorageName(name);
+                            TVPAutoPathTable.Add(sname, path + subdir_prefix);
+                            count++;
                         }
                         else
                         {

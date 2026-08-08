@@ -199,9 +199,6 @@ static bool TVPFindRIFFChunk(tTVPStreamHolder& stream, const tjs_uint8* chunk)
 //---------------------------------------------------------------------------
 tTVPWaveDecoder* tTVPWDC_RIFFWave::Create(const ttstr& storagename, const ttstr& extension)
 {
-    if (extension != TJS_N(".wav"))
-        return NULL;
-
     tTVPStreamHolder stream(storagename);
 
     static const tjs_uint8 riff_mark[] = {/*R*/ 0x52, /*I*/ 0x49, /*F*/ 0x46, /*F*/ 0x46};

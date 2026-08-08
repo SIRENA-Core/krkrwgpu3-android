@@ -8,6 +8,8 @@
 #include "Platform.h"
 #include "PlatformMutex.h"
 
+#include <vector>
+
 //---------------------------------------------------------------------------
 // tTVPArchive
 //---------------------------------------------------------------------------
@@ -56,6 +58,51 @@ void tTVPArchive::NormalizeInArchiveStorageName(ttstr& name)
     *dest = 0;
 
     name.FixLen();
+
+    // resolve '.' and '..' segments in in-archive names（与文件系统路径消解一致）：
+    // '.' 忽略、'..' 回退上一段；'..' 越界时裁剪到根（不抛异常），
+    // 防止脚本拼接 "../.." 越权访问归档内其他路径。
+    {
+        std::vector<ttstr> segments;
+        const tjs_char* p = name.c_str();
+        while (*p)
+        {
+            const tjs_char* slash = TJS_strchr(p, TJS_N('/'));
+            ttstr seg = slash ? ttstr(p, (int)(slash - p)) : ttstr(p);
+            if (seg == TJS_N("."))
+            {
+                // 当前目录，跳过
+            }
+            else if (seg == TJS_N(".."))
+            {
+                if (!segments.empty())
+                    segments.pop_back();
+                // else: 越界裁剪到根
+            }
+            else if (!seg.IsEmpty())
+            {
+                segments.push_back(seg);
+            }
+            if (!slash)
+                break;
+            p = slash + 1;
+        }
+        if (segments.empty())
+        {
+            name = TJS_N("");
+        }
+        else
+        {
+            ttstr resolved;
+            for (size_t i = 0; i < segments.size(); ++i)
+            {
+                if (i)
+                    resolved += TJS_N("/");
+                resolved += segments[i];
+            }
+            name = resolved;
+        }
+    }
 }
 //---------------------------------------------------------------------------
 void tTVPArchive::AddToHash()

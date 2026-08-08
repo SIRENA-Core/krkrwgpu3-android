@@ -119,6 +119,24 @@ bool tTVPApplication::StartApplication()
     {
         // nothing to do
     }
+    catch (const TJS::eTJSSilent&)
+    {
+        // silent abort (e.g. user cancelled); do not surface a dialog
+    }
+    catch (const TJS::eTJS& e)
+    {
+        // 启动脚本执行抛出未捕获的脚本异常：上报错误而非直接 SIGABRT 崩溃。
+        // 避免“游戏闪退、无任何提示”。
+        ShowException(e.GetMessage());
+    }
+    catch (const std::exception& e)
+    {
+        ShowException(e.what());
+    }
+    catch (const tjs_char* text)
+    {
+        ShowException(text);
+    }
 
     return true;
 }

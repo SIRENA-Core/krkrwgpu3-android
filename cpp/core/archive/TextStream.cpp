@@ -55,6 +55,11 @@ static int utf8_mbtowc(unsigned short* pwc, const unsigned char* s)
         return 3;
     }
     else
+        // 4-byte sequences and everything above are intentionally NOT treated as valid
+        // UTF-8 here.  SJIS 日文文本（魔女的夜宴等）的汉字首字节可能落在 0xF0~0xF4，
+        // 若把 4 字节序列也算作合法 UTF-8，会让 SJIS 脚本被自动探测误判成 UTF-8，
+        // 整个脚本按 UTF-8 解码成乱码 → 首行 Syntax error。因此严格限定 UTF-8 最多 3 字节，
+        // 让 SJIS 脚本能正确回退到 SJIS 解码。
         return -1;
 }
 
@@ -102,28 +107,34 @@ static size_t _TextStream_mbstowcs(int (*func_mbtowc)(unsigned short*, const uns
 
 size_t TextStream_mbstowcs(tjs_wchar* pwcs, const tjs_char* s, size_t n)
 {
+    // An EXPLICIT encoding set via setTextEncoding / TVPSetDefaultReadEncoding
+    // is a forced override and takes precedence (KAG/游戏显式指定编码时必须尊重，
+    // 例如日语游戏强制 ShiftJIS、中文游戏强制 GBK；否则会被自动探测误判成 UTF-8，
+    // 导致脚本乱码、Syntax error)。
+    // Note: mbtowc_for_text_stream is ONLY ever set by that explicit call -- we
+    // never auto-cache a detection result into it, so this does NOT reintroduce
+    // the old "first file locks all files" bug.
     if (mbtowc_for_text_stream)
-    {
         return _TextStream_mbstowcs(mbtowc_for_text_stream, pwcs, s, n);
-    }
-    // trying every encoding available
-    size_t ret = _TextStream_mbstowcs(sjis_mbtowc, pwcs, s, n);
-    if (ret == (size_t)-1)
-    {
-        ret = _TextStream_mbstowcs(utf8_mbtowc, pwcs, s, n);
-        if (ret != (size_t)-1)
-        {
-            mbtowc_for_text_stream = utf8_mbtowc;
-            return ret;
-        }
-        ret = _TextStream_mbstowcs(gbk_mbtowc, pwcs, s, n);
-        if (ret != (size_t)-1)
-        {
-            mbtowc_for_text_stream = gbk_mbtowc;
-            return ret;
-        }
-    }
-    return ret;
+
+    // 未显式指定编码时，逐文件独立自动探测（无跨文件缓存）。
+    // order: UTF-8 -> SJIS -> GBK (strict UTF-8 first, so valid UTF-8 is never
+    // misjudged as SJIS).
+    size_t ret;
+
+    ret = _TextStream_mbstowcs(utf8_mbtowc, pwcs, s, n);
+    if (ret != (size_t)-1)
+        return ret;
+
+    ret = _TextStream_mbstowcs(sjis_mbtowc, pwcs, s, n);
+    if (ret != (size_t)-1)
+        return ret;
+
+    ret = _TextStream_mbstowcs(gbk_mbtowc, pwcs, s, n);
+    if (ret != (size_t)-1)
+        return ret;
+
+    return (size_t)-1;
 }
 
 static ttstr enc_utf8 = TJS_N("utf8"), enc_utf8_2 = TJS_N("utf-8"), enc_utf16 = TJS_N("utf16"),

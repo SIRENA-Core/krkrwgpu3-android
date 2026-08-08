@@ -412,6 +412,20 @@ void CVideoPlayerVideo::Execute()
             }
             else
             {
+                // AddData 失败：通常是因为 avcodec_send_packet 返回 EAGAIN（解码器内部
+                // 输入缓冲已满）。此时必须先 drain 解码输出（avcodec_receive_frame），
+                // 释放输入缓冲空间；否则同一个包会被反复重入队重试，
+                // 而 ProcessDecoderOutput 又永远不被调用，导致 TVPVideoPlayerV
+                // 以 100% CPU 无睡眠忙循环（视频永不推进 → 画面冻结、点击无响应）。
+                // FFmpeg 保证 send_packet 返回 EAGAIN 时 receive_frame 必能取出一帧，
+                // 因此这里的 ProcessDecoderOutput 一定能 drain 出一个帧。
+                ProcessDecoderOutput(frametime, pts);
+
+                // 重入队前必须先 AddRef 再 Put：Put 内部 AddRef 一次并在末尾 Release 一次，
+                // 净增 0；若不提前 AddRef，末尾的 pMsg->Release() 会把引用减到 0，
+                // 消息被 delete 而队列仍持有悬垂指针，稍后取出即双重释放 DemuxPacket → SIGABRT。
+                // （与视频 GENERAL_SYNCHRONIZE 重入队、音频 DEMUXER_PACKET 重入队保持一致）
+                pMsg->AddRef();
                 m_messageQueue.Put(pMsg, 0, false);
             }
         }

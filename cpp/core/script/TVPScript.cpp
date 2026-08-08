@@ -17,14 +17,22 @@
 #include "tjsArray.h"
 #include "TVPEvent.h"
 #include "TVPSystem.h"
+#include "TVPStorage.h"
 #include "TVPDebug.h"
 #include "TVPMsg.h"
 #include "Random.h"
 #include "TextStream.h"
 #include "Platform.h"
+#include "PlatformFile.h"
+#include "FilePathUtil.h"
 #include "tjsRandomGenerator.h"
 #include "TVPApplication.h"
 #include "WindowIntf.h"
+#ifdef _KRKRSDL3_ANDROID
+#include <android/log.h>
+#endif
+
+#include <sys/stat.h>
 
 #include "tjsNativeDebug.h"
 #include "tjsNativeLayer.h"
@@ -834,6 +842,19 @@ void TVPExecuteStorage(const ttstr& name,
     if (!TVPScriptEngine)
         TVPThrowInternalError;
 
+#ifdef _KRKRSDL3_ANDROID
+    extern void TVPEnsureWin32DialogClass();
+    // 诊断：打印 win32dialog.tjs 的实际加载路径（区分根目录明文版 vs xp3 内字节码版）
+    if (name == TJS_N("win32dialog.tjs"))
+    {
+        // 游戏脚本可能在启动阶段覆盖插件类；在字节码读取 Header/Items 前自愈。
+        TVPEnsureWin32DialogClass();
+        ttstr ph(TVPSearchPlacedPath(name));
+        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd",
+                            "loading win32dialog.tjs place=%s", ph.AsStdString().c_str());
+    }
+#endif
+
     { // for bytecode
         ttstr place(TVPSearchPlacedPath(name));
         ttstr shortname(TVPExtractStorageName(place));
@@ -1029,6 +1050,71 @@ void TVPDumpScriptEngine()
 
 bool TVPStartupSuccess = false;
 //---------------------------------------------------------------------------
+// TVPTryStartupFromArchives
+//---------------------------------------------------------------------------
+// 目录模式未解包、且启动脚本不在解包目录时，遍历游戏目录下候选 *.xp3 归档
+// （patch.xp3 优先于 data.xp3，其余按名排序，对齐原版 Kirikiri 补丁覆盖语义），
+// 对含 startup.tjs 的归档注册为 auto path 后重试执行启动脚本。
+// 返回是否成功定位并执行了 startup.tjs。
+static bool TVPTryStartupFromArchives()
+{
+    const ttstr nativeDir = TVPNativeProjectDir.IsEmpty()
+        ? TVPNativeProjectDir : IncludeTrailingBackslash(TVPNativeProjectDir);
+    if (nativeDir.IsEmpty() || !TVPCheckExistentLocalFolder(nativeDir))
+        return false;
+
+    // 枚举游戏目录下所有 *.xp3 文件（跳过子目录）
+    std::vector<std::string> xp3s;
+    TVPListDir(nativeDir.AsStdString(),
+               [&](const std::string& name, int mode)
+               {
+                   if (mode & S_IFDIR) return;
+                   std::string lower = name;
+                   std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+                   if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".xp3") == 0)
+                       xp3s.push_back(name);
+               });
+    if (xp3s.empty())
+        return false;
+
+    // patch.xp3 优先于 data.xp3，其余按名排序
+    std::sort(xp3s.begin(), xp3s.end(),
+              [](const std::string& a, const std::string& b)
+              {
+                  auto rank = [](const std::string& s) -> int
+                  {
+                      std::string l = s;
+                      std::transform(l.begin(), l.end(), l.begin(), ::tolower);
+                      if (l == "patch.xp3") return 0;
+                      if (l == "data.xp3") return 1;
+                      return 2;
+                  };
+                  int ra = rank(a), rb = rank(b);
+                  if (ra != rb) return ra < rb;
+                  return a < b;
+              });
+
+    for (const std::string& xp3 : xp3s)
+    {
+        ttstr arcPath = nativeDir + ttstr(xp3);
+        // 仅处理含 startup.tjs 的归档
+        if (TVPCheckArchive(arcPath) != 1)
+            continue;
+        // 注册为 auto path（file://<native>.xp3>），使归档内文件可按名搜索
+        TVPAddAutoPath(TJS_N("file://") + arcPath + TVPArchiveDelimiter);
+        try
+        {
+            TVPExecuteStorage(TVPStartupScriptName);
+            return true;
+        }
+        catch (...)
+        {
+            // 该归档启动失败，继续尝试下一个候选归档
+        }
+    }
+    return false;
+}
+//---------------------------------------------------------------------------
 // TVPExecuteStartupScript
 //---------------------------------------------------------------------------
 void TVPExecuteStartupScript()
@@ -1102,7 +1188,13 @@ void TVPExecuteStartupScript()
         {
             if (!TVPIsExistentStorage(TJS_N("System/Initialize.tjs")))
             {
-                throw;
+                // 归档发现兜底：目录模式未解包（游戏打包在 *.xp3 内）时，
+                // 遍历游戏目录下候选 xp3 归档定位 startup.tjs；仍失败才抛异常
+                if (!TVPTryStartupFromArchives())
+                {
+                    throw;
+                }
+                TVPStartupSuccess = true;
             }
         }
         if (TVPStartupSuccess)

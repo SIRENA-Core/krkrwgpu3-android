@@ -316,7 +316,13 @@ public:
             char* buff = new char[streamsize + 1];
             buff[streamsize] = 0;
             pStream->ReadBuffer(buff, streamsize);
-            text = buff;
+            // strip UTF-8 BOM (EF BB BF) if present, since it would otherwise
+            // become part of the parsed text when reading the raw bytes as UTF-8
+            if (streamsize >= 3 && (unsigned char)buff[0] == 0xef &&
+                (unsigned char)buff[1] == 0xbb && (unsigned char)buff[2] == 0xbf)
+                text = buff + 3;
+            else
+                text = buff;
             delete[] buff;
             delete pStream;
         }

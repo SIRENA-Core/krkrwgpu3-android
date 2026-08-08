@@ -255,6 +255,13 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr& origname,
             if (!MemBuffer)
                 TVPThrowExceptionMessage(TVPCannotOpenStorage, origname);
         }
+        else
+        {
+            // READ/WRITE 模式打开失败：不再静默保留空句柄，
+            // 显式抛「无法打开存储」，避免后续 Read/Write/Seek/GetSize
+            // 在空指针句柄上静默返回 0 或触发未定义行为
+            TVPThrowExceptionMessage(TVPCannotOpenStorage, origname);
+        }
     }
 
     // push current tick as an environment noise

@@ -190,18 +190,35 @@ void TVPDoTryBlock(tTVPTryBlockFunction tryblock,
 
 #include "ncbind/ncbind.hpp"
 
+#ifdef _KRKRSDL3_ANDROID
+#include <android/log.h>
+#define PLUGIN_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-plugin", __VA_ARGS__)
+#else
+#define PLUGIN_LOGI(...) TVPAddLog(ttstr(TJS_N(__VA_ARGS__)))
+#endif
+
 void TVPLoadInternalPlugins()
 {
     // 如果插件不冲突，实际上可以加载全部
     ncbAutoRegister::AllRegist();
-    ncbAutoRegister::LoadModule(TJS_N("kirikiroid2.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("xp3filter.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("wuffmpeg.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("wuopus.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("wuvorbis.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("win32dialog.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("varfile.dll"));
-    ncbAutoRegister::LoadModule(TJS_N("shrinkCopy.dll"));
+    PLUGIN_LOGI("AllRegist done");
+    bool ok;
+    ok = ncbAutoRegister::LoadModule(TJS_N("kirikiroid2.dll"));
+    PLUGIN_LOGI("LoadModule kirikiroid2 = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("xp3filter.dll"));
+    PLUGIN_LOGI("LoadModule xp3filter = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("wuffmpeg.dll"));
+    PLUGIN_LOGI("LoadModule wuffmpeg = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("wuopus.dll"));
+    PLUGIN_LOGI("LoadModule wuopus = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("wuvorbis.dll"));
+    PLUGIN_LOGI("LoadModule wuvorbis = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("win32dialog.dll"));
+    PLUGIN_LOGI("LoadModule win32dialog = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("varfile.dll"));
+    PLUGIN_LOGI("LoadModule varfile = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("shrinkCopy.dll"));
+    PLUGIN_LOGI("LoadModule shrinkCopy = %d", (int)ok);
 }
 
 [[maybe_unused]] void TVPUnloadInternalPlugins()

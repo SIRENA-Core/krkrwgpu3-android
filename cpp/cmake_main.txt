@@ -203,6 +203,17 @@ if(ANDROID)
     target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)
     # System video player (MediaCodec)
     target_link_libraries(${PROJECT_NAME} PRIVATE android mediandk)
+    # Android logcat (__android_log_print)
+    target_link_libraries(${PROJECT_NAME} PRIVATE log)
+    # freetype is built with bzip2 + brotli; when built against a plain
+    # vcpkg-installed tree via CMake's FindFreetype module, those transitive
+    # static deps are not on the interface. Link them explicitly if present.
+    set(_krkr_ftdep "/tmp/vcpkg-inst/arm64-android/lib")
+    foreach(_ftd bz2 brotlicommon brotlidec brotlienc)
+        if(EXISTS "${_krkr_ftdep}/lib${_ftd}.a")
+            target_link_libraries(${PROJECT_NAME} PRIVATE "${_krkr_ftdep}/lib${_ftd}.a")
+        endif()
+    endforeach()
 elseif(LINUX)
     target_link_libraries(${PROJECT_NAME} PRIVATE GL)
 elseif(WINDOWS)

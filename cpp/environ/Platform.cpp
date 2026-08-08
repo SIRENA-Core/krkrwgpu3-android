@@ -16,6 +16,9 @@
 #endif
 
 #include <cstdio>
+#ifdef _KRKRSDL3_ANDROID
+#include <unistd.h>
+#endif
 
 //---------------------------------------------------------------------------
 void TVPExitApplication(int code)
@@ -24,7 +27,15 @@ void TVPExitApplication(int code)
     TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
     if (!TVPIsSoftwareRenderManager())
         iTVPTexture2D::RecycleProcess();
+#ifdef _KRKRSDL3_ANDROID
+    // Android 上不要用 exit()：它会在 Activity 仍在销毁（surface 拆除、HWUI RenderThread
+    // 仍在线）时运行全局/静态析构，销毁某个仍被 RenderThread 加锁的共享 mutex，触发
+    // "FORTIFY: pthread_mutex_lock called on a destroyed mutex" -> SIGABRT（hwuiTask1）。
+    // 用 _exit() 立即终止、跳过全局析构，避免与渲染线程的销毁竞态。
+    _exit(code);
+#else
     exit(code);
+#endif
 }
 //---------------------------------------------------------------------------
 

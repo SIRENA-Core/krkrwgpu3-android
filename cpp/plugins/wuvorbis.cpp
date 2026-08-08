@@ -283,16 +283,11 @@ class VorbisWaveDecoderCreator : public tTVPWaveDecoderCreator
 public:
     tTVPWaveDecoder* Create(const ttstr& storagename, const ttstr& extension)
     {
-        static ttstr strext = TJS_N(".ogg");
-        VorbisWaveDecoder* decoder = nullptr;
-        if (extension == strext)
+        VorbisWaveDecoder* decoder = new VorbisWaveDecoder();
+        if (!decoder->SetStream(storagename))
         {
-            decoder = new VorbisWaveDecoder();
-            if (!decoder->SetStream(storagename))
-            {
-                delete decoder;
-                decoder = nullptr;
-            }
+            delete decoder;
+            decoder = nullptr;
         }
         return decoder;
     }

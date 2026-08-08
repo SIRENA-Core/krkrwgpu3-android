@@ -5,6 +5,7 @@
 
 #include "TVPSystem.h"
 #include "TVPStorage.h"
+#include "TVPScript.h"
 #include "TVPDebug.h"
 #include "TVPMsg.h"
 #include "Platform.h"
@@ -99,6 +100,13 @@ bool TVPParseArguments(int argc, char* argv[])
     else if (TVPCheckExistentLocalFile(TVPNativeProjectData))
     {
         TVPNativeProjectDir = TVPExtractStoragePath(TVPNativeProjectData);
+        // 直接传入非归档文件（如 startup.tjs）时：若它不是合法归档，
+        // 则将其视为启动脚本、其所在目录作为项目目录，让引擎自行按文件名定位，
+        // 避免依赖外部传入精确的 xp3 路径
+        if (TVPCheckArchive(TVPNativeProjectData) == 0)
+        {
+            TVPStartupScriptName = TVPExtractStorageName(TVPNativeProjectData);
+        }
     }
     else
     {
