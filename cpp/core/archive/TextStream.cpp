@@ -934,6 +934,14 @@ void TVPSetDefaultReadEncoding(const ttstr& encoding)
     }
 }
 //---------------------------------------------------------------------------
+void TVPResetDefaultReadEncoding()
+{
+    // setTextEncoding is a per-game compatibility override.  Do not let a
+    // previous script-engine session lock the next game to SJIS/GBK/UTF-8.
+    DefaultReadEncoding = TJS_N("UTF-8");
+    mbtowc_for_text_stream = nullptr;
+}
+//---------------------------------------------------------------------------
 const tjs_char* TVPGetDefaultReadEncoding()
 {
     return DefaultReadEncoding.c_str();

@@ -7,6 +7,8 @@
 // Command line parameter operations (implement in each platform)
 //---------------------------------------------------------------------------
 bool TVPParseArguments(int argc, char* argv[]);
+// Select the renderer after SDL video initialization, when driver enumeration is valid.
+void TVPSelectRenderer();
 //
 bool TVPGetCommandLine(const tjs_char* name, tTJSVariant* value = 0);
 // retrieves command line parameter named "name".

@@ -337,6 +337,9 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    // SDL_GetNumRenderDrivers is only reliable after SDL_INIT_VIDEO.
+    TVPSelectRenderer();
+
     Uint32 windowFlags = SDL_WINDOW_RESIZABLE;
     if (TVPSettings.renderer == "opengl")
         windowFlags |= SDL_WINDOW_OPENGL;

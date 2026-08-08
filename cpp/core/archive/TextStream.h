@@ -20,6 +20,7 @@ iTJSTextReadStream* TVPCreateTextStreamForRead(tTJSBinaryStream* stream, const t
 iTJSTextReadStream* TVPCreateTextStreamForRead(const ttstr& name, const ttstr& modestr);
 iTJSTextWriteStream* TVPCreateTextStreamForWrite(const ttstr& name, const ttstr& modestr);
 void TVPSetDefaultReadEncoding(const ttstr& encoding);
+void TVPResetDefaultReadEncoding();
 const tjs_char* TVPGetDefaultReadEncoding();
 //---------------------------------------------------------------------------
 

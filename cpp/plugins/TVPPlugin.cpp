@@ -213,6 +213,8 @@ void TVPLoadInternalPlugins()
     PLUGIN_LOGI("LoadModule wuopus = %d", (int)ok);
     ok = ncbAutoRegister::LoadModule(TJS_N("wuvorbis.dll"));
     PLUGIN_LOGI("LoadModule wuvorbis = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("wutcwf.dll"));
+    PLUGIN_LOGI("LoadModule wutcwf = %d", (int)ok);
     ok = ncbAutoRegister::LoadModule(TJS_N("win32dialog.dll"));
     PLUGIN_LOGI("LoadModule win32dialog = %d", (int)ok);
     ok = ncbAutoRegister::LoadModule(TJS_N("varfile.dll"));

@@ -133,7 +133,20 @@ bool TVPParseArguments(int argc, char* argv[])
     // check CPU type
     TVPDetectCPU();
 
-    // check render
+    // Renderer driver enumeration is deferred until after SDL_INIT_VIDEO.
+    TVPSettings.renderer = "software";
+
+    // 其他设置
+    TVPSettings.ogl_accurate_render = false;
+    TVPSettings.default_font = "";
+    TVPSettings.force_default_font = false;
+    TVPSettings.software_draw_thread = 0;
+
+    return true;
+}
+
+void TVPSelectRenderer()
+{
     std::vector<std::string> backends = TVPListAllRenderBackend();
     tTJSVariant opt;
     TVPSettings.renderer = "software"; // 软渲染保底
@@ -162,14 +175,6 @@ bool TVPParseArguments(int argc, char* argv[])
             TVPSettings.renderer = "opengl";
     }
     TVPAddImportantLog(ttstr("Selected Render: ") + TVPSettings.renderer);
-
-    // 其他设置
-    TVPSettings.ogl_accurate_render = false;
-    TVPSettings.default_font = "";
-    TVPSettings.force_default_font = false;
-    TVPSettings.software_draw_thread = 0;
-
-    return true;
 }
 bool TVPGetCommandLine(const tjs_char* name, tTJSVariant* value)
 {

@@ -56,6 +56,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         return SDL_APP_FAILURE;
     }
 
+    // SDL_GetNumRenderDrivers is only reliable after SDL_INIT_VIDEO.
+    TVPSelectRenderer();
+
     // 窗口
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "TVP Engine");

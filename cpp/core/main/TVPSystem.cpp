@@ -1196,7 +1196,14 @@ void TVPBeforeSystemInit()
     if (TVPGetCommandLine(TJS_N("-arcdelim"), &v))
         TVPArchiveDelimiter = ttstr(v)[0];
 
-    if (TVPIsExistentStorageNoSearchNoNormalize(TVPProjectData))
+    if (TVPCheckExistentLocalFolder(TVPNativeProjectData))
+    {
+        // A launcher may pass a plain directory without a trailing slash.
+        // TVPSetCurrentDirectory requires the delimiter, so normalize it here
+        // before startup/archive fallback logic runs.
+        TVPProjectData = IncludeTrailingBackslash(TVPProjectData);
+    }
+    else if (TVPIsExistentStorageNoSearchNoNormalize(TVPProjectData))
     {
         TVPProjectData += TVPArchiveDelimiter;
     }

@@ -513,6 +513,9 @@ void TVPInitScriptEngine()
         return;
     TVPScriptEngineInit = true;
 
+    // Explicit setTextEncoding applies only to one script-engine/game session.
+    TVPResetDefaultReadEncoding();
+
     tTJSVariant val;
 
     // Set eval expression mode

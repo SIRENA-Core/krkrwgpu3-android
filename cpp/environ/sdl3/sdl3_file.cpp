@@ -315,6 +315,7 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr& origname,
                     SDL_ReadIO((SDL_IOStream*)Handle, MemBuffer->GetInternalBuffer(), size);
                 }
                 SDL_CloseIO((SDL_IOStream*)Handle);
+                Handle = nullptr;
             }
             if (!MemBuffer)
                 TVPThrowExceptionMessage(TVPCannotOpenStorage, origname);
