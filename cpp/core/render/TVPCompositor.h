@@ -41,4 +41,5 @@ bool TVPCopyTexture(TVPSprite* sp,
                     int updateWidth,
                     int updateHeight);
 void TVPDestroyTexture(TVPSprite* sp);
+void TVPClearAllTexture();
 } // namespace krkrsdl3

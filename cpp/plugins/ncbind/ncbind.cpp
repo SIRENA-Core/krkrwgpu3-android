@@ -1,5 +1,6 @@
 #include "ncbind.hpp"
 #include <set>
+#include <vector>
 
 #ifdef _KRKRSDL3_ANDROID
 #include <android/log.h>
@@ -55,4 +56,52 @@ bool ncbAutoRegister::LoadModule(const ttstr& _name)
     NCBIND_LOGI("LoadModule(%s) NOT FOUND in _internal_plugins (size=%d)",
                 name.AsStdString().c_str(), (int)_internal_plugins.size());
     return false;
+}
+
+bool ncbAutoRegister::UnloadModule(const ttstr& _name)
+{
+    ttstr name = _name.AsLowerCase();
+    auto loaded = TVPRegisteredPlugins.find(name);
+    if (loaded == TVPRegisteredPlugins.end())
+        return false;
+
+    auto it = _internal_plugins.find(name);
+    if (it != _internal_plugins.end())
+    {
+        NCBIND_LOGI("UnloadModule(%s) found, lines=%d", name.AsStdString().c_str(),
+                    (int)LINE_COUNT);
+        for (int line = ncbAutoRegister::LINE_COUNT - 1; line >= 0; --line)
+        {
+            const std::list<ncbAutoRegister const*>& plugin_list = it->second.lists[line];
+            NCBIND_LOGI("  line %d: %d items", line, (int)plugin_list.size());
+            for (auto i = plugin_list.rbegin(); i != plugin_list.rend(); ++i)
+            {
+                try
+                {
+                    NCBIND_LOGI("    Unregist() line=%d", line);
+                    (*i)->Unregist();
+                }
+                catch (const std::exception& e)
+                {
+                    NCBIND_LOGI("    Unregist() line=%d EXCEPTION: %s", line, e.what());
+                }
+                catch (...)
+                {
+                    NCBIND_LOGI("    Unregist() line=%d EXCEPTION (unknown)", line);
+                }
+            }
+        }
+    }
+
+    TVPRegisteredPlugins.erase(loaded);
+    return true;
+}
+
+void ncbAutoRegister::ClearRegisteredModule()
+{
+    std::vector<ttstr> loadedPlugins(TVPRegisteredPlugins.begin(), TVPRegisteredPlugins.end());
+    for (auto it = loadedPlugins.rbegin(); it != loadedPlugins.rend(); ++it)
+        ncbAutoRegister::UnloadModule(*it);
+    TVPRegisteredPlugins.clear();
+    _internal_plugins.clear();
 }

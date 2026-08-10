@@ -61,6 +61,7 @@ extern void TVPDoTryBlock(tTVPTryBlockFunction tryblock,
 //---------------------------------------------------------------------------
 extern bool TVPPluginUnloadedAtSystemExit;
 extern void TVPLoadPluigins(void);
+extern void TVPUnloadPlugins(void);
 //---------------------------------------------------------------------------
 
 #endif

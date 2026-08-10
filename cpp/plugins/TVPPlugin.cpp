@@ -223,9 +223,14 @@ void TVPLoadInternalPlugins()
     PLUGIN_LOGI("LoadModule shrinkCopy = %d", (int)ok);
 }
 
-[[maybe_unused]] void TVPUnloadInternalPlugins()
+void TVPUnloadInternalPlugins()
 {
-    ncbAutoRegister::AllUnregist();
+    ncbAutoRegister::ClearRegisteredModule();
+}
+
+void TVPUnloadPlugins()
+{
+    TVPUnloadInternalPlugins();
 }
 
 bool TVPLoadInternalPlugin(const ttstr& _name)

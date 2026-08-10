@@ -3082,6 +3082,8 @@ struct ncbAutoRegister
             AllUnregist(static_cast<LineT>(line));
     }
     static bool LoadModule(const ttstr& _name);
+    static bool UnloadModule(const ttstr& _name);
+    static void ClearRegisteredModule();
 
 protected:
     virtual void Regist() const = 0;

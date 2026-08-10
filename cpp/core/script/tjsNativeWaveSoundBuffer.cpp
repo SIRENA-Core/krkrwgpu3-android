@@ -19,6 +19,7 @@
 #include "PlatformAudio.h"
 #include "PlatformFile.h"
 #include "TVPSettings.h"
+#include "WaveDecodeThread.h"
 #include "WaveFormatConverter.h"
 
 #define TVP_SB_BEAT_INTERVAL 60
@@ -799,11 +800,6 @@ static tjs_int TVPL2BufferLength =
 static bool TVPDirectSoundUse3D = false;
 static tjs_int TVPVolumeLogFactor = 3322;
 static bool TVPPrimarySoundBufferPlaying = false;
-#if defined(_KRKRSDL3_EMSCRIPTEN)
-static int TVPDecodeThreadCount = 1;
-#else
-static int TVPDecodeThreadCount = 0; // 0 = auto (number of CPUs)
-#endif
 //---------------------------------------------------------------------------
 static void TVPInitSoundOptions()
 {
@@ -948,8 +944,8 @@ static void TVPInitSoundOptions()
     if (TVPGetCommandLine(TJS_N("-wsdecodethreads"), &val))
     {
         tjs_int n = (tjs_int)val;
-        if (n >= 0 && n <= TVPMaxThreadNum)
-            TVPDecodeThreadCount = n;
+        if (n >= 0)
+            TVPSetWaveDecodeThreadCount(n);
     }
 
     TVPSoundOptionsInit = true;
@@ -1323,138 +1319,6 @@ void TVPReleaseDirectSound()
 }
 //---------------------------------------------------------------------------
 
-//---------------------------------------------------------------------------
-// tTVPWaveSoundBufferDecodePool : shared decode thread pool
-//---------------------------------------------------------------------------
-class tTVPWaveSoundBufferDecodePool
-{
-    friend class tTVPWaveSoundBufferDecodePoolWorker;
-
-    class tTVPWaveSoundBufferDecodePoolWorker : public tTVPThread
-    {
-        tTVPWaveSoundBufferDecodePool* Pool;
-    public:
-        tTVPWaveSoundBufferDecodePoolWorker(tTVPWaveSoundBufferDecodePool* pool)
-          : tTVPThread("TVPWaveSoundBufferDecodePool"),
-            Pool(pool)
-        {
-            Resume();
-        }
-        ~tTVPWaveSoundBufferDecodePoolWorker()
-        {
-            Terminate();
-            Resume();
-            WaitFor();
-        }
-        void Execute() override
-        {
-            while (!GetTerminated())
-                Pool->WorkerLoop();
-        }
-    };
-
-    tTJSCriticalSection _cs;
-    tTVPThreadEvent _wakeEvent;
-    std::atomic_bool _terminated{false};
-    std::vector<tTVPWaveSoundBufferDecodePoolWorker*> _workers;
-    std::vector<tTJSNI_WaveSoundBuffer*> _buffers;
-    std::atomic_size_t _nextCheck{0};
-
-    tTVPWaveSoundBufferDecodePool()
-    {
-        int n = TVPDecodeThreadCount;
-        if (n <= 0)
-            n = std::max(1, TVPGetProcessorNum());
-        n = std::min(n, TVPMaxThreadNum);
-        _workers.resize(n);
-        for (int i = 0; i < n; i++)
-            _workers[i] = new tTVPWaveSoundBufferDecodePoolWorker(this);
-    }
-
-    ~tTVPWaveSoundBufferDecodePool()
-    {
-        _terminated = true;
-        _wakeEvent.Set();
-        for (auto* w : _workers)
-            delete w;
-    }
-
-public:
-    static tTVPWaveSoundBufferDecodePool& Instance()
-    {
-        static tTVPWaveSoundBufferDecodePool pool;
-        return pool;
-    }
-
-    void AddBuffer(tTJSNI_WaveSoundBuffer* buf)
-    {
-        tTJSCriticalSectionHolder holder(_cs);
-        _buffers.push_back(buf);
-    }
-
-    void RemoveBuffer(tTJSNI_WaveSoundBuffer* buf)
-    {
-        buf->DecodeActive.store(false, std::memory_order_release);
-        {
-            tTJSCriticalSectionHolder holder(_cs);
-            for (auto it = _buffers.begin(); it != _buffers.end(); ++it)
-            {
-                if (*it == buf)
-                {
-                    _buffers.erase(it);
-                    break;
-                }
-            }
-        }
-        // Wait for any in-flight decode on this buffer to complete
-        while (buf->DecodeInProgress.load(std::memory_order_acquire))
-            TVPSleepFor(1);
-    }
-
-    void Wake()
-    {
-        _wakeEvent.Set();
-    }
-
-private:
-    void WorkerLoop()
-    {
-        tTJSNI_WaveSoundBuffer* target = nullptr;
-        do {
-            tTJSCriticalSectionHolder holder(_cs);
-            size_t n = _buffers.size();
-            if (n == 0)
-                break;
-            size_t start = _nextCheck.fetch_add(1, std::memory_order_relaxed) % n;
-            for (size_t i = 0; i < n; i++)
-            {
-                size_t idx = (start + i) % n;
-                auto* buf = _buffers[idx];
-                if (buf->DecodeActive.load(std::memory_order_acquire))
-                {
-                    bool expected = false;
-                    if (buf->DecodeInProgress.compare_exchange_strong(expected, true,
-                            std::memory_order_acq_rel))
-                    {
-                        target = buf;
-                        break;
-                    }
-                }
-            }
-        } while (false);
-
-        if (target)
-        {
-            target->FillL2Buffer(false, true);
-            target->DecodeInProgress.store(false, std::memory_order_release);
-        }
-        else
-        {
-            _wakeEvent.WaitFor(10);
-        }
-    }
-};
-//---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
 // tTJSNI_WaveSoundBuffer
@@ -1488,7 +1352,7 @@ tTJSNI_WaveSoundBuffer::tTJSNI_WaveSoundBuffer()
     L1BufferUnits = 0;
     L2BufferUnits = 0;
     TVPAddWaveSoundBuffer(this);
-    tTVPWaveSoundBufferDecodePool::Instance().AddBuffer(this);
+    TVPAddDecodeSoundBuffer(this);
     memset(&C_InputFormat, 0, sizeof(C_InputFormat));
     memset(&InputFormat, 0, sizeof(InputFormat));
     Looping = false;
@@ -1525,11 +1389,11 @@ void tTJSNI_WaveSoundBuffer::Invalidate()
 {
     inherited::Invalidate();
 
+    TVPRemoveDecodeSoundBuffer(this);
+
     Clear();
 
     DestroySoundBuffer();
-
-    tTVPWaveSoundBufferDecodePool::Instance().RemoveBuffer(this);
 
     TVPRemoveWaveSoundBuffer(this);
 }
@@ -1791,6 +1655,7 @@ void tTJSNI_WaveSoundBuffer::Clear()
     Stop();
     ThreadCallbackEnabled = false;
     DecodeActive.store(false, std::memory_order_release);
+    TVPDeactivateDecodeSoundBuffer(this);
     if (LoopManager)
         delete LoopManager, LoopManager = NULL;
     ClearFilterChain();
@@ -2227,7 +2092,7 @@ void tTJSNI_WaveSoundBuffer::StartPlay()
     TVPEnsureWaveSoundBufferWorking(); // wake the playing thread up again
     ThreadCallbackEnabled = true;
     DecodeActive.store(true, std::memory_order_release);
-    tTVPWaveSoundBufferDecodePool::Instance().Wake();
+    TVPWakeDecodeSoundBuffer();
 }
 //---------------------------------------------------------------------------
 void tTJSNI_WaveSoundBuffer::StopPlay()
@@ -2266,12 +2131,13 @@ void tTJSNI_WaveSoundBuffer::Play()
 //---------------------------------------------------------------------------
 void tTJSNI_WaveSoundBuffer::Stop()
 {
-    // stop playing
-    StopPlay();
-
     // stop decode thread
     ThreadCallbackEnabled = false;
     DecodeActive.store(false, std::memory_order_release);
+    TVPDeactivateDecodeSoundBuffer(this);
+
+    // stop playing
+    StopPlay();
 
     // set status
     if (Status != ssUnload)

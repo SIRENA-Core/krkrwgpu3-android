@@ -414,17 +414,31 @@ bool TVPCopyTexture(TVPSprite* sp,
 // 清理素材
 void TVPDestroyTexture(TVPSprite* sp)
 {
+    if (!sp || sp->texture.gpuTexture == 0)
+        return;
+
     if (TVPSettings.renderer == "opengl")
     {
         GLuint grp[1] = {(GLuint)sp->texture.gpuTexture};
         glDeleteTextures(1, grp);
-
-        sp->texture.gpuTexture = 0;
     }
     else
     {
         TVPDestroyTextureBackend(sp);
     }
+    sp->texture.gpuTexture = 0;
+    TVPRequestPresent();
+}
+
+// Clear compositor-owned texture list without changing application quit timing.
+// Window-owned sprites are usually destroyed by TVPClearAllWindows(); this is a
+// defensive cleanup hook for overlay/video textures left in the compositor list.
+void TVPClearAllTexture()
+{
+    std::vector<TVPSprite*> textures = renderTexture;
+    renderTexture.clear();
+    for (auto* sp : textures)
+        TVPDestroyTexture(sp);
     TVPRequestPresent();
 }
 
