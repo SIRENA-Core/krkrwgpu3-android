@@ -30,6 +30,7 @@ set(KRKRSDL_TJS2_SRC
     ${KRKRSDL_TJS2_PATH}/tjsObject.cpp
     ${KRKRSDL_TJS2_PATH}/tjsObjectExtendable.cpp
     ${KRKRSDL_TJS2_PATH}/tjsOctPack.cpp
+    ${KRKRSDL_TJS2_PATH}/tjsPackOne.cpp
     ${KRKRSDL_TJS2_PATH}/tjspp.tab.cpp
     ${KRKRSDL_TJS2_PATH}/tjsRandomGenerator.cpp
     ${KRKRSDL_TJS2_PATH}/tjsRegExp.cpp

@@ -109,8 +109,12 @@ tTJS::tTJS()
     if (TJSEnableDebugMode)
     {
         TJSAddRefObjectHashMap();
-        TJSAddRefStackTracer();
     }
+    // 诊断：Android release 也启用 stack tracer，
+    // 否则 MemberNotFound/异常的 TJS 调用栈 trace 恒为空，无法定位
+#ifdef __ANDROID__
+    TJSAddRefStackTracer();
+#endif
 
     // create script cache object
     Cache = new tTJSScriptCache(this);
@@ -216,9 +220,11 @@ void tTJS::Cleanup()
 
     if (TJSEnableDebugMode)
     {
-        TJSReleaseStackTracer();
         TJSReleaseObjectHashMap();
     }
+#ifdef __ANDROID__
+    TJSReleaseStackTracer();
+#endif
 }
 //---------------------------------------------------------------------------
 void tTJS::AddRef()

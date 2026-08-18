@@ -245,3 +245,14 @@ if(LINUX OR WINDOWS)
         ${CMAKE_CURRENT_SOURCE_DIR}/Res
         $<TARGET_FILE_DIR:${PROJECT_NAME}>/Res)
 endif()
+
+# NDK 工具链对 Release 也注入 -g，直接 ninja 编译出的 so 会带约 110MB 的
+# DWARF 符号。构建后自动剥离（等价于 AGP 打包 APK 时做的事）。
+if(ANDROID AND CMAKE_STRIP)
+    # 未剥离副本留给崩溃符号化，主产物直接剥离
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy
+        $<TARGET_FILE:${PROJECT_NAME}> $<TARGET_FILE:${PROJECT_NAME}>.sym
+    COMMAND ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:${PROJECT_NAME}>
+    VERBATIM)
+endif()

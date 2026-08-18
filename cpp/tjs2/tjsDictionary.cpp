@@ -14,7 +14,9 @@
 #include "tjsDictionary.h"
 #include "tjsArray.h"
 #include "tjsBinarySerializer.h"
+#include "tjsPackOne.h"
 #include "tjsDebug.h"
+#include "TVPDebug.h"
 
 namespace TJS
 {
@@ -81,12 +83,13 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
             return TJS_E_INVALIDPARAM;
 
         bool isbin = false;
+        tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
+        tjs_uint64 streamlen = 0;
         try
         {
-            tjs_uint64 streamlen = stream->GetSize();
+            streamlen = stream->GetSize();
             if (streamlen >= tTJSBinarySerializer::HEADER_LENGTH)
             {
-                tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
                 stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
                 if (tTJSBinarySerializer::IsBinary(header))
                 {
@@ -108,10 +111,68 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
                         dic = NULL;
                     }
                 }
+                else if (packone::IsPackOne(header, tTJSBinarySerializer::HEADER_LENGTH))
+                {
+                    // PackinOne "TJS/ns0"/"TJS/4s0" 数据包（游戏 patch 以
+                    // Dictionary.loadStruct 替代 Scripts.loadDataPack 时的兼容路径）
+                    stream->Seek(0, TJS_BS_SEEK_SET);
+                    tjs_uint64 sz = stream->GetSize();
+                    if (sz >= 16 && sz < 64 * 1024 * 1024)
+                    {
+                        std::vector<tjs_uint8> raw((size_t)sz);
+                        tjs_uint rd = stream->Read(raw.data(), (tjs_uint)sz);
+                        raw.resize(rd);
+                        tTJSVariant root = packone::ParsePack(raw.data(), raw.size());
+                        if (dic && root.Type() == tvtObject)
+                        {
+                            iTJSDispatch2* robj = root.AsObjectNoAddRef();
+                            tjs_error ihr = robj->IsInstanceOf(0, NULL, NULL, TJS_N("Dictionary"),
+                                                               robj);
+                            if (TJS_SUCCEEDED(ihr) && ihr == TJS_S_TRUE)
+                            {
+                                struct CopyCb : tTJSDispatch
+                                {
+                                    iTJSDispatch2* target;
+                                    CopyCb(iTJSDispatch2* t) : target(t) {}
+                                    virtual tjs_error FuncCall(tjs_uint32 flag,
+                                                               const tjs_char* membername,
+                                                               tjs_uint32* hint,
+                                                               tTJSVariant* result,
+                                                               tjs_int numparams,
+                                                               tTJSVariant** param,
+                                                               iTJSDispatch2* objthis)
+                                    {
+                                        if (numparams >= 2)
+                                        {
+                                            ttstr key(*param[0]);
+                                            target->PropSet(TJS_MEMBERENSURE, key.c_str(), NULL,
+                                                            param[1], target);
+                                        }
+                                        if (result)
+                                            *result = true;
+                                        return TJS_S_OK;
+                                    }
+                                };
+                                CopyCb* cb = new CopyCb(dic);
+                                tTJSVariantClosure closure(cb);
+                                robj->EnumMembers(TJS_IGNOREPROP, &closure, robj);
+                                cb->Release();
+                            }
+                        }
+                        if (result)
+                            *result = root;
+                        isbin = true;
+                    }
+                }
             }
         }
         catch (...)
         {
+#ifdef __ANDROID__
+            char b[600];
+            TJS_snprintf(b, sizeof(b), "[diag] dicLoadStruct throw: name=%s", name.c_str());
+            TVPAddLog(ttstr(TJS_N(b)));
+#endif
             delete stream;
             if (dicfree)
             {
@@ -122,6 +183,17 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
             throw;
         }
         delete stream;
+#ifdef __ANDROID__
+        if (!isbin)
+        {
+            char b[600];
+            TJS_snprintf(b, sizeof(b),
+                         "[diag] dicLoadStruct miss: name=%s len=%llu hdr=%02x%02x%02x%02x%02x%02x%02x%02x",
+                         name.c_str(), (unsigned long long)streamlen, header[0], header[1],
+                         header[2], header[3], header[4], header[5], header[6], header[7]);
+            TVPAddLog(ttstr(TJS_N(b)));
+        }
+#endif
         if (isbin)
             return TJS_S_OK;
         return TJS_E_INVALIDPARAM;

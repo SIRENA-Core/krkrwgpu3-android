@@ -1733,7 +1733,16 @@ void tTJSInterCodeContext::GetPropertyIndirect(tTJSVariant* ra,
                 hr = clo.PropGet(flags, *str, NULL, TJS_GET_VM_REG_ADDR(ra, code[1]),
                                  clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
                 if (TJS_FAILED(hr))
+                {
+#ifdef __ANDROID__
+                    // 诊断：字符串成员访问失败（MemberNotFound 的来源之一），
+                    // 打印成员名 + 目标对象类型，用于定位破解版 KBAD100 等
+                    TVPAddLog(ttstr(TJS_N("[diag] GPI str failed: member='")) + ttstr(*str) +
+                              TJS_N("' hr=") + ttstr((int)hr) + TJS_N(" targetType=") +
+                              ttstr((int)type));
+#endif
                     TJSThrowFrom_tjs_error(hr, *str);
+                }
             }
             else
             {
@@ -2605,7 +2614,16 @@ tjs_int tTJSInterCodeContext::CallFunctionDirect(tTJSVariant* ra,
     TJS_END_FUNC_CALL_ARGS
 
     if (TJS_FAILED(hr))
+    {
+#ifdef __ANDROID__
+        TVPAddLog(ttstr(TJS_N("[diag] CALLD failed: method='")) +
+                  ttstr(TJS_GET_VM_REG(DataArea, code[3])) + TJS_N("' hr=") +
+                  ttstr((int)hr) + TJS_N(" targetType=") +
+                  ttstr((int)TJS_GET_VM_REG(ra, code[2]).Type()) + TJS_N(" in ") +
+                  ttstr(Name));
+#endif
         TJSThrowFrom_tjs_error(hr, ttstr(TJS_GET_VM_REG(DataArea, code[3])).c_str());
+    }
 
     return code_size + 4;
 }
@@ -2671,7 +2689,15 @@ tjs_int tTJSInterCodeContext::CallFunctionIndirect(tTJSVariant* ra,
 #endif
 
     if (TJS_FAILED(hr))
+    {
+#ifdef __ANDROID__
+        TVPAddLog(ttstr(TJS_N("[diag] CALLI failed: method='")) + ttstr(name) +
+                  TJS_N("' hr=") + ttstr((int)hr) + TJS_N(" targetType=") +
+                  ttstr((int)TJS_GET_VM_REG(ra, code[2]).Type()) + TJS_N(" in ") +
+                  ttstr(Name));
+#endif
         TJSThrowFrom_tjs_error(hr, name.c_str());
+    }
 
 #ifdef __ANDROID__
     if (name == TJS_N("registerHotKey"))

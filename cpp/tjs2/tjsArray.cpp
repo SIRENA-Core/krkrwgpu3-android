@@ -16,7 +16,9 @@
 #include "tjsDictionary.h"
 #include "tjsUtils.h"
 #include "tjsBinarySerializer.h"
+#include "tjsPackOne.h"
 #include "tjsOctPack.h"
+#include "TVPDebug.h"
 
 #ifndef TJS_NO_REGEXP
 #include "tjsRegExp.h"
@@ -367,12 +369,13 @@ tTJSArrayClass::tTJSArrayClass() : tTJSNativeClass(TJS_N("Array"))
             return TJS_E_INVALIDPARAM;
 
         bool isbin = false;
+        tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
+        tjs_uint64 streamlen = 0;
         try
         {
-            tjs_uint64 streamlen = stream->GetSize();
+            streamlen = stream->GetSize();
             if (streamlen >= tTJSBinarySerializer::HEADER_LENGTH)
             {
-                tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
                 stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
                 if (tTJSBinarySerializer::IsBinary(header))
                 {
@@ -386,14 +389,68 @@ tTJSArrayClass::tTJSArrayClass() : tTJSNativeClass(TJS_N("Array"))
                         isbin = true;
                     }
                 }
+                else if (packone::IsPackOne(header, tTJSBinarySerializer::HEADER_LENGTH))
+                {
+                    // PackinOne "TJS/ns0"/"TJS/4s0" 数据包（与 Dictionary.loadStruct
+                    // 的兼容路径对称；根值为数组时填充本实例）
+                    stream->Seek(0, TJS_BS_SEEK_SET);
+                    tjs_uint64 sz = stream->GetSize();
+                    if (sz >= 16 && sz < 64 * 1024 * 1024)
+                    {
+                        std::vector<tjs_uint8> raw((size_t)sz);
+                        tjs_uint rd = stream->Read(raw.data(), (tjs_uint)sz);
+                        raw.resize(rd);
+                        tTJSVariant root = packone::ParsePack(raw.data(), raw.size());
+                        if (root.Type() == tvtObject)
+                        {
+                            iTJSDispatch2* robj = root.AsObjectNoAddRef();
+                            tjs_error ihr =
+                                robj->IsInstanceOf(0, NULL, NULL, TJS_N("Array"), robj);
+                            if (TJS_SUCCEEDED(ihr) && ihr == TJS_S_TRUE)
+                            {
+                                tTJSVariant cntv;
+                                robj->PropGet(0, TJS_N("count"), NULL, &cntv, robj);
+                                tjs_int cnt = (tjs_int)(tTVInteger)cntv;
+                                ni->Items.clear();
+                                ni->Items.reserve((size_t)cnt);
+                                for (tjs_int i = 0; i < cnt; i++)
+                                {
+                                    tTJSVariant item;
+                                    if (TJS_FAILED(robj->PropGetByNum(0, i, &item, robj)))
+                                        item.Clear();
+                                    ni->Items.push_back(item);
+                                }
+                            }
+                        }
+                        if (result)
+                            *result = root;
+                        isbin = true;
+                    }
+                }
             }
         }
         catch (...)
         {
+#ifdef __ANDROID__
+            char b[600];
+            TJS_snprintf(b, sizeof(b), "[diag] arrLoadStruct throw: name=%s", name.c_str());
+            TVPAddLog(ttstr(TJS_N(b)));
+#endif
             delete stream;
             throw;
         }
         delete stream;
+#ifdef __ANDROID__
+        if (!isbin)
+        {
+            char b[600];
+            TJS_snprintf(b, sizeof(b),
+                         "[diag] arrLoadStruct miss: name=%s len=%llu hdr=%02x%02x%02x%02x%02x%02x%02x%02x",
+                         name.c_str(), (unsigned long long)streamlen, header[0], header[1],
+                         header[2], header[3], header[4], header[5], header[6], header[7]);
+            TVPAddLog(ttstr(TJS_N(b)));
+        }
+#endif
         if (isbin)
             return TJS_S_OK;
         return TJS_E_INVALIDPARAM;
