@@ -708,12 +708,19 @@ void tTVPLayerManager::ReleaseCapture()
     if (CaptureOwner)
     {
         tTJSNI_BaseLayer* lay = CaptureOwner;
+        iTVPLayerTreeOwner* tree_owner = LayerTreeOwner;
         CaptureOwner = NULL;
+
+        // Notify the owning window while the layer tree manager is still known
+        // to be alive. Releasing the captured layer's TJS owner can run script
+        // finalizers and tear down the layer/window tree, so doing it first can
+        // leave LayerTreeOwner dangling.
+        if (tree_owner)
+            tree_owner->ReleaseMouseCapture(this);
+
         if (lay->Owner)
             lay->Owner->Release();
         // release TJS object
-
-        LayerTreeOwner->ReleaseMouseCapture(this);
     }
 }
 //---------------------------------------------------------------------------

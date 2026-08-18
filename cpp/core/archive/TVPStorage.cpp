@@ -1009,6 +1009,8 @@ ttstr TVPGetPlacedPath(const ttstr& name)
     // search through auto path table
 
     ttstr storagename = TVPExtractStorageName(normalized);
+    if (storagename.IsEmpty())
+        return ttstr();
 
     TVPRebuildAutoPathTable(); // ensure auto path table
     ttstr* result = TVPAutoPathTable.Find(storagename);
@@ -1017,7 +1019,12 @@ ttstr TVPGetPlacedPath(const ttstr& name)
         ttstr lowername = storagename;
         {
             tjs_char* p = lowername.Independ();
-            while (*p) { if (*p >= TJS_N('A') && *p <= TJS_N('Z')) *p += TJS_N('a') - TJS_N('A'); p++; }
+            while (p && *p)
+            {
+                if (*p >= TJS_N('A') && *p <= TJS_N('Z'))
+                    *p += TJS_N('a') - TJS_N('A');
+                p++;
+            }
         }
         result = TVPAutoPathTable.Find(lowername);
     }
