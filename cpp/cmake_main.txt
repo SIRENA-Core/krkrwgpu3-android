@@ -208,9 +208,16 @@ if(ANDROID)
     # freetype is built with bzip2 + brotli; when built against a plain
     # vcpkg-installed tree via CMake's FindFreetype module, those transitive
     # static deps are not on the interface. Link them explicitly if present.
-    set(_krkr_ftdep "/tmp/vcpkg-inst/arm64-android/lib")
+    if(DEFINED VCPKG_INSTALLED_DIR)
+        set(_krkr_ftdep "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/lib")
+    elseif(DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED VCPKG_TARGET_TRIPLET)
+        get_filename_component(_krkr_vcpkg_root "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+        set(_krkr_ftdep "${_krkr_vcpkg_root}/installed/${VCPKG_TARGET_TRIPLET}/lib")
+    else()
+        set(_krkr_ftdep "")
+    endif()
     foreach(_ftd bz2 brotlicommon brotlidec brotlienc)
-        if(EXISTS "${_krkr_ftdep}/lib${_ftd}.a")
+        if(_krkr_ftdep AND EXISTS "${_krkr_ftdep}/lib${_ftd}.a")
             target_link_libraries(${PROJECT_NAME} PRIVATE "${_krkr_ftdep}/lib${_ftd}.a")
         endif()
     endforeach()

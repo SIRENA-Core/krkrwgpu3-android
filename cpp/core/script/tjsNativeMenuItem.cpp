@@ -228,13 +228,17 @@ bool tTJSNI_MenuItem::GetRadio() const
 //---------------------------------------------------------------------------
 void tTJSNI_MenuItem::SetShortcut(const ttstr& shortcut)
 {
+    // Android 无全局热键；保留取值以便 get 返回一致（游戏脚本常做
+    // "shortcut = 'PrtSc'; if (shortcut != 'PrtSc') throw" 的往返校验）
+    Shortcut = shortcut;
     // if(!MenuItem) return;
     //	MenuItem->setShortCut (TextToShortCut(shortcut.AsAnsiString()));
 }
 //---------------------------------------------------------------------------
 void tTJSNI_MenuItem::GetShortcut(ttstr& shortcut) const
 {
-    /*if(!MenuItem)*/ shortcut.Clear();
+    shortcut = Shortcut;
+    /*if(!MenuItem)*/
     //	shortcut = ShortCutToText(MenuItem->getShortCut());
 }
 //---------------------------------------------------------------------------

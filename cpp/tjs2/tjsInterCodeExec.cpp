@@ -24,6 +24,10 @@
 #include "tjsGlobalStringMap.h"
 #include <set>
 
+#ifdef __ANDROID__
+#include "TVPDebug.h"
+#endif
+
 #ifdef ENABLE_DEBUGGER
 #include "debugger.h"
 static bool isDebuggerPresent()
@@ -1045,6 +1049,25 @@ tjs_int tTJSInterCodeContext::ExecuteCode(
 
                 case VM_CEQ:
                     flag = TJS_GET_VM_REG(ra, code[1]).NormalCompare(TJS_GET_VM_REG(ra, code[2]));
+#ifdef __ANDROID__
+                    // 诊断：跟踪 typeof 结果与 'Object' 的比较（限 createMenus 上下文）
+                    if (TJS_GET_VM_REG(ra, code[1]).Type() == tvtString &&
+                        ttstr(Name).IndexOf(TJS_N("createMenus")) >= 0)
+                    {
+                        ttstr s1(TJS_GET_VM_REG(ra, code[1]).AsStringNoAddRef());
+                        if (s1 == TJS_N("Object") || s1 == TJS_N("void") ||
+                            s1 == TJS_N("undefined"))
+                        {
+                            ttstr s2(TJS_GET_VM_REG(ra, code[2]).Type() == tvtString
+                                         ? ttstr(TJS_GET_VM_REG(ra, code[2]).AsStringNoAddRef())
+                                         : ttstr(TJS_N("<nonstring>")));
+                            TVPAddLog(ttstr(TJS_N("[diag] CEQ '")) + s1 + TJS_N("' vs '") + s2 +
+                                      TJS_N("' => ") +
+                                      ttstr(flag ? TJS_N("true") : TJS_N("false")) +
+                                      TJS_N(" in ") + ttstr(Name));
+                        }
+                    }
+#endif
                     code += 3;
                     break;
 
@@ -1554,12 +1577,49 @@ void tTJSInterCodeContext::GetPropertyDirect(tTJSVariant* ra,
     }
 
     tjs_error hr;
+#ifdef __ANDROID__
+    // 诊断：目标不是对象时（void 等）记录被访问的成员名，便于定位
+    // "Cannot convert the variable type ((void) to Object)" 的脚本位置
+    if (type == tvtVoid)
+    {
+        tTJSVariant* dname = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+        TVPAddLog(ttstr(TJS_N("[diag] GPD on void: member='")) +
+                  ttstr(dname->GetString()) + TJS_N("' in ") + ttstr(Name));
+    }
+#endif
     tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
     tTJSVariant* name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+#ifdef __ANDROID__
+    // 诊断：跟踪 SystemAction 的读取（GPD）
+    if (ttstr(name->AsStringNoAddRef()) == TJS_N("SystemAction"))
+    {
+        tTJSVariant rv;
+        tjs_error er = clo.PropGet(0, name->GetString(), name->GetHint(), &rv,
+                                   clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+        TVPAddLog(ttstr(TJS_N("[diag] GPD SystemAction -> ")) +
+                  ttstr(er == TJS_S_OK ? (rv.Type() == tvtObject ? TJS_N("Object")
+                                          : rv.Type() == tvtVoid    ? TJS_N("void")
+                                                                    : TJS_N("other"))
+                                       : TJS_N("notfound")) +
+                  TJS_N(" in ") + ttstr(Name));
+    }
+#endif
     hr = clo.PropGet(flags, name->GetString(), name->GetHint(), TJS_GET_VM_REG_ADDR(ra, code[1]),
                      clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
     if (TJS_FAILED(hr))
+    {
+#ifdef __ANDROID__
+        // 诊断：定位特定缺失成员的访问上下文
+        {
+            ttstr mn(name->AsStringNoAddRef());
+            if (mn == TJS_N("TJS"))
+                TVPAddLog(ttstr(TJS_N("[diag] GPD 'TJS' failed hr=")) + ttstr((int)hr) +
+                          TJS_N(" in ") + ttstr(Name) + TJS_N(" @ ") +
+                          ttstr(Block->GetName()));
+        }
+#endif
         TJSThrowFrom_tjs_error(hr, TJS_GET_VM_REG(DataArea, code[3]).GetString());
+    }
 }
 //---------------------------------------------------------------------------
 void tTJSInterCodeContext::SetPropertyDirect(tTJSVariant* ra,
@@ -1586,6 +1646,26 @@ void tTJSInterCodeContext::SetPropertyDirect(tTJSVariant* ra,
     tjs_error hr;
     tTJSVariantClosure clo = ra_code1->AsObjectClosureNoAddRef();
     tTJSVariant* name = TJS_GET_VM_REG_ADDR(DataArea, code[2]);
+#ifdef __ANDROID__
+    // 诊断：跟踪 SystemAction 的写入（谁把它置空了）
+    {
+        ttstr mname(name->AsStringNoAddRef());
+        if (mname == TJS_N("SystemAction"))
+        {
+            tTJSVariant& val = TJS_GET_VM_REG(ra, code[3]);
+            ttstr vt(TJS_N("?"));
+            switch (val.Type())
+            {
+                case tvtVoid: vt = TJS_N("void"); break;
+                case tvtInteger: vt = TJS_N("Integer"); break;
+                case tvtObject: vt = TJS_N("Object"); break;
+                default: break;
+            }
+            TVPAddLog(ttstr(TJS_N("[diag] SPD SystemAction = ")) + vt +
+                      TJS_N(" in ") + ttstr(Name));
+        }
+    }
+#endif
     hr = clo.PropSetByVS(flags, name->AsStringNoAddRef(), TJS_GET_VM_REG_ADDR(ra, code[3]),
                          clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
     if (hr == TJS_E_NOTIMPL)
@@ -1674,11 +1754,44 @@ void tTJSInterCodeContext::GetPropertyIndirect(tTJSVariant* ra,
     }
     else
     {
-        hr = clo.PropGetByNum(flags, (tjs_int)ra_code3->AsInteger(),
+        tjs_int index = (tjs_int)ra_code3->AsInteger();
+        hr = clo.PropGetByNum(flags, index,
                               TJS_GET_VM_REG_ADDR(ra, code[1]),
                               clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
         if (TJS_FAILED(hr))
-            ThrowFrom_tjs_error_num(hr, (tjs_int)ra_code3->AsInteger());
+        {
+#ifdef __ANDROID__
+            const tjs_char* typename_ = TJS_N("other");
+            switch (type)
+            {
+                case tvtVoid:
+                    typename_ = TJS_N("void");
+                    break;
+                case tvtObject:
+                    typename_ = TJS_N("Object");
+                    break;
+                case tvtString:
+                    typename_ = TJS_N("String");
+                    break;
+                case tvtOctet:
+                    typename_ = TJS_N("Octet");
+                    break;
+                case tvtInteger:
+                    typename_ = TJS_N("Integer");
+                    break;
+                case tvtReal:
+                    typename_ = TJS_N("Real");
+                    break;
+                default:
+                    break;
+            }
+            TVPAddLog(ttstr(TJS_N("[diag] GPI num failed: idx=")) + ttstr(index) +
+                      TJS_N(" hr=") + ttstr((int)hr) + TJS_N(" targetType=") +
+                      ttstr(typename_));
+#endif
+        }
+        if (TJS_FAILED(hr))
+            ThrowFrom_tjs_error_num(hr, index);
     }
 }
 //---------------------------------------------------------------------------
@@ -2107,6 +2220,21 @@ void tTJSInterCodeContext::TypeOfMemberDirect(tTJSVariant* ra,
     try
     {
         tTJSVariant* name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+#ifdef __ANDROID__
+        // 诊断：跟踪 SystemAction 的读取（typeofd）
+        if (ttstr(name->AsStringNoAddRef()) == TJS_N("SystemAction"))
+        {
+            tTJSVariant rv;
+            tjs_error er = clo.PropGet(0, name->GetString(), name->GetHint(), &rv,
+                                       clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+            TVPAddLog(ttstr(TJS_N("[diag] TYPEOFD SystemAction -> ")) +
+                      ttstr(er == TJS_S_OK ? (rv.Type() == tvtObject ? TJS_N("Object")
+                                              : rv.Type() == tvtVoid    ? TJS_N("void")
+                                                                        : TJS_N("other"))
+                                           : TJS_N("notfound")) +
+                      TJS_N(" in ") + ttstr(Name));
+        }
+#endif
         hr =
             clo.PropGet(flags, name->GetString(), name->GetHint(), TJS_GET_VM_REG_ADDR(ra, code[1]),
                         clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
@@ -2172,22 +2300,46 @@ void tTJSInterCodeContext::TypeOfMemberIndirect(tTJSVariant* ra,
             // TODO: verify here needs hint holding
             if (str)
             {
+#ifdef __ANDROID__
+                // 诊断：跟踪 SystemAction 的读取（typeofd，KAGWindow_createMenus 用）
+                if (ttstr(*str) == TJS_N("SystemAction"))
+                {
+                    tTJSVariant rv;
+                    tjs_error er = clo.PropGet(0, *str, NULL, &rv,
+                                               clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+                    TVPAddLog(ttstr(TJS_N("[diag] TYPEOFD SystemAction -> ")) +
+                              ttstr(er == TJS_S_OK ? (rv.Type() == tvtObject ? TJS_N("Object")
+                                                      : rv.Type() == tvtVoid    ? TJS_N("void")
+                                                                                : TJS_N("other"))
+                                                   : TJS_N("notfound")));
+                }
+#endif
                 hr = clo.PropGet(flags, *str, NULL, TJS_GET_VM_REG_ADDR(ra, code[1]),
                                  clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+                if (hr == TJS_S_OK)
+                {
+                    TypeOf(TJS_GET_VM_REG(ra, code[1]));
+                }
+                else if (hr == TJS_E_MEMBERNOTFOUND)
+                {
+                    TJS_GET_VM_REG(ra, code[1]) = TJS_N("undefined");
+                }
+                else if (TJS_FAILED(hr))
+                {
+                    // str 不可能为 NULL（本分支仅在 str != NULL 时进入），
+                    // 但保持解引用前的防御性检查，防止上游回归引入空指针崩溃
+                    //（SIGSEGV fault addr 0x8）。
+                    TJSThrowFrom_tjs_error(hr, str ? *str : TJS_N(""));
+                }
             }
             else
-                hr = clo.PropGet(flags, NULL, NULL, TJS_GET_VM_REG_ADDR(ra, code[1]),
-                                 clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
-            if (hr == TJS_S_OK)
             {
-                TypeOf(TJS_GET_VM_REG(ra, code[1]));
-            }
-            else if (hr == TJS_E_MEMBERNOTFOUND)
-            {
+                // 成员名为 void（例如 typeof obj[undefined]）：
+                // 直接调用 PropGet(NULL) 会让 tTJSCustomObject::PropGet 返回
+                // TJS_E_INVALIDTYPE（"Not a function or invalid method/property type"），
+                // 语义上应视为不存在的成员，typeof 结果为 "undefined"。
                 TJS_GET_VM_REG(ra, code[1]) = TJS_N("undefined");
             }
-            else if (TJS_FAILED(hr))
-                TJSThrowFrom_tjs_error(hr, *str);
         }
         catch (...)
         {
@@ -2406,11 +2558,11 @@ tjs_int tTJSInterCodeContext::CallFunctionDirect(tTJSVariant* ra,
                                                  tjs_int numargs)
 {
     tjs_error hr;
+    tTJSVariant* name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
 
     TJS_BEGIN_FUNC_CALL_ARGS(code + 4)
 
     tTJSVariantType type = TJS_GET_VM_REG(ra, code[2]).Type();
-    tTJSVariant* name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
     if (type == tvtString)
     {
         ProcessStringFunction(name->GetString(), TJS_GET_VM_REG(ra, code[2]), pass_args,
@@ -2426,6 +2578,15 @@ tjs_int tTJSInterCodeContext::CallFunctionDirect(tTJSVariant* ra,
     }
     else
     {
+#ifdef __ANDROID__
+        // 诊断：目标不是对象时（void 等）记录被调用的成员名，便于定位
+        // "Cannot convert the variable type ((void) to Object)" 的脚本位置
+        if (TJS_GET_VM_REG(ra, code[2]).Type() == tvtVoid)
+        {
+            TVPAddLog(ttstr(TJS_N("[diag] CALLD on void: method='")) +
+                      ttstr(name->GetString()) + TJS_N("' in ") + ttstr(Name));
+        }
+#endif
         tTJSVariantClosure clo = TJS_GET_VM_REG(ra, code[2]).AsObjectClosure();
         try
         {
@@ -2457,6 +2618,14 @@ tjs_int tTJSInterCodeContext::CallFunctionIndirect(tTJSVariant* ra,
     tjs_error hr;
 
     ttstr name = TJS_GET_VM_REG(ra, code[3]);
+
+#ifdef __ANDROID__
+    if (name == TJS_N("registerHotKey"))
+    {
+        TVPAddLog(ttstr(TJS_N("[diag] TJS registerHotKey call argc=")) +
+                  ttstr(numargs));
+    }
+#endif
 
     TJS_BEGIN_FUNC_CALL_ARGS(code + 4)
 
@@ -2492,8 +2661,24 @@ tjs_int tTJSInterCodeContext::CallFunctionIndirect(tTJSVariant* ra,
 
     TJS_END_FUNC_CALL_ARGS
 
+#ifdef __ANDROID__
+    if (name == TJS_N("registerHotKey") && TJS_SUCCEEDED(hr) && code[1] &&
+        !static_cast<bool>(TJS_GET_VM_REG(ra, code[1])))
+    {
+        TJS_GET_VM_REG(ra, code[1]) = (tjs_int)1;
+        TVPAddLog(TJS_N("[diag] TJS registerHotKey false result overridden on Android"));
+    }
+#endif
+
     if (TJS_FAILED(hr))
         TJSThrowFrom_tjs_error(hr, name.c_str());
+
+#ifdef __ANDROID__
+    if (name == TJS_N("registerHotKey"))
+    {
+        TVPAddLog(ttstr(TJS_N("[diag] TJS registerHotKey result=")) + ttstr(hr));
+    }
+#endif
 
     return code_size + 4;
 }
@@ -3134,6 +3319,20 @@ tjs_error tTJSInterCodeContext::FuncCall(tjs_uint32 flag,
         hr = clo.FuncCall(flag, membername, hint, result, numparams, param, objthis);
         TJS_DO_SUPERCLASS_PROXY_END
     }
+
+#ifdef __ANDROID__
+    if (membername != NULL &&
+        TJS_strcmp(membername, TJS_N("registerHotKey")) == 0)
+    {
+        TVPAddLog(ttstr(TJS_N("[diag] TJS member registerHotKey argc=")) +
+                  ttstr(numparams) + TJS_N(" hr=") + ttstr(hr));
+        if (TJS_SUCCEEDED(hr) && result && !static_cast<bool>(*result))
+        {
+            *result = (tjs_int)1;
+            TVPAddLog(TJS_N("[diag] TJS member registerHotKey false result overridden on Android"));
+        }
+    }
+#endif
     return hr;
 }
 //---------------------------------------------------------------------------

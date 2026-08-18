@@ -14,6 +14,12 @@
 #include "tjsError.h"
 #include "tjs.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#include "TVPDebug.h"
+#include "tjsDebug.h"
+#endif
+
 #define TJS_MAX_TRACE_TEXT_LEN 1500
 
 namespace TJS
@@ -264,6 +270,37 @@ void TJSThrowFrom_tjs_error(tjs_error hr, const tjs_char* name)
     {
         case TJS_E_MEMBERNOTFOUND:
         {
+            // 诊断：输出缺失成员的调用点，用于定位游戏调用了引擎未实现的 API
+#ifdef __ANDROID__
+            if (name)
+            {
+                tjs_char buf[512];
+                TJS_snprintf(buf, 512, TJS_N("[diag] TJS MemberNotFound: %s"), name);
+                ttstr msg(buf);
+                __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs", "%s",
+                                    msg.AsStdString().c_str());
+                TVPAddLog(msg);
+                char hex[256];
+                size_t len = TJS_strlen(name);
+                size_t limit = len < 16 ? len : 16;
+                int used = snprintf(hex, sizeof(hex),
+                                    "[diag] TJS MemberNotFound detail: len=%zu hex=", len);
+                for (size_t i = 0; i < limit && used > 0 && used < (int)sizeof(hex); i++)
+                {
+                    used += snprintf(hex + used, sizeof(hex) - used, "%s%04x",
+                                     i ? " " : "", (unsigned)name[i]);
+                }
+                TVPAddLog(ttstr(TJS_N(hex)));
+                try
+                {
+                    ttstr trace(TJSGetStackTraceString(8));
+                    TVPAddLog(ttstr(TJS_N("[diag] MemberNotFound trace: ")) + trace);
+                }
+                catch (...)
+                {
+                }
+            }
+#endif
             if (name)
             {
                 ttstr str(TJSMemberNotFound);
@@ -278,6 +315,25 @@ void TJSThrowFrom_tjs_error(tjs_error hr, const tjs_char* name)
         case TJS_E_NOTIMPL:
             TJS_eTJSError(TJSNotImplemented);
         case TJS_E_INVALIDPARAM:
+#ifdef __ANDROID__
+        {
+            // 诊断：定位 "Invalid argument" 的来源（成员名 + TJS 调用栈）
+            tjs_char buf[512];
+            TJS_snprintf(buf, 512, TJS_N("[diag] TJS InvalidParam: %s"),
+                         name ? name : TJS_N("(no name)"));
+            ttstr msg(buf);
+            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs", "%s", msg.AsStdString().c_str());
+            TVPAddLog(msg);
+            try
+            {
+                ttstr trace(TJSGetStackTraceString(8));
+                TVPAddLog(ttstr(TJS_N("[diag] InvalidParam trace: ")) + trace);
+            }
+            catch (...)
+            {
+            }
+        }
+#endif
             TJS_eTJSError(TJSInvalidParam);
         case TJS_E_BADPARAMCOUNT:
             TJS_eTJSError(TJSBadParamCount);

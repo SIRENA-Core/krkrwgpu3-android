@@ -347,6 +347,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         // 键盘事件
         case SDL_EVENT_KEY_DOWN:
         {
+#ifdef __ANDROID__
+            TVPAddLog(ttstr(TJS_N("[diag] SDL key down key=")) +
+                      ttstr((tjs_int)event->key.key) +
+                      ttstr(TJS_N(" scancode=")) + ttstr((tjs_int)event->key.scancode) +
+                      ttstr(TJS_N(" mod=")) + ttstr((tjs_int)event->key.mod));
+#endif
             if (event->key.scancode == SDL_SCANCODE_F1)
             {
                 int x = 0, y = 0;
@@ -360,6 +366,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         }
         case SDL_EVENT_KEY_UP:
         {
+#ifdef __ANDROID__
+            TVPAddLog(ttstr(TJS_N("[diag] SDL key up key=")) +
+                      ttstr((tjs_int)event->key.key) +
+                      ttstr(TJS_N(" scancode=")) + ttstr((tjs_int)event->key.scancode) +
+                      ttstr(TJS_N(" mod=")) + ttstr((tjs_int)event->key.mod));
+#endif
             krkrsdl3::KRKR_Trig_KeyUp(event->key.scancode);
             break;
         }

@@ -123,6 +123,20 @@ bool tTVPApplication::StartApplication()
     {
         // silent abort (e.g. user cancelled); do not surface a dialog
     }
+    catch (const TJS::eTJSScriptError& e)
+    {
+        // 启动脚本执行抛出未捕获的脚本异常：上报错误而非直接 SIGABRT 崩溃。
+        // 避免“游戏闪退、无任何提示”。
+        // 诊断：输出文件:行号与调用栈，便于定位闪退源头
+        const tjs_char* bname = e.GetBlockName();
+        tjs_int line = e.GetSourceLine();
+        TVPAddLog(ttstr(TJS_N("TJS script error at ")) +
+                  ttstr(bname ? bname : TJS_N("(unknown)")) + TJS_N(":") + ttstr(line));
+        const ttstr& trace = e.GetTrace();
+        if (trace.GetLen())
+            TVPAddLog(ttstr(TJS_N("TJS trace : ")) + trace);
+        ShowException(e.GetMessage());
+    }
     catch (const TJS::eTJS& e)
     {
         // 启动脚本执行抛出未捕获的脚本异常：上报错误而非直接 SIGABRT 崩溃。
@@ -143,6 +157,8 @@ bool tTVPApplication::StartApplication()
 
 void tTVPApplication::ShowException(const ttstr& e)
 {
+    // 诊断：把逃逸到顶层的异常消息写入引擎日志（-forcelog 时输出到 krkr.console.log）
+    TVPAddLog(ttstr(TJS_N("ShowException: ")) + e);
     TVPShowSimpleMessageBox(e, TVPGetErrorDialogTitle());
     TVPSystemUninit();
     TVPExitApplication(0);

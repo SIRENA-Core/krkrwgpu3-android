@@ -14,6 +14,10 @@
 #include "PlatformView.h"
 #include "TVPSettings.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #include "tjsNativeLayer.h"
 
 //---------------------------------------------------------------------------
@@ -523,6 +527,34 @@ tTJSNativeClass* TVPCreateNativeClass_System()
     }
     TJS_END_NATIVE_STATIC_METHOD_DECL_OUTER(/*object to register*/ cls,
                                             /*func. name*/ getKeyState)
+    //----------------------------------------------------------------------
+    TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ registerHotKey)
+    {
+        // 全局热键注册（Windows RegisterHotKey 语义）。
+        // Android 无全局热键概念：桩返回成功，避免游戏脚本（如 snapcapture.tjs
+        // 的 SaveSnapshotLayer.registerHotKey）抛出 "HOTKEYの登録ができません"。
+        // 签名兼容 KAG 惯例：registerHotKey(id/name, key, mod1, mod2, ...)
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs",
+                            "[diag] System.registerHotKey called (numparams=%d)",
+                            (int)numparams);
+#endif
+        if (result)
+            *result = (tjs_int)1;
+        return TJS_S_OK;
+    }
+    TJS_END_NATIVE_STATIC_METHOD_DECL_OUTER(/*object to register*/ cls,
+                                            /*func. name*/ registerHotKey)
+    //----------------------------------------------------------------------
+    TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ unregisterHotKey)
+    {
+        // 全局热键注销：桩返回成功（见 registerHotKey）
+        if (result)
+            *result = (tjs_int)1;
+        return TJS_S_OK;
+    }
+    TJS_END_NATIVE_STATIC_METHOD_DECL_OUTER(/*object to register*/ cls,
+                                            /*func. name*/ unregisterHotKey)
     //----------------------------------------------------------------------
     TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ shellExecute)
     {

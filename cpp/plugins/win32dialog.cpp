@@ -19,6 +19,8 @@
 
 #include "ncbind/ncbind.hpp"
 #include <android/log.h>
+#include <algorithm>
+#include <vector>
 
 #define NCB_MODULE_NAME TJS_N("win32dialog.dll")
 #define WIN32DIALOG_LOGI(...) \
@@ -310,6 +312,10 @@ CB_RET_INT(onVScrollCB, 0)
 CB_RET_INT(onSizeCB, 0)
 
 // messageBox：若 System.inform 存在则调用之，否则返回 0
+// 注意：游戏脚本以 **类级静态调用** 方式使用（如 voicemode.tjs 的
+// WIN32Dialog.messageBox(text, MB_YESNO|MB_ICONINFORMATION)），因此必须注册为
+// TJS_STATICMEMBER；按实例方法注册会因类对象无原生适配器而抛
+// "Invalid object context"（TJS_E_NATIVECLASSCRASH）。
 static tjs_error messageBoxCB(tTJSVariant* result, tjs_int numparams, tTJSVariant** param, WIN32Dialog*)
 {
     iTJSDispatch2* global = TVPGetScriptDispatch();
@@ -331,6 +337,14 @@ static tjs_error messageBoxCB(tTJSVariant* result, tjs_int numparams, tTJSVarian
     if (result) *result = (tjs_int)0;
     return TJS_S_OK;
 }
+
+// getOctetAddress / getStringAddress / getStringFromAddress：
+// 官方 win32dialog.tjs 包装类（游戏自带）以 **类级静态调用** 方式使用
+// （global.WIN32Dialog.getOctetAddress / getStringAddress / getStringFromAddress），
+// 用于构造 Win32 结构体时获取内存地址。Android 桩环境返回 0。
+CB_RET_INT(getOctetAddressCB, 0)
+CB_RET_INT(getStringAddressCB, 0)
+CB_RET_INT(getStringFromAddressCB, 0)
 
 //---------------------------------------------------------------------------
 // 属性桩
@@ -528,7 +542,13 @@ NCB_REGISTER_CLASS(WIN32Dialog)
     NCB_METHOD_RAW_CALLBACK(onSize, &onSizeCB, 0);
 
     // 对话框 / 消息框
-    NCB_METHOD_RAW_CALLBACK(messageBox, &messageBoxCB, 0);
+    // messageBox 必须为静态成员（游戏以 WIN32Dialog.messageBox(...) 类级调用）
+    NCB_METHOD_RAW_CALLBACK(messageBox, &messageBoxCB, TJS_STATICMEMBER);
+
+    // 内存地址辅助（官方包装类以 global.WIN32Dialog.xxx 类级静态调用，桩返回 0）
+    NCB_METHOD_RAW_CALLBACK(getOctetAddress, &getOctetAddressCB, TJS_STATICMEMBER);
+    NCB_METHOD_RAW_CALLBACK(getStringAddress, &getStringAddressCB, TJS_STATICMEMBER);
+    NCB_METHOD_RAW_CALLBACK(getStringFromAddress, &getStringFromAddressCB, TJS_STATICMEMBER);
 
     // 属性
     NCB_PROPERTY_RAW_CALLBACK(modeless, &getModelessCB, &setModelessCB, 0);
@@ -867,6 +887,100 @@ global.PSN_HELP = -11, global.PSN_GETOBJECT = -14,
 global.PSN_TRANSLATEACCELERATOR = -18;
 )";
 
+//---------------------------------------------------------------------------
+// 把全局作用域的 Win32 常量镜像为 WIN32Dialog 类的静态成员
+//
+// 插件目前仅以 global.MB_* / WM_* 等全局常量形式导出 Win32 常量，但游戏脚本
+// （含游戏自带的 win32dialog.tjs）常以 WIN32Dialog.MB_* 等**类成员**方式引用；
+// 缺失时脚本会抛出 'Member "XXX" does not exist'。
+//
+// 注意：TJS 全局对象（tTJSGlobalStringMap）的 EnumMembers 无法枚举脚本动态添加
+// 的成员，因此这里直接解析 Win32DialogPreScript 中的 "global.XXX" 常量名，
+// 再从全局对象逐个取值写入 WIN32Dialog 类（PropSet + TJS_MEMBERENSURE）。
+//---------------------------------------------------------------------------
+static void MirrorWin32ConstantsToClass()
+{
+    iTJSDispatch2* global = TVPGetScriptDispatch();
+    if (!global)
+    {
+        WIN32DIALOG_LOGI("mirror: no global dispatch");
+        return;
+    }
+
+    iTJSDispatch2* cls = nullptr;
+    tTJSVariant d;
+    if (TJS_SUCCEEDED(global->PropGet(0, TJS_N("WIN32Dialog"), 0, &d, global)) &&
+        d.Type() == tvtObject)
+        cls = d.AsObjectNoAddRef();
+    if (!cls)
+    {
+        WIN32DIALOG_LOGI("mirror: WIN32Dialog class not found");
+        global->Release();
+        return;
+    }
+
+    // 解析 Win32DialogPreScript 中的 global.XXX 常量名
+    std::vector<ttstr> names;
+    const tjs_char* s = Win32DialogPreScript;
+    const tjs_char* p = s;
+    while (*p)
+    {
+        // 查找 "global." 子串
+        const tjs_char* g = p;
+        while (*g && *g != TJS_N('g'))
+            g++;
+        if (!*g)
+            break;
+        if (TJS_strncmp(g, TJS_N("global."), 7) == 0)
+        {
+            const tjs_char* start = g + 7;
+            const tjs_char* q = start;
+            while (*q)
+            {
+                bool ok = (*q >= TJS_N('A') && *q <= TJS_N('Z')) ||
+                          (*q >= TJS_N('0') && *q <= TJS_N('9')) ||
+                          *q == TJS_N('_');
+                if (!ok)
+                    break;
+                q++;
+            }
+            if (q > start)
+                names.push_back(ttstr(start, (tjs_int)(q - start)));
+            p = q;
+        }
+        else
+        {
+            p = g + 1;
+        }
+    }
+
+    // 去重
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+
+    tjs_int mirrored = 0;
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        tTJSVariant val;
+        if (TJS_SUCCEEDED(global->PropGet(0, names[i].c_str(), NULL, &val, global)))
+        {
+            if (TJS_SUCCEEDED(cls->PropSet(TJS_MEMBERENSURE, names[i].c_str(), NULL, &val, cls)))
+                mirrored++;
+        }
+    }
+    WIN32DIALOG_LOGI("mirror: parsed %d names, mirrored %d constants to WIN32Dialog",
+                     (int)names.size(), (int)mirrored);
+
+    // 抽样验证：MB_YESNO 是否已可读
+    {
+        tTJSVariant chk;
+        tjs_error er = cls->PropGet(0, TJS_N("MB_YESNO"), 0, &chk, cls);
+        WIN32DIALOG_LOGI("mirror: WIN32Dialog.MB_YESNO PropGet=%d", (int)er);
+    }
+
+    global->Release();
+}
+
 //===========================================================================
 // 注册前后回调
 //===========================================================================
@@ -941,6 +1055,10 @@ static void PostRegistCallback()
     WIN32DIALOG_LOGI("PostRegist diagnostic end");
 
     TVPExecuteExpression(Win32DialogPreScript);
+
+    // 把全局 Win32 常量镜像为 WIN32Dialog 类静态成员，
+    // 兼容游戏脚本以 WIN32Dialog.MB_* / WM_* 等方式引用常量。
+    MirrorWin32ConstantsToClass();
 }
 
 static void PreUnregistCallback()

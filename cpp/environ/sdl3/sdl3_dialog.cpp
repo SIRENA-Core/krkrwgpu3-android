@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
+#include "TVPDebug.h"
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_timer.h>
@@ -32,6 +33,10 @@ int TVPShowSimpleMessageBox(const ttstr& text,
                             const ttstr& caption,
                             const std::vector<ttstr>& vecButtons)
 {
+    // 诊断：确认消息框是否被调用及是否阻塞（-forcelog 时输出到 krkr.console.log）
+    TVPAddLog(ttstr(TJS_N("[diag] TVPShowSimpleMessageBox text=")) + text +
+              TJS_N(" caption=") + caption);
+
     std::vector<std::string> sdlButtonTexts;
     std::vector<SDL_MessageBoxButtonData> sdlButtons;
     sdlButtons.resize(vecButtons.size());
@@ -80,8 +85,10 @@ int TVPShowSimpleMessageBox(const ttstr& text,
     if (!SDL_ShowMessageBox(&msgboxData, &buttonid))
     {
         SDL_Log("SDL_ShowMessageBox failed: %s", SDL_GetError());
+        TVPAddLog(ttstr(TJS_N("[diag] SDL_ShowMessageBox FAILED: ")) + ttstr(SDL_GetError()));
         return -1;
     }
+    TVPAddLog(ttstr(TJS_N("[diag] SDL_ShowMessageBox returned button=")) + ttstr(buttonid));
     return buttonid;
 }
 

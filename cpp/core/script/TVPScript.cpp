@@ -33,6 +33,9 @@
 #endif
 
 #include <sys/stat.h>
+#include <cstdio>
+#include <vector>
+#include <map>
 
 #include "tjsNativeDebug.h"
 #include "tjsNativeLayer.h"
@@ -835,6 +838,48 @@ void TVPExecuteStorage(const ttstr& name,
     TVPExecuteStorage(name, NULL, result, isexpression, modestr);
 }
 //---------------------------------------------------------------------------
+//---------------------------------------------------------------------------
+#ifdef _KRKRSDL3_ANDROID
+// 诊断辅助：把脚本原样 dump 到 savedata 便于分析（受保护 xp3 内的字节码也能导出）
+static void DumpScriptToSavedata(const tjs_char* name,
+                                 const tjs_char* outname,
+                                 const tjs_char* modestr)
+{
+    try
+    {
+        ttstr place(TVPSearchPlacedPath(name));
+        tTJSBinaryStream* bs = TVPCreateBinaryStreamForRead(place, modestr);
+        if (bs)
+        {
+            tjs_uint64 size = bs->GetSize();
+            if (size > 0 && size < 1024 * 1024)
+            {
+                std::vector<tjs_uint8> buf((size_t)size);
+                bs->ReadBuffer(buf.data(), (tjs_uint)size);
+                ttstr out = TVPNativeLogLocation + ttstr(outname);
+                FILE* f = fopen(out.AsStdString().c_str(), "wb");
+                if (f)
+                {
+                    fwrite(buf.data(), 1, (size_t)size, f);
+                    fclose(f);
+                    __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd",
+                                        "dumped %s to %s (%llu bytes)",
+                                        ttstr(name).AsStdString().c_str(),
+                                        out.AsStdString().c_str(),
+                                        (unsigned long long)size);
+                }
+            }
+            delete bs;
+        }
+    }
+    catch (...)
+    {
+        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "dump %s failed",
+                            ttstr(name).AsStdString().c_str());
+    }
+}
+#endif
+//---------------------------------------------------------------------------
 void TVPExecuteStorage(const ttstr& name,
                        iTJSDispatch2* context,
                        tTJSVariant* result,
@@ -867,6 +912,73 @@ void TVPExecuteStorage(const ttstr& name,
         catch (...)
         {
             __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "BEFORE EX(throw)");
+        }
+    }
+
+    // 诊断：把所有经过此入口的脚本原样 dump 到 savedata（每个名字一次），
+    // 便于分析受保护 xp3 内的字节码（查找缺失成员的定义来源等）
+    {
+        static std::map<ttstr, int> dumpedNames;
+        static int dumpCounter = 0;
+        ttstr key(name);
+        if (dumpedNames.find(key) == dumpedNames.end())
+        {
+            dumpedNames[key] = ++dumpCounter;
+            // 生成安全文件名：替换路径分隔符
+            ttstr safe(key);
+            safe.Replace(TJS_N("/"), TJS_N("_"));
+            safe.Replace(TJS_N(":"), TJS_N("_"));
+            tjs_char outname[96];
+            TJS_snprintf(outname, 96, TJS_N("d_%03d_%s"), dumpCounter, safe.c_str());
+            DumpScriptToSavedata(key.c_str(), outname, modestr);
+        }
+    }
+#endif
+
+#ifdef _KRKRSDL3_ANDROID
+    // 诊断：AfterInit 执行前探测 kag / SystemAction / SystemHook 状态
+    {
+        ttstr lname(name);
+        lname.ToLowerCase();
+        if (lname == TJS_N("afterinit.tjs"))
+        {
+            static const tjs_char* kProbes[] = {
+                TJS_N("typeof SystemAction"),
+                TJS_N("typeof kag.systemActionInstance"),
+                TJS_N("typeof (new Array()).add(1)"),
+                TJS_N("typeof (new Array()).add(new Array())"),
+                TJS_N("typeof global.Array"),
+                TJS_N("typeof SystemHook.get('save.enter').add(new Array())"),
+                TJS_N("SystemHook.set('__probeX__', new Array())"),
+                TJS_N("typeof SystemHook.get('__probeX__')"),
+                TJS_N("typeof SystemHook.get('__probeX__').add(0)"),
+                TJS_N("typeof SystemHook.add('__probeY__', function(){})"),
+            };
+            ttstr out(TJS_N("[diag] BeforeAfterInit:"));
+            for (size_t i = 0; i < sizeof(kProbes) / sizeof(kProbes[0]); i++)
+            {
+                ttstr item;
+                try
+                {
+                    tTJSVariant v;
+                    TVPExecuteExpression(kProbes[i], &v);
+                    item = ttstr(v.AsStringNoAddRef());
+                }
+                catch (const TJS::eTJS& e)
+                {
+                    item = ttstr(TJS_N("EX:")) + e.GetMessage();
+                }
+                catch (...)
+                {
+                    item = TJS_N("EX:?");
+                }
+                out += TJS_N(" ");
+                out += kProbes[i];
+                out += TJS_N("=");
+                out += item;
+                out += TJS_N(";");
+            }
+            TVPAddLog(out);
         }
     }
 #endif
@@ -1206,8 +1318,25 @@ void TVPExecuteStartupScript()
             TVPExecuteStorage(TVPStartupScriptName);
             TVPStartupSuccess = true;
         }
+        catch (const TJS::eTJS& e)
+        {
+            // 诊断：startup.tjs 抛出的异常（会被下方 fallback 吞掉并重跑
+            // System/Initialize.tjs，导致二次初始化系列问题）
+            TVPAddLog(ttstr(TJS_N("[diag] startup script threw: ")) + e.GetMessage());
+            if (!TVPIsExistentStorage(TJS_N("System/Initialize.tjs")))
+            {
+                // 归档发现兜底：目录模式未解包（游戏打包在 *.xp3 内）时，
+                // 遍历游戏目录下候选 xp3 归档定位 startup.tjs；仍失败才抛异常
+                if (!TVPTryStartupFromArchives())
+                {
+                    throw;
+                }
+                TVPStartupSuccess = true;
+            }
+        }
         catch (...)
         {
+            TVPAddLog(TJS_N("[diag] startup script threw non-TJS exception"));
             if (!TVPIsExistentStorage(TJS_N("System/Initialize.tjs")))
             {
                 // 归档发现兜底：目录模式未解包（游戏打包在 *.xp3 内）时，
