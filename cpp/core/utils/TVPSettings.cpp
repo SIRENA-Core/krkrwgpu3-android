@@ -50,11 +50,22 @@ static ttstr TVPParseCommandLineOne(const ttstr& i)
     // as a string
     return optname + p;
 }
+static bool TVPIsOptionName(const ttstr& arg)
+{
+    return arg.GetLen() > 0 && arg[0] == TJS_N('-');
+}
+static ttstr TVPNormalizeOptionName(const ttstr& name)
+{
+    if (name.GetLen() > 2 && name[0] == TJS_N('-') && name[1] == TJS_N('-'))
+        return ttstr(TJS_N("-")) + ttstr(name.c_str() + 2);
+    return name;
+}
 static void TVPInitProgramArguments(int tvp_argc, char* tvp_argv[])
 {
     // find options from self executable image
     bool argument_stopped = false;
     int file_argument_count = 0;
+    ttstr pending_option;
     for (tjs_int i = 1; i < tvp_argc; i++)
     {
         if (argument_stopped)
@@ -66,7 +77,20 @@ static void TVPInitProgramArguments(int tvp_argc, char* tvp_argv[])
         }
         else
         {
-            if (tvp_argv[i][0] == TJS_N('-'))
+            ttstr value(tvp_argv[i]);
+            if (!pending_option.IsEmpty())
+            {
+                if (!TVPIsOptionName(value))
+                {
+                    TVPProgramArguments.push_back(pending_option + TJS_N("=") + value);
+                    pending_option.Clear();
+                    continue;
+                }
+                TVPProgramArguments.push_back(pending_option + TJS_N("=yes"));
+                pending_option.Clear();
+            }
+
+            if (TVPIsOptionName(value))
             {
                 if (tvp_argv[i][1] == TJS_N('-') && tvp_argv[i][2] == 0)
                 {
@@ -75,14 +99,19 @@ static void TVPInitProgramArguments(int tvp_argc, char* tvp_argv[])
                 }
                 else
                 {
-                    ttstr value(tvp_argv[i]);
+                    value = TVPNormalizeOptionName(value);
                     if (!TJS_strchr(value.c_str(), TJS_N('=')))
-                        value += TJS_N("=yes");
+                    {
+                        pending_option = value;
+                        continue;
+                    }
                     TVPProgramArguments.push_back(TVPParseCommandLineOne(value));
                 }
             }
         }
     }
+    if (!pending_option.IsEmpty())
+        TVPProgramArguments.push_back(pending_option + TJS_N("=yes"));
 }
 
 bool TVPParseArguments(int argc, char* argv[])
@@ -91,6 +120,7 @@ bool TVPParseArguments(int argc, char* argv[])
     TVPNativeExeName = argv[0];
     TVPNativeExeDir = TVPExtractStoragePath(TVPNativeExeName);
     TVPAddImportantLog(TVPFormatMessage("(info) Exe path : %1", TVPNativeExeName));
+    TVPInitProgramArguments(argc, argv);
     // datas
     TVPNativeProjectData = argv[1];
     if (TVPCheckExistentLocalFolder(TVPNativeProjectData))
@@ -119,15 +149,33 @@ bool TVPParseArguments(int argc, char* argv[])
     TVPAddImportantLog(TVPFormatMessage("(info) Game path : %1", TVPProjectData));
 
     // savedata path
-    TVPDataPath = TVPProjectDir + TJS_N("savedata/");
+    tTJSVariant save_dir_opt;
+    if (TVPGetCommandLine(TJS_N("-savedir"), &save_dir_opt) ||
+        TVPGetCommandLine(TJS_N("-save-dir"), &save_dir_opt))
+    {
+        ttstr native_save_dir(save_dir_opt);
+        if (!native_save_dir.IsEmpty() && native_save_dir != TJS_N("yes"))
+        {
+            if (native_save_dir[native_save_dir.GetLen() - 1] != TJS_N('/'))
+                native_save_dir += TJS_N("/");
+            TVPDataPath = TVPNormalizeStorageName(native_save_dir);
+        }
+        else
+        {
+            TVPDataPath = TVPProjectDir + TJS_N("savedata/");
+        }
+    }
+    else
+    {
+        TVPDataPath = TVPProjectDir + TJS_N("savedata/");
+    }
     TVPNativeDataPath = TVPGetLocallyAccessibleName(TVPDataPath);
     TVPAddImportantLog(TVPFormatMessage("(info) Savedata path : %1", TVPDataPath));
 
     // set log output directory
     TVPSetLogLocation(TVPNativeDataPath);
 
-    // args 
-    TVPInitProgramArguments(argc, argv);
+    // args
     TVPDumpOptions();
 
     // check CPU type
