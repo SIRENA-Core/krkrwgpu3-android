@@ -14,7 +14,7 @@
 
 -keep class org.tvp.krkrsdl3.** { *; }
 
--keep class org.libsdl.app.** { *; }
+-keep class org.libsdl3.app.** { *; }
 
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
