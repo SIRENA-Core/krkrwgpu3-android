@@ -695,6 +695,11 @@ void emotenoderef::progress(float tick, std::vector<emoteRender>& renderList, em
         // 确定细分等级
         int div = currentNode ? (int)currentNode->meshDivision : 0;
         if (div < 2) div = 8; // 默认8x8，匹配原曲面细分着色器的细分等级
+#ifdef __ANDROID__
+        // Android software rendering rasterizes emote mesh triangles on the CPU.
+        // Keep the title/menu animations responsive while preserving basic curve deformation.
+        if (div > 4) div = 4;
+#endif
         // 检查是否包含mesh变形
         bool containsMesh = false;
         for (auto itm : renderMethod)

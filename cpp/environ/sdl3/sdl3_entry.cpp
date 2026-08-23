@@ -411,10 +411,50 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     }
     if (TVPSettings.renderer == "opengl")
     {
-        // 合成器完成渲染
+        static Uint64 perfPeriodStart = 0;
+        static Uint64 lastGLPresent = 0;
+        static Uint64 presentMs = 0;
+        static Uint32 presents = 0;
+        static Uint32 skippedPresents = 0;
+        const Uint64 now = SDL_GetTicks();
+        if (!perfPeriodStart)
+            perfPeriodStart = now;
+
+        const bool requested = krkrsdl3::TVPConsumePresentRequest();
+        const bool keepAliveDue = !lastGLPresent || now - lastGLPresent >= 500;
+        if (!requested && !keepAliveDue)
+        {
+            ++skippedPresents;
+            if (now - perfPeriodStart >= 1000)
+            {
+                TVPAddImportantLog(TJS_N("GLRender present: count=") + ttstr((tjs_int)presents) +
+                                   TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                                   TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+                perfPeriodStart = now;
+                presentMs = 0;
+                presents = 0;
+                skippedPresents = 0;
+            }
+            SDL_Delay(1);
+            return SDL_APP_CONTINUE;
+        }
+
+        const Uint64 presentBegin = SDL_GetTicks();
         krkrsdl3::TVPRenderOnce(RW, RH);
-        // 渲染
         SDL_GL_SwapWindow(tvp_window);
+        lastGLPresent = SDL_GetTicks();
+        presentMs += lastGLPresent - presentBegin;
+        ++presents;
+        if (SDL_GetTicks() - perfPeriodStart >= 1000)
+        {
+            TVPAddImportantLog(TJS_N("GLRender present: count=") + ttstr((tjs_int)presents) +
+                               TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                               TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+            perfPeriodStart = SDL_GetTicks();
+            presentMs = 0;
+            presents = 0;
+            skippedPresents = 0;
+        }
     }
     else
     {
