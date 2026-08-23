@@ -74,6 +74,7 @@ class tTVPWaveSoundBufferDecodePool
     std::vector<tTJSNI_WaveSoundBuffer*> _buffers;
     std::atomic_size_t _nextCheck{0};
 
+public:
     tTVPWaveSoundBufferDecodePool()
     {
         int n =
@@ -88,13 +89,6 @@ class tTVPWaveSoundBufferDecodePool
         _wakeEvent.Set();
         for (auto* w : _workers)
             delete w;
-    }
-
-public:
-    static tTVPWaveSoundBufferDecodePool& Instance()
-    {
-        static tTVPWaveSoundBufferDecodePool pool;
-        return pool;
     }
 
     void AddBuffer(tTJSNI_WaveSoundBuffer* buf)
@@ -197,22 +191,43 @@ private:
     }
 };
 
+static tTVPWaveSoundBufferDecodePool* TVPWaveSoundBufferDecodePool = nullptr;
+
+void TVPInitWaveDecodeThread()
+{
+    if (!TVPWaveSoundBufferDecodePool)
+        TVPWaveSoundBufferDecodePool = new tTVPWaveSoundBufferDecodePool();
+}
+
+void TVPUninitWaveDecodeThread()
+{
+    if (TVPWaveSoundBufferDecodePool)
+    {
+        delete TVPWaveSoundBufferDecodePool;
+        TVPWaveSoundBufferDecodePool = nullptr;
+    }
+}
+
 void TVPAddDecodeSoundBuffer(tTJSNI_WaveSoundBuffer* buffer)
 {
-    tTVPWaveSoundBufferDecodePool::Instance().AddBuffer(buffer);
+    TVPInitWaveDecodeThread();
+    TVPWaveSoundBufferDecodePool->AddBuffer(buffer);
 }
 
 void TVPDeactivateDecodeSoundBuffer(tTJSNI_WaveSoundBuffer* buffer)
 {
-    tTVPWaveSoundBufferDecodePool::Instance().DeactivateBuffer(buffer);
+    if (TVPWaveSoundBufferDecodePool)
+        TVPWaveSoundBufferDecodePool->DeactivateBuffer(buffer);
 }
 
 void TVPRemoveDecodeSoundBuffer(tTJSNI_WaveSoundBuffer* buffer)
 {
-    tTVPWaveSoundBufferDecodePool::Instance().RemoveBuffer(buffer);
+    if (TVPWaveSoundBufferDecodePool)
+        TVPWaveSoundBufferDecodePool->RemoveBuffer(buffer);
 }
 
 void TVPWakeDecodeSoundBuffer()
 {
-    tTVPWaveSoundBufferDecodePool::Instance().Wake();
+    if (TVPWaveSoundBufferDecodePool)
+        TVPWaveSoundBufferDecodePool->Wake();
 }

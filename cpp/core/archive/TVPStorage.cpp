@@ -859,6 +859,13 @@ void TVPRemoveAutoPath(const ttstr& name)
     TVPClearAutoPathCache();
 }
 //---------------------------------------------------------------------------
+void TVPClearAllAutoPath()
+{
+    tTJSCriticalSectionHolder cs_holder(TVPCreateStreamCS);
+    TVPAutoPathList.clear();
+    TVPClearAutoPathCache();
+}
+//---------------------------------------------------------------------------
 static tjs_uint TVPRebuildAutoPathTable()
 {
     // rebuild auto path table

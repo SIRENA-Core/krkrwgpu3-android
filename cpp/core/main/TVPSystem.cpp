@@ -19,6 +19,7 @@
 #include "XP3Archive.h"
 #include "MainWindowLayer.h"
 #include "TVPSettings.h"
+#include "WaveDecodeThread.h"
 
 #include "tjsLex.h"
 #include "tjsNativeLayer.h"
@@ -339,6 +340,8 @@ void TVPSystemInit(void)
 
     TVPInitTVPGL();
 
+    TVPInitWaveDecodeThread();
+
     TVPAfterSystemInit();
 }
 //---------------------------------------------------------------------------
@@ -358,18 +361,13 @@ void TVPSystemUninit(void)
 
     TVPUninitTVPGL();
 
-    try
-    {
-        TVPUninitScriptEngine();
-    }
-    catch (...)
-    {
-        // ignore errors
-    }
+    TVPUninitWaveDecodeThread();
 
     TVPAfterSystemUninit();
 
     TVPCauseAtExit();
+
+    TVPSystemUninitCalled = false;
 }
 //---------------------------------------------------------------------------
 
@@ -404,6 +402,8 @@ static void TVPCauseAtExit()
 {
     if (TVPAtExitShutdown)
         return;
+    if (!TVPAtExitInfos)
+        return;
     TVPAtExitShutdown = true;
 
     std::sort(TVPAtExitInfos->begin(), TVPAtExitInfos->end()); // descending sort
@@ -414,7 +414,7 @@ static void TVPCauseAtExit()
         i->Handler();
     }
 
-    delete TVPAtExitInfos;
+    TVPAtExitShutdown = false;
 }
 //---------------------------------------------------------------------------
 

@@ -488,8 +488,28 @@ SDL_AppResult SDL_Fail()
 
 void SDL_AppQuit(void* appstate, SDL_AppResult result)
 {
-    SDL_DestroyWindow(tvp_window);
-    SDL_Log("Game quit successfully!");
+    if (::Application)
+        ::Application->OnExit();
+    krkrsdl3::TVPShutdownRenderBackend();
+    if (TVPSettings.renderer == "opengl")
+    {
+        if (tvp_glContext)
+        {
+            SDL_GL_DestroyContext(tvp_glContext);
+            tvp_glContext = NULL;
+        }
+    }
+    else if (tvp_renderer)
+    {
+        SDL_DestroyRenderer(tvp_renderer);
+        tvp_renderer = NULL;
+    }
+    if (tvp_window)
+    {
+        SDL_DestroyWindow(tvp_window);
+        tvp_window = NULL;
+    }
+    SDL_Log("KRKRSDL3 quit successfully!");
     SDL_Quit();
 }
 

@@ -12,6 +12,10 @@
 #pragma once
 
 #include "tjsVariant.h"
+#include <atomic>
+#include <deque>
+#include <mutex>
+#include <vector>
 
 namespace TJS
 {
@@ -277,4 +281,101 @@ public:
     tjs_uint8 ReadI8LE();
 };
 //---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+// tTJSObjectPool
+//---------------------------------------------------------------------------
+template<typename T>
+class tTJSObjectPool
+{
+    struct Slot
+    {
+        std::atomic<T*> obj{nullptr};
+        std::atomic<uint32_t> gen{0};
+    };
+
+    mutable std::mutex Mutex;
+    std::deque<Slot> Slots;
+    std::vector<size_t> FreeStack;
+
+public:
+    explicit tTJSObjectPool(size_t initialCapacity = 1024)
+    {
+        ReserveSlots(initialCapacity);
+    }
+
+    size_t registerObject(T* obj)
+    {
+        if (!obj)
+            return (size_t)-1;
+
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (FreeStack.empty())
+            ReserveSlots(Slots.size() * 2 + 1024);
+
+        size_t idx = FreeStack.back();
+        FreeStack.pop_back();
+        Slots[idx].obj.store(obj, std::memory_order_release);
+        Slots[idx].gen.fetch_add(1, std::memory_order_acq_rel);
+        return idx;
+    }
+
+    void unregisterObject(size_t idx)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (idx >= Slots.size())
+            return;
+
+        T* old = Slots[idx].obj.exchange(nullptr, std::memory_order_acq_rel);
+        if (old)
+            FreeStack.push_back(idx);
+    }
+
+    void clear()
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        FreeStack.clear();
+        for (size_t i = 0; i < Slots.size(); ++i)
+        {
+            Slots[i].obj.store(nullptr, std::memory_order_relaxed);
+            Slots[i].gen.store(0, std::memory_order_relaxed);
+            FreeStack.push_back(i);
+        }
+    }
+
+    template<typename Func>
+    void forEach(Func func)
+    {
+        std::vector<T*> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(Mutex);
+            snapshot.reserve(Slots.size() - FreeStack.size());
+            for (auto& slot : Slots)
+            {
+                T* obj = slot.obj.load(std::memory_order_acquire);
+                if (obj)
+                    snapshot.push_back(obj);
+            }
+        }
+
+        for (T* obj : snapshot)
+            func(obj);
+    }
+
+private:
+    void ReserveSlots(size_t targetSize)
+    {
+        size_t oldSize = Slots.size();
+        if (targetSize <= oldSize)
+            return;
+
+        for (size_t i = oldSize; i < targetSize; ++i)
+        {
+            Slots.emplace_back();
+            FreeStack.push_back(i);
+        }
+    }
+};
+//---------------------------------------------------------------------------
+
 }; // namespace TJS
