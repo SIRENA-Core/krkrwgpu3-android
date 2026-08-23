@@ -40,17 +40,38 @@ public class KRKRActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
-        return m_gameargs.toArray(new String[0]);
+        if (m_gameargs == null)
+            m_gameargs = readGameArgs(getIntent());
+        if (m_gameargs != null && !m_gameargs.isEmpty())
+            return m_gameargs.toArray(new String[0]);
+        return new String[] { "" };
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SDLActivity.nativeSetenv("SDL_ANDROID_ALLOW_RECREATE_ACTIVITY", "1");
+        m_gameargs = readGameArgs(getIntent());
+        Log.i("KRKRActivity", "launch args=" + m_gameargs);
         super.onCreate(savedInstanceState);
         setNativeAssetManager(getAssets());
-        Intent intent = getIntent();
-
-        m_gameargs = intent.getStringArrayListExtra(SHAREDPREF_GAMECONFIG);
         this.fullscreen();
+    }
+
+    private ArrayList<String> readGameArgs(Intent intent) {
+        if (intent == null)
+            return null;
+        ArrayList<String> args = intent.getStringArrayListExtra(SHAREDPREF_GAMECONFIG);
+        if (args != null)
+            return args;
+        String[] arr = intent.getStringArrayExtra(SHAREDPREF_GAMECONFIG);
+        if (arr == null)
+            return null;
+        args = new ArrayList<>();
+        for (String item : arr) {
+            if (item != null)
+                args.add(item);
+        }
+        return args;
     }
 
     @Override

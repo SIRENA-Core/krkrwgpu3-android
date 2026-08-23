@@ -26,6 +26,9 @@
 #include "TVPColor.h"
 #include "TVPFont.h"
 #include "TVPTimer.h"
+#include "MainWindowLayer.h"
+#include "TVPCompositor.h"
+#include "RenderManager.h"
 
 tTVPApplication* Application = new tTVPApplication;
 static tTJSCriticalSection _NoMemCallBackCS;
@@ -257,11 +260,21 @@ void tTVPApplication::OnDeactivate()
 
 void tTVPApplication::OnExit()
 {
-    TVPUninitScriptEngine();
+    TVPSystemUninit();
+    TVPUnloadPlugins();
+
+    delete image_load_thread_;
+    image_load_thread_ = NULL;
+    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
 
     if (TVPSystemControl)
         delete TVPSystemControl;
     TVPSystemControl = NULL;
+    TVPUninitScriptEngine();
+    TVPClearAllAutoPath();
+    TVPClearAllWindows();
+    krkrsdl3::TVPClearAllTexture();
+    iTVPTexture2D::RecycleProcess();
 }
 
 void tTVPApplication::OnLowMemory()
