@@ -9,6 +9,7 @@
 .idea/
 .vscode/
 .vs/
+.docs/
 .gradle/
 .act/
 .qtcreator/
