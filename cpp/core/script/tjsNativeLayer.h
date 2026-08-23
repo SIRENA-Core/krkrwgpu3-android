@@ -974,10 +974,7 @@ public:
     void SetCallOnPaint(bool b) { CallOnPaint = b; }
     bool GetCallOnPaint() const { return CallOnPaint; }
 
-    // void InternalDrawNoCache_GPU(tTVPDrawable *target, const tTVPRect &rect);
     void InternalDrawNoCache_CPU(tTVPDrawable* target, const tTVPRect& rect);
-    virtual void Draw_GPU(
-        tTVPDrawable* target, int x, int y, const tTVPRect& r, bool visiblecheck = true);
 
 private:
     void ParentUpdate(); // called when layer moves
@@ -1005,8 +1002,6 @@ private:
                          tjs_int desty,
                          const tTVPRect& srcrect);
     void CopySelf(iTVPBaseBitmap* dest, tjs_int destx, tjs_int desty, const tTVPRect& r);
-    void EffectImage(iTVPBaseBitmap* dest, const tTVPRect& destrect);
-
     void Draw(tTVPDrawable* target, const tTVPRect& r, bool visiblecheck = true);
 
     // these 3 below are methods from tTVPDrawable
@@ -1019,7 +1014,6 @@ private:
                        tjs_int opacity) override;
 
     void InternalComplete2(tTVPComplexRect& updateregion, tTVPDrawable* drawable);
-    void InternalComplete2_GPU(tTVPRect updateregion, tTVPDrawable* drawable);
     void InternalComplete(tTVPComplexRect& updateregion, tTVPDrawable* drawable);
     void CompleteForWindow(tTVPDrawable* drawable);
 

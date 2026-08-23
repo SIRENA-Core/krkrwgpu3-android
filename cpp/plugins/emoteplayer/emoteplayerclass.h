@@ -8,6 +8,7 @@
 #include "emoterunner.h"
 
 #include "tjsNativeLayer.h"
+#include "TVPCompositor.h"
 
 namespace emoteplayer
 {
@@ -165,6 +166,14 @@ public:
     void pass();
     void stop();
 
+    void drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
+                      void* target,
+                      void* maskTarget,
+                      bool selfClear,
+                      tjs_int width = 0,
+                      tjs_int height = 0,
+                      tjs_int originX = 0,
+                      tjs_int originY = 0);
     void playTimeline(tTJSString name, tjs_int flags = 0);
     void stopTimeline(tTJSString name = "");
     bool getTimelinePlaying(tTJSString name = "");

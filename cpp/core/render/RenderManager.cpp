@@ -5546,21 +5546,31 @@ iTVPRenderManager* TVPGetRenderManager(const ttstr& name)
     return mgr;
 }
 
+static iTVPRenderManager*& GetCurrentRenderManagerRef()
+{
+    static iTVPRenderManager* renderManager = nullptr;
+    return renderManager;
+}
+
 iTVPRenderManager* TVPGetRenderManager()
 {
-    static iTVPRenderManager* _RenderManager;
-    if (!_RenderManager)
+    iTVPRenderManager*& mgr = GetCurrentRenderManagerRef();
+    if (!mgr)
     {
-        ttstr str = TVPSettings.renderer == "opengl" ? "opengl" : "software";
-        _RenderManager = TVPGetRenderManager(str);
+        ttstr str = "software";
+        mgr = TVPGetRenderManager(str);
     }
-    return _RenderManager;
+    return mgr;
+}
+
+void TVPSetRenderManager(iTVPRenderManager* mgr)
+{
+    GetCurrentRenderManagerRef() = mgr;
 }
 
 bool TVPIsSoftwareRenderManager()
 {
-    static bool ret = TVPGetRenderManager()->IsSoftware();
-    return ret;
+    return TVPGetRenderManager()->IsSoftware();
 }
 
 iTVPRenderManager* TVPGetSoftwareRenderManager()

@@ -250,3 +250,5 @@ void TVPRegisterRenderManager(const char* name, iTVPRenderManager* (*func)());
 iTVPRenderManager* TVPGetRenderManager();
 iTVPRenderManager* TVPGetRenderManager(const ttstr& name);
 bool TVPIsSoftwareRenderManager();
+void TVPSetRenderManager(iTVPRenderManager* mgr);
+iTVPRenderManager* TVPGetSoftwareRenderManager();

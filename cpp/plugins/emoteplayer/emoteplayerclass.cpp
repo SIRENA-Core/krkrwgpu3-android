@@ -874,6 +874,41 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
         ths->Update();
     }
 }
+
+void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
+                               void* target,
+                               void* maskTarget,
+                               bool selfClear,
+                               tjs_int width,
+                               tjs_int height,
+                               tjs_int originX,
+                               tjs_int originY)
+{
+    if (emtEngine._mainfile == nullptr || emtEngine._mainmotion == nullptr)
+        return;
+    if (!renderer || !target)
+        return;
+    if (width > 0 && height > 0 &&
+        (_limitArea.width == _limitArea.originX || _limitArea.height == _limitArea.originY ||
+         _width != width || _height != height || _limitArea.originX != originX ||
+         _limitArea.originY != originY))
+    {
+        _width = width;
+        _height = height;
+        _limitArea.originX = originX;
+        _limitArea.originY = originY;
+        _limitArea.width = width;
+        _limitArea.height = height;
+        if (emtEngine._mainfile != nullptr)
+            _limitArea.zMax = emtEngine.getZMax() * 2;
+        if (_limitArea.zMax < 30.0f)
+            _limitArea.zMax = 30.0f;
+        updateTransMat();
+    }
+    renderer->SetTarget(target);
+    renderer->ClearTarget(selfClear);
+    emtEngine.draw(renderer, target, _limitArea, maskTarget);
+}
 void EmotePlayer::assign(iTJSDispatch2* anotherAdaptor)
 {
     TVPConsoleLog("EmotePlayer::assign TODO");

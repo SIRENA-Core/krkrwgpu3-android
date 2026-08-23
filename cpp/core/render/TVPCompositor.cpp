@@ -295,6 +295,9 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
     int BlendMode = 0;
     bool SkipDraw = false;
     float UniformColor[4] = {0, 0, 0, 0};
+    int LayerMethod = 0;
+    int LayerOpa8 = 255;
+    float LayerColor[4] = {0, 0, 0, 0};
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
 
@@ -367,6 +370,74 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
         }
 
         return {Clampf(outR * 255), Clampf(outG * 255), Clampf(outB * 255), Clampf(outA * 255)};
+    }
+    static uint8_t Sat8(int v)
+    {
+        return v < 0 ? 0 : (v > 255 ? 255 : (uint8_t)v);
+    }
+    static int Lerp8(int dst, int src, int opa)
+    {
+        return dst + ((src - dst) * opa >> 8);
+    }
+    static uint32_t LayerBlendPixel(int method, uint32_t src, uint32_t dst, int opa8, uint32_t color)
+    {
+        int sr = (int)(src & 0xFF), sg = (int)((src >> 8) & 0xFF),
+            sb = (int)((src >> 16) & 0xFF), sa = (int)((src >> 24) & 0xFF);
+        int dr = (int)(dst & 0xFF), dg = (int)((dst >> 8) & 0xFF),
+            db = (int)((dst >> 16) & 0xFF), da = (int)((dst >> 24) & 0xFF);
+
+        switch (method)
+        {
+            case iTVPRenderBackend::LBM_COPY:
+                return src;
+            case iTVPRenderBackend::LBM_ALPHA:
+            {
+                int sopa = (sa * opa8) >> 8;
+                return (uint32_t)Lerp8(dr, sr, sopa) | (uint32_t)Lerp8(dg, sg, sopa) << 8 |
+                       (uint32_t)Lerp8(db, sb, sopa) << 16 |
+                       (uint32_t)Lerp8(da, sa, sopa) << 24;
+            }
+            case iTVPRenderBackend::LBM_CONSTALPHA:
+                return (uint32_t)Lerp8(dr, sr, opa8) | (uint32_t)Lerp8(dg, sg, opa8) << 8 |
+                       (uint32_t)Lerp8(db, sb, opa8) << 16 |
+                       (uint32_t)Lerp8(da, sa, opa8) << 24;
+            case iTVPRenderBackend::LBM_ADD:
+            {
+                int s_r = (sr * opa8) >> 8, s_g = (sg * opa8) >> 8,
+                    s_b = (sb * opa8) >> 8;
+                return (uint32_t)Sat8(dr + s_r) | (uint32_t)Sat8(dg + s_g) << 8 |
+                       (uint32_t)Sat8(db + s_b) << 16 | (uint32_t)da << 24;
+            }
+            case iTVPRenderBackend::LBM_SUB:
+            {
+                int s_r = 255 - ((255 - sr) * opa8 >> 8);
+                int s_g = 255 - ((255 - sg) * opa8 >> 8);
+                int s_b = 255 - ((255 - sb) * opa8 >> 8);
+                return (uint32_t)Sat8(dr - s_r) | (uint32_t)Sat8(dg - s_g) << 8 |
+                       (uint32_t)Sat8(db - s_b) << 16 | (uint32_t)Sat8(da - sa) << 24;
+            }
+            case iTVPRenderBackend::LBM_MUL:
+            case iTVPRenderBackend::LBM_MUL_HDA:
+            {
+                int s_r = 255 - ((255 - sr) * opa8 >> 8);
+                int s_g = 255 - ((255 - sg) * opa8 >> 8);
+                int s_b = 255 - ((255 - sb) * opa8 >> 8);
+                uint32_t rgb = (uint32_t)((dr * s_r) >> 8) |
+                               (uint32_t)((dg * s_g) >> 8) << 8 |
+                               (uint32_t)((db * s_b) >> 8) << 16;
+                return method == iTVPRenderBackend::LBM_MUL_HDA ? rgb | (uint32_t)da << 24 : rgb;
+            }
+            case iTVPRenderBackend::LBM_FILL:
+                return color;
+            case iTVPRenderBackend::LBM_COPYCOLOR:
+                return (dst & 0xff000000) | (src & 0x00ffffff);
+            case iTVPRenderBackend::LBM_COPYOPAQUE:
+                return src | 0xff000000;
+            case iTVPRenderBackend::LBM_COPYMASK:
+                return (dst & 0x00ffffff) | (src & 0xff000000);
+            default:
+                return src;
+        }
     }
     Target* FindTarget(void* handle) const
     {
@@ -474,6 +545,27 @@ public:
         return target->pixels.data();
     }
     void UnlockTarget(void* handle) override {}
+    void* GetTargetTexture(void* handle) override
+    {
+        return FindTarget(handle) ? handle : nullptr;
+    }
+    void UpdateTargetTexture(void* handle,
+                             const uint8_t* pixels,
+                             int width,
+                             int height,
+                             int pitch) override
+    {
+        Target* target = FindTarget(handle);
+        if (!target || !pixels)
+            return;
+        const int copyWidth = std::min(width, target->width);
+        const int copyHeight = std::min(height, target->height);
+        for (int y = 0; y < copyHeight; y++)
+        {
+            std::memcpy(target->pixels.data() + (size_t)y * target->width * 4,
+                        pixels + (size_t)y * pitch, (size_t)copyWidth * 4);
+        }
+    }
     void* CreateTexture(int width, int height) override
     {
         if (width <= 0 || height <= 0)
@@ -528,16 +620,20 @@ public:
             indexCount <= 0)
             return;
         Texture* texture = FindTexture(handle);
-        if (!texture || texture->pixels.empty())
+        Target* targetAsTexture = texture ? nullptr : FindTarget(handle);
+        if (!texture && !targetAsTexture)
             return;
 
         const int width = CurrentTarget->width;
         const int height = CurrentTarget->height;
         uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
         const uint32_t* maskBase = MaskTarget ? (const uint32_t*)MaskTarget->pixels.data() : nullptr;
-        const ColorRGBA* texData = (const ColorRGBA*)texture->pixels.data();
-        const int texW = texture->width;
-        const int texH = texture->height;
+        const ColorRGBA* texData = (const ColorRGBA*)(texture ? texture->pixels.data()
+                                                              : targetAsTexture->pixels.data());
+        const int texW = texture ? texture->width : targetAsTexture->width;
+        const int texH = texture ? texture->height : targetAsTexture->height;
+        if (!texData)
+            return;
         ColorRGBA uniformColor = {(uint8_t)(UniformColor[0] * 255),
                                   (uint8_t)(UniformColor[1] * 255),
                                   (uint8_t)(UniformColor[2] * 255),
@@ -635,6 +731,71 @@ public:
             }
         }
     }
+    void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override
+    {
+        LayerMethod = method;
+        int opa8 = (int)(opacity * 255.0f + 0.5f);
+        LayerOpa8 = std::max(0, std::min(255, opa8));
+        if (uniformColor)
+            std::memcpy(LayerColor, uniformColor, sizeof(LayerColor));
+    }
+    void LayerDrawRect(void* handle,
+                       float x,
+                       float y,
+                       float w,
+                       float h,
+                       float u0 = 0.0f,
+                       float v0 = 0.0f,
+                       float u1 = 1.0f,
+                       float v1 = 1.0f) override
+    {
+        if (!CurrentTarget || w <= 0.0f || h <= 0.0f)
+            return;
+        Texture* texture = FindTexture(handle);
+        Target* targetAsTexture = texture ? nullptr : FindTarget(handle);
+        if (!texture && !targetAsTexture)
+            return;
+
+        const uint32_t* texData =
+            (const uint32_t*)(texture ? texture->pixels.data() : targetAsTexture->pixels.data());
+        const int texW = texture ? texture->width : targetAsTexture->width;
+        const int texH = texture ? texture->height : targetAsTexture->height;
+        if (!texData || texW <= 0 || texH <= 0)
+            return;
+
+        const int width = CurrentTarget->width;
+        const int height = CurrentTarget->height;
+        uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
+        int x0 = std::max(0, (int)std::floor(x));
+        int y0 = std::max(0, (int)std::floor(y));
+        int x1 = std::min(width, (int)std::ceil(x + w));
+        int y1 = std::min(height, (int)std::ceil(y + h));
+        if (x0 >= x1 || y0 >= y1)
+            return;
+
+        const int texW_1 = texW - 1;
+        const int texH_1 = texH - 1;
+        const uint32_t fillColor = ((uint32_t)(LayerColor[3] * 255.0f + 0.5f) << 24) |
+                                   ((uint32_t)(LayerColor[2] * 255.0f + 0.5f) << 16) |
+                                   ((uint32_t)(LayerColor[1] * 255.0f + 0.5f) << 8) |
+                                   ((uint32_t)(LayerColor[0] * 255.0f + 0.5f));
+
+        for (int py = y0; py < y1; py++)
+        {
+            float ty = ((float)py - y + 0.5f) / h;
+            int sy = (int)((v0 + (v1 - v0) * ty) * texH_1 + 0.5f);
+            sy = std::max(0, std::min(sy, texH_1));
+            uint32_t* row = dst + (size_t)py * width;
+            const uint32_t* texRow = texData + (size_t)sy * texW;
+            for (int px = x0; px < x1; px++)
+            {
+                float tx = ((float)px - x + 0.5f) / w;
+                int sx = (int)((u0 + (u1 - u0) * tx) * texW_1 + 0.5f);
+                sx = std::max(0, std::min(sx, texW_1));
+                row[px] = LayerBlendPixel(LayerMethod, texRow[sx], row[px], LayerOpa8, fillColor);
+            }
+        }
+    }
 };
 
 #if _KRKRSDL3_GL
@@ -727,6 +888,65 @@ void main()
 )";
 #endif
 
+#if _KRKRSDL3_GL
+static const char* layerFragmentShaderSrc = R"(
+#version 330 core
+out vec4 FragColor;
+in vec2 texCoord;
+uniform sampler2D texture1;
+uniform int method;
+uniform float opa;
+uniform vec4 uniformColor;
+void main()
+{
+    vec4 c = texture(texture1, texCoord);
+    if (method == 7) {
+        c = uniformColor;
+    } else if (method == 2) {
+        c.a = floor(opa * 255.0 * (255.0 / 256.0)) / 255.0;
+    } else if (method == 1) {
+        c.a = floor(c.a * opa * 255.0 * (255.0 / 256.0)) / 255.0;
+    } else if (method == 3) {
+        c.rgb = c.rgb * opa * (255.0 / 256.0);
+        c.a = 0.0;
+    } else if (method == 4 || method == 5 || method == 6) {
+        c.rgb = 1.0 - (1.0 - c.rgb) * opa * (255.0 / 256.0);
+    } else if (method == 9) {
+        c.a = 1.0;
+    }
+    FragColor = c;
+}
+)";
+#else
+static const char* layerFragmentShaderSrc = R"(#version 100
+precision mediump float;
+varying vec2 texCoord;
+uniform sampler2D texture1;
+uniform int method;
+uniform float opa;
+uniform vec4 uniformColor;
+void main()
+{
+    vec4 c = texture2D(texture1, texCoord);
+    if (method == 7) {
+        c = uniformColor;
+    } else if (method == 2) {
+        c.a = floor(opa * 255.0 * (255.0 / 256.0)) / 255.0;
+    } else if (method == 1) {
+        c.a = floor(c.a * opa * 255.0 * (255.0 / 256.0)) / 255.0;
+    } else if (method == 3) {
+        c.rgb = c.rgb * opa * (255.0 / 256.0);
+        c.a = 0.0;
+    } else if (method == 4 || method == 5 || method == 6) {
+        c.rgb = 1.0 - (1.0 - c.rgb) * opa * (255.0 / 256.0);
+    } else if (method == 9) {
+        c.a = 1.0;
+    }
+    gl_FragColor = c;
+}
+)";
+#endif
+
 class TVPOpenGLRenderBackend : public iTVPRenderBackend
 {
     struct Texture
@@ -750,6 +970,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     GLuint MeshVAO = 0;
     GLuint MeshVBO = 0;
     GLuint MeshIBO = 0;
+    GLuint LayerProgram = 0;
     size_t MeshVBOSize = 0;
     size_t MeshIBOSize = 0;
     GLint MeshLocTexture = -1;
@@ -759,11 +980,18 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     GLint MeshLocOpa = -1;
     GLint MeshLocUniformColor = -1;
     GLint MeshLocViewportSize = -1;
+    GLint LayerLocTexture = -1;
+    GLint LayerLocMethod = -1;
+    GLint LayerLocOpa = -1;
+    GLint LayerLocUniformColor = -1;
     Target* CurrentTarget = nullptr;
     Target* MaskTarget = nullptr;
     bool SkipDraw = false;
     bool EnableColor = false;
     float UniformColor[4] = {0, 0, 0, 0};
+    int LayerMethod = 0;
+    float LayerOpa = 1.0f;
+    float LayerUniformColor[4] = {0, 0, 0, 0};
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
 
@@ -816,6 +1044,35 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         MeshLocUniformColor = glGetUniformLocation(prog, "uniformColor");
         MeshLocViewportSize = glGetUniformLocation(prog, "viewportSize");
         MeshProgram = prog;
+        return true;
+    }
+    bool EnsureLayerProgram()
+    {
+        if (LayerProgram != 0 && glIsProgram(LayerProgram) == GL_TRUE)
+            return true;
+
+        GLuint vs = compileShader(GL_VERTEX_SHADER, meshVertexShaderSrc);
+        GLuint fs = compileShader(GL_FRAGMENT_SHADER, layerFragmentShaderSrc);
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        GLint success;
+        glGetProgramiv(prog, GL_LINK_STATUS, &success);
+        if (!success)
+        {
+            char log[512];
+            glGetProgramInfoLog(prog, 512, nullptr, log);
+            TVPConsoleLog("Layer program link error: %s", log);
+        }
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+
+        LayerLocTexture = glGetUniformLocation(prog, "texture1");
+        LayerLocMethod = glGetUniformLocation(prog, "method");
+        LayerLocOpa = glGetUniformLocation(prog, "opa");
+        LayerLocUniformColor = glGetUniformLocation(prog, "uniformColor");
+        LayerProgram = prog;
         return true;
     }
 
@@ -1011,6 +1268,26 @@ public:
         return target->readback.data();
     }
     void UnlockTarget(void* handle) override {}
+    void* GetTargetTexture(void* handle) override
+    {
+        return FindTarget(handle) ? handle : nullptr;
+    }
+    void UpdateTargetTexture(void* handle,
+                             const uint8_t* pixels,
+                             int width,
+                             int height,
+                             int pitch) override
+    {
+        Target* target = FindTarget(handle);
+        if (!target || !pixels)
+            return;
+        glBindTexture(GL_TEXTURE_2D, target->colorTex);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
     void* CreateTexture(int width, int height) override
     {
         if (width <= 0 || height <= 0)
@@ -1067,6 +1344,7 @@ public:
         }
         if (SkipDraw)
             return;
+        glEnable(GL_BLEND);
         switch (mode)
         {
             case 1:
@@ -1075,8 +1353,7 @@ public:
                 glBlendEquation(GL_FUNC_ADD);
                 break;
             case 21:
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                glBlendEquation(GL_FUNC_ADD);
+                glDisable(GL_BLEND);
                 break;
             case 0:
             case 3:
@@ -1097,8 +1374,10 @@ public:
             indexCount <= 0)
             return;
         Texture* texture = FindTexture(handle);
-        if (!texture || !EnsureMeshProgram())
+        Target* targetAsTexture = texture ? nullptr : FindTarget(handle);
+        if ((!texture && !targetAsTexture) || !EnsureMeshProgram())
             return;
+        GLuint sourceTexture = texture ? texture->id : targetAsTexture->colorTex;
 
         const size_t vertexBytes = (size_t)vertexCount * 4 * sizeof(float);
         const size_t indexBytes = (size_t)indexCount * sizeof(uint16_t);
@@ -1137,7 +1416,7 @@ public:
         glUseProgram(MeshProgram);
         glUniform1f(MeshLocOpa, opacity);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture->id);
+        glBindTexture(GL_TEXTURE_2D, sourceTexture);
         glUniform1i(MeshLocTexture, 0);
         glUniform1i(MeshLocEnableMask, MaskTarget ? GL_TRUE : GL_FALSE);
         glUniform1i(MeshLocEnableColor, EnableColor ? GL_TRUE : GL_FALSE);
@@ -1151,6 +1430,135 @@ public:
             glUniform1i(MeshLocMask, 1);
         }
         glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_SHORT, 0);
+    }
+    void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override
+    {
+        LayerMethod = method;
+        LayerOpa = opacity;
+        if (uniformColor)
+            std::memcpy(LayerUniformColor, uniformColor, sizeof(LayerUniformColor));
+
+        glBlendEquation(GL_FUNC_ADD);
+        switch (method)
+        {
+            case iTVPRenderBackend::LBM_COPY:
+            case iTVPRenderBackend::LBM_FILL:
+            case iTVPRenderBackend::LBM_COPYOPAQUE:
+                glDisable(GL_BLEND);
+                break;
+            case iTVPRenderBackend::LBM_ALPHA:
+            case iTVPRenderBackend::LBM_CONSTALPHA:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA,
+                                    GL_ONE_MINUS_SRC_ALPHA);
+                break;
+            case iTVPRenderBackend::LBM_ADD:
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE);
+                break;
+            case iTVPRenderBackend::LBM_SUB:
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_ONE, GL_ONE);
+                glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
+                break;
+            case iTVPRenderBackend::LBM_MUL:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ZERO);
+                break;
+            case iTVPRenderBackend::LBM_MUL_HDA:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ONE, GL_ZERO);
+                break;
+            case iTVPRenderBackend::LBM_COPYCOLOR:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ZERO, GL_ONE);
+                break;
+            case iTVPRenderBackend::LBM_COPYMASK:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
+                break;
+            default:
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA,
+                                    GL_ONE_MINUS_SRC_ALPHA);
+                break;
+        }
+    }
+    void LayerDrawRect(void* handle,
+                       float x,
+                       float y,
+                       float w,
+                       float h,
+                       float u0 = 0.0f,
+                       float v0 = 0.0f,
+                       float u1 = 1.0f,
+                       float v1 = 1.0f) override
+    {
+        if (!CurrentTarget || !handle)
+            return;
+        Texture* texture = FindTexture(handle);
+        Target* targetAsTexture = texture ? nullptr : FindTarget(handle);
+        if (!texture && !targetAsTexture)
+            return;
+        if (!EnsureLayerProgram())
+            return;
+        GLuint sourceTexture = texture ? texture->id : targetAsTexture->colorTex;
+
+        float tw = (float)CurrentTarget->width;
+        float th = (float)CurrentTarget->height;
+        float lndc = x / tw * 2.0f - 1.0f;
+        float tndc = y / th * 2.0f - 1.0f;
+        float rndc = (x + w) / tw * 2.0f - 1.0f;
+        float bndc = (y + h) / th * 2.0f - 1.0f;
+        float vertices[] = {
+            lndc, tndc, u0, v0,
+            rndc, tndc, u1, v0,
+            rndc, bndc, u1, v1,
+            lndc, bndc, u0, v1,
+        };
+        uint16_t indices[] = {0, 1, 2, 2, 3, 0};
+        const size_t vertexBytes = sizeof(vertices);
+        const size_t indexBytes = sizeof(indices);
+        if (!MeshVBO)
+            glGenBuffers(1, &MeshVBO);
+        if (!MeshIBO)
+            glGenBuffers(1, &MeshIBO);
+        glBindVertexArray(MeshVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, MeshVBO);
+        if (vertexBytes > MeshVBOSize)
+        {
+            glBufferData(GL_ARRAY_BUFFER, vertexBytes, vertices, GL_DYNAMIC_DRAW);
+            MeshVBOSize = vertexBytes;
+        }
+        else
+        {
+            glBufferSubData(GL_ARRAY_BUFFER, 0, vertexBytes, vertices);
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, MeshIBO);
+        if (indexBytes > MeshIBOSize)
+        {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexBytes, indices, GL_STATIC_DRAW);
+            MeshIBOSize = indexBytes;
+        }
+        else
+        {
+            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, indexBytes, indices);
+        }
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+                              (void*)(2 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+
+        glUseProgram(LayerProgram);
+        glUniform1i(LayerLocMethod, LayerMethod);
+        glUniform1f(LayerLocOpa, LayerOpa);
+        glUniform4f(LayerLocUniformColor, LayerUniformColor[0], LayerUniformColor[1],
+                    LayerUniformColor[2], LayerUniformColor[3]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sourceTexture);
+        glUniform1i(LayerLocTexture, 0);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
     }
     void FetchInfo() override
     {
@@ -1202,6 +1610,11 @@ public:
         {
             glDeleteProgram(MeshProgram);
             MeshProgram = 0;
+        }
+        if (LayerProgram)
+        {
+            glDeleteProgram(LayerProgram);
+            LayerProgram = 0;
         }
         MeshVBOSize = 0;
         MeshIBOSize = 0;

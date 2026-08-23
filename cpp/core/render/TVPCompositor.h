@@ -52,6 +52,12 @@ public:
     virtual void ClearTarget(bool clearColor) = 0;
     virtual uint8_t* LockTarget(void* target, int& pitch) = 0;
     virtual void UnlockTarget(void* target) = 0;
+    virtual void* GetTargetTexture(void* target) = 0;
+    virtual void UpdateTargetTexture(void* target,
+                                     const uint8_t* pixels,
+                                     int width,
+                                     int height,
+                                     int pitch) = 0;
 
     virtual void* CreateTexture(int width, int height) = 0;
     virtual void UpdateTexture(void* texture,
@@ -68,6 +74,31 @@ public:
                           int indexCount,
                           void* texture,
                           float opacity) = 0;
+
+    enum LayerBlendMethod
+    {
+        LBM_COPY = 0,
+        LBM_ALPHA = 1,
+        LBM_CONSTALPHA = 2,
+        LBM_ADD = 3,
+        LBM_SUB = 4,
+        LBM_MUL = 5,
+        LBM_MUL_HDA = 6,
+        LBM_FILL = 7,
+        LBM_COPYCOLOR = 8,
+        LBM_COPYOPAQUE = 9,
+        LBM_COPYMASK = 10,
+    };
+    virtual void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) = 0;
+    virtual void LayerDrawRect(void* texture,
+                               float x,
+                               float y,
+                               float w,
+                               float h,
+                               float u0 = 0.0f,
+                               float v0 = 0.0f,
+                               float u1 = 1.0f,
+                               float v1 = 1.0f) = 0;
     virtual void FetchInfo() {}
     virtual void Shutdown() {}
 };
