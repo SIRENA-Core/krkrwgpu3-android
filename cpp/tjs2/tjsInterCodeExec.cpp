@@ -3187,7 +3187,7 @@ void tTJSInterCodeContext::CharacterCodeOf(tTJSVariant& val)
     if (str)
     {
         const tjs_char* ch = (const tjs_char*)*str;
-        val = tTVInteger(ch[0]);
+        val = tTVInteger(TJS_utf8_to_unicode(ch, str->GetLength()));
         str->Release();
         return;
     }
@@ -3196,9 +3196,8 @@ void tTJSInterCodeContext::CharacterCodeOf(tTJSVariant& val)
 //---------------------------------------------------------------------------
 void tTJSInterCodeContext::CharacterCodeFrom(tTJSVariant& val)
 {
-    tjs_char ch[2];
-    ch[0] = static_cast<tjs_char>(val.AsInteger());
-    ch[1] = 0;
+    tjs_char ch[5];
+    TJS_unicode_to_utf8((tjs_uint32)val.AsInteger(), ch);
     val = ch;
 }
 //---------------------------------------------------------------------------

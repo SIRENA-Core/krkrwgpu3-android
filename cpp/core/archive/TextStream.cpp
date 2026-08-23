@@ -105,6 +105,75 @@ static size_t _TextStream_mbstowcs(int (*func_mbtowc)(unsigned short*, const uns
     return count;
 }
 
+static const tjs_wchar TextStream_ReplacementChar = 0xfffd;
+
+static size_t _TextStream_mbstowcs_lenient(int (*func_mbtowc)(unsigned short*, const unsigned char*),
+                                           tjs_wchar* pwcs,
+                                           const tjs_char* s,
+                                           size_t n,
+                                           size_t* out_errors)
+{
+    if (!s)
+    {
+        if (out_errors)
+            *out_errors = (size_t)-1;
+        return (size_t)-1;
+    }
+    if (pwcs && n == 0)
+    {
+        if (out_errors)
+            *out_errors = 0;
+        return 0;
+    }
+
+    size_t count = 0;
+    size_t errors = 0;
+    while (*s && (!pwcs || n > 0))
+    {
+        unsigned short wc;
+        int cl = func_mbtowc(&wc, (const unsigned char*)s);
+        if (cl <= 0)
+        {
+            wc = TextStream_ReplacementChar;
+            cl = 1;
+            ++errors;
+        }
+        if (pwcs)
+        {
+            *pwcs++ = wc;
+            --n;
+        }
+        s += cl;
+        ++count;
+    }
+    if (out_errors)
+        *out_errors = errors;
+    return count;
+}
+
+static int (*_TextStream_pick_lenient_encoding(const tjs_char* s))(unsigned short*, const unsigned char*)
+{
+    int (*candidates[])(unsigned short*, const unsigned char*) = {
+        utf8_mbtowc,
+        sjis_mbtowc,
+        gbk_mbtowc,
+    };
+    int (*best)(unsigned short*, const unsigned char*) = gbk_mbtowc;
+    size_t best_errors = (size_t)-1;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        size_t errors = 0;
+        _TextStream_mbstowcs_lenient(candidates[i], nullptr, s, 0, &errors);
+        if (errors < best_errors)
+        {
+            best_errors = errors;
+            best = candidates[i];
+        }
+    }
+    return best;
+}
+
 size_t TextStream_mbstowcs(tjs_wchar* pwcs, const tjs_char* s, size_t n)
 {
     // An EXPLICIT encoding set via setTextEncoding / TVPSetDefaultReadEncoding
@@ -134,7 +203,8 @@ size_t TextStream_mbstowcs(tjs_wchar* pwcs, const tjs_char* s, size_t n)
     if (ret != (size_t)-1)
         return ret;
 
-    return (size_t)-1;
+    int (*best)(unsigned short*, const unsigned char*) = _TextStream_pick_lenient_encoding(s);
+    return _TextStream_mbstowcs_lenient(best, pwcs, s, n, nullptr);
 }
 
 static ttstr enc_utf8 = TJS_N("utf8"), enc_utf8_2 = TJS_N("utf-8"), enc_utf16 = TJS_N("utf16"),

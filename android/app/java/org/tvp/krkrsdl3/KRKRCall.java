@@ -12,7 +12,7 @@ import android.widget.PopupMenu;
 import android.widget.EditText;
 import android.view.View;
 
-import org.libsdl.app.SDLActivity;
+import org.libsdl3.app.SDLActivity;
 
 public class KRKRCall {
     /**

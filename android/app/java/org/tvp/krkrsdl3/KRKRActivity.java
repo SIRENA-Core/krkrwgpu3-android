@@ -14,7 +14,7 @@ import android.view.WindowManager;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
-import org.libsdl.app.SDLActivity;
+import org.libsdl3.app.SDLActivity;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;

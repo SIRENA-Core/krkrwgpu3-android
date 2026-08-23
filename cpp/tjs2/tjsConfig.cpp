@@ -835,56 +835,94 @@ tjs_int64 TVPUtf8ToWideCharString(const char* in, tjs_uint length, tjs_wchar* ou
     return count;
 }
 //---------------------------------------------------------------------------
-uint16_t utf8_to_unicode(const char* utf8)
+static bool TJS_has_utf8_tail(const unsigned char* p, size_t length, size_t index)
+{
+    return index < length && (p[index] & 0xc0) == 0x80;
+}
+//---------------------------------------------------------------------------
+tjs_uint32 TJS_utf8_to_unicode(const char* utf8, size_t length)
 {
     if (!utf8 || *utf8 == '\0')
         return 0;
 
-    unsigned char c = (unsigned char)*utf8;
-    tjs_uint32 codepoint = 0;
-
-    if (c < 0x80)
-    {
-        codepoint = c;
-    }
-    else if ((c & 0xE0) == 0xC0)
-    {
-        codepoint = (c & 0x1F) << 6;
-        if (utf8[1] && ((unsigned char)utf8[1] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[1] & 0x3F);
-        }
-    }
-    else if ((c & 0xF0) == 0xE0)
-    {
-        codepoint = (c & 0x0F) << 12;
-        if (utf8[1] && ((unsigned char)utf8[1] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[1] & 0x3F) << 6;
-        }
-        if (utf8[2] && ((unsigned char)utf8[2] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[2] & 0x3F);
-        }
-    }
-    else if ((c & 0xF8) == 0xF0)
-    {
-        codepoint = (c & 0x07) << 18;
-        if (utf8[1] && ((unsigned char)utf8[1] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[1] & 0x3F) << 12;
-        }
-        if (utf8[2] && ((unsigned char)utf8[2] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[2] & 0x3F) << 6;
-        }
-        if (utf8[3] && ((unsigned char)utf8[3] & 0xC0) == 0x80)
-        {
-            codepoint |= (utf8[3] & 0x3F);
-        }
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8);
+    if (length == (size_t)-1)
+        length = strlen(utf8);
+    if (length == 0)
         return 0;
-    }
 
+    if (p[0] < 0x80)
+        return p[0];
+    if (p[0] >= 0xc2 && p[0] < 0xe0)
+    {
+        if (!TJS_has_utf8_tail(p, length, 1))
+            return 0;
+        return ((tjs_uint32)(p[0] & 0x1f) << 6) | (p[1] & 0x3f);
+    }
+    if (p[0] < 0xf0)
+    {
+        if (!TJS_has_utf8_tail(p, length, 1) || !TJS_has_utf8_tail(p, length, 2))
+            return 0;
+        if (p[0] == 0xe0 && p[1] < 0xa0)
+            return 0;
+        return ((tjs_uint32)(p[0] & 0x0f) << 12) | ((tjs_uint32)(p[1] & 0x3f) << 6) |
+               (p[2] & 0x3f);
+    }
+    if (p[0] < 0xf5)
+    {
+        if (!TJS_has_utf8_tail(p, length, 1) || !TJS_has_utf8_tail(p, length, 2) ||
+            !TJS_has_utf8_tail(p, length, 3))
+            return 0;
+        if ((p[0] == 0xf0 && p[1] < 0x90) || (p[0] == 0xf4 && p[1] >= 0x90))
+            return 0;
+        return ((tjs_uint32)(p[0] & 0x07) << 18) | ((tjs_uint32)(p[1] & 0x3f) << 12) |
+               ((tjs_uint32)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+    }
+    return 0;
+}
+//---------------------------------------------------------------------------
+int TJS_unicode_to_utf8(tjs_uint32 code, tjs_char ch[5])
+{
+    int n = 0;
+    if (code < 0x80)
+    {
+        ch[n++] = (tjs_char)code;
+    }
+    else if (code < 0x800)
+    {
+        ch[n++] = (tjs_char)(0xc0 | (code >> 6));
+        ch[n++] = (tjs_char)(0x80 | (code & 0x3f));
+    }
+    else if (code < 0x10000)
+    {
+        if (code >= 0xd800 && code <= 0xdfff)
+            code = 0xfffd;
+        ch[n++] = (tjs_char)(0xe0 | (code >> 12));
+        ch[n++] = (tjs_char)(0x80 | ((code >> 6) & 0x3f));
+        ch[n++] = (tjs_char)(0x80 | (code & 0x3f));
+    }
+    else if (code <= 0x10ffff)
+    {
+        ch[n++] = (tjs_char)(0xf0 | ((code >> 18) & 0x07));
+        ch[n++] = (tjs_char)(0x80 | ((code >> 12) & 0x3f));
+        ch[n++] = (tjs_char)(0x80 | ((code >> 6) & 0x3f));
+        ch[n++] = (tjs_char)(0x80 | (code & 0x3f));
+    }
+    else
+    {
+        ch[n++] = (tjs_char)0xef;
+        ch[n++] = (tjs_char)0xbf;
+        ch[n++] = (tjs_char)0xbd;
+    }
+    ch[n] = 0;
+    return n;
+}
+//---------------------------------------------------------------------------
+uint16_t utf8_to_unicode(const char* utf8)
+{
+    tjs_uint32 codepoint = TJS_utf8_to_unicode(utf8);
+    if (codepoint > 0xffff)
+        return 0;
     return (uint16_t)codepoint;
 }
 //---------------------------------------------------------------------------
