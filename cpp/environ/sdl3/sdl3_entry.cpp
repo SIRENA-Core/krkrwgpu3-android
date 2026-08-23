@@ -490,6 +490,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result)
 {
     if (::Application)
         ::Application->OnExit();
+    krkrsdl3::TVPShutdownRenderBackend();
     if (TVPSettings.renderer == "opengl")
     {
         if (tvp_glContext)

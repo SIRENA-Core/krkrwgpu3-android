@@ -5,16 +5,12 @@
 #include <string>
 #include <random>
 
-#if _KRKRSDL3_GL
-#include <glad/glad.h>
-#else
-#include <GLES3/gl3.h>
-#endif
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include "psbfile/PSBData.h"
+#include "TVPCompositor.h"
 
 namespace emoteplayer
 {
@@ -392,7 +388,7 @@ public:
     double texHeight = 0;
 
     uint8_t* data = nullptr; // icon数据
-    uint64_t selftexture = 0;  // 图片纹理
+    void* selftexture = nullptr; // 图片纹理
 
 private:
     emotefile* _filePtr = nullptr;
