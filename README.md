@@ -1,13 +1,11 @@
 # 介绍
 
-一款基于SDL3开发的krkr-like视觉小说引擎(支持windows/linux/android/WebAssembly/HarmonyOS)。
+一款专注 Android 平台的 SDL3 krkr-like 视觉小说引擎移植分支。
 
 # 目录结构说明
 
 ```
-📁android/    # 安卓工程文件夹
-📁ohos/       # 鸿蒙工程文件夹
-📁emscripten/ # wasm依赖外壳
+📁android/    # Android 工程文件夹
 📁cpp/        # 主要代码文件夹
 ├── 📁 core/ # 核心代码
     ├── 📁 archive/# 数据包格式相关代码
@@ -21,13 +19,12 @@
     ├── 📁 render/ # 渲染相关代码
     ├── 📁 script/ # tjs2 native绑定代码
     ├── 📁 utils/  # 工具包
-├── 📁 environ/ # 不同系统/芯片架构之间的差异化代码
+├── 📁 environ/ # Android、SDL3 和必要的 Unix 文件适配代码
 ├── 📁 plugins/ # 扩展插件代码
 ├── 📁 tjs2/    # tjs2语言内核代码
-├── 📄 cmake_console    # tjs2编译脚本
-├── 📄 cmake_main.txt   # 全量编译脚本
+├── 📄 cmake_main.txt   # Android native 编译脚本
 📁Res/   # 程序资源文件
-📁script # 各平台的程序构建脚本
+📁script # Android 构建脚本
 📁vcpkg/ # 自定义vcpkg依赖
 📄.clang-format # 格式化代码风格定义文件
 📄CMakeLists.txt/CMakePresets.json # CMake配置文件
@@ -43,19 +40,16 @@
 - libvorbis/opusfile:音频解码
 - freetype:字体渲染
 - plutosvg:2D矢量图绘制
-- sdl3/glad:跨平台核心
+- sdl3/glad:Android SDL3 与 EGL/GLES 支持
 
 使用说明：对于api稳定的库默认采用最新版本，对于api有较大改动的库采用能兼容的最高版本。
 
 # 外部环境依赖
 
-- cmake/ninja:跨平台构建工具
+- cmake/ninja: native 构建工具
 - vcpkg:包管理工具
-- LLVM-MinGW/Visual Studio 2022:windows构建工具链
 - Android SDK/Android NDK:安卓构建工具链
-- Emscripten SDK:WebAssembly构建工具链
-- DevEco Studio:鸿蒙开发工具
 
 # 补充说明
 
-系统越复杂问题就越难以排除，所以非必要时请保持当前的构建系统
+当前分支已移除非 Android 平台构建入口，后续优化和兼容性排障只围绕 Android 目标展开。

@@ -9,11 +9,7 @@
 #include "PlatformThread.h"
 #include "tjsNativeWaveSoundBuffer.h"
 
-#if defined(_KRKRSDL3_EMSCRIPTEN)
-static int TVPDecodeThreadCount = 1;
-#else
 static int TVPDecodeThreadCount = 0; // 0 = auto
-#endif
 static bool TVPDecodeThreadCountExplicit = false;
 
 static int TVPNormalizeDecodeThreadCount(int count, bool explicitOption)

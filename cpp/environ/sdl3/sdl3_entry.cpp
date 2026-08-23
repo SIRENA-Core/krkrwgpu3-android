@@ -12,9 +12,6 @@
 
 #include <map>
 #include <vector>
-#ifdef _KRKRSDL3_EMSCRIPTEN
-#include <emscripten.h>
-#endif
 
 #include "TVPApplication.h"
 #include "RenderManager.h"
@@ -25,12 +22,6 @@
 #include "TVPSettings.h"
 #include "TVPCompositor.h"
 #include "TVPDebug.h"
-
-#ifndef _DEBUG
-#ifdef _KRKRSDL3_WINDOWS
-#include <windows.h>
-#endif
-#endif
 
 static SDL_Window* tvp_window;
 static SDL_Renderer* tvp_renderer = NULL;
@@ -119,10 +110,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         tvp_glContext = tvp_window ? SDL_GL_CreateContext(tvp_window) : NULL;
         bool glReady = tvp_glContext != NULL;
         // 使用SDL3上下文
-#if _KRKRSDL3_GL
+#ifdef _KRKRSDL3_GL
         if (glReady)
             glReady = gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
-#elif !defined(_KRKRSDL3_EMSCRIPTEN)
+#else
         if (glReady)
             glReady = gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #endif
@@ -157,12 +148,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         return SDL_APP_FAILURE;
     }
 
-    // 隐藏命令行
-#ifndef _DEBUG
-#ifdef _KRKRSDL3_WINDOWS
-    ShowWindow(GetConsoleWindow(), SW_HIDE);
-#endif
-#endif
     SDL_ShowWindow(tvp_window);
 
     // 初始帧数
@@ -171,8 +156,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     return SDL_APP_CONTINUE;
 }
 
-#if defined(_KRKRSDL3_ANDROID) || defined(_KRKRSDL3_EMSCRIPTEN)
-// 触屏事件机制（Android / WASM 移动端）
+// Android touch event handling.
 enum TouchState
 {
     STATE_IDLE,
@@ -331,7 +315,6 @@ void sendMouseMotion(float pX, float pY)
     int pixelY = static_cast<int>(pY * windowHeight);
     krkrsdl3::KRKR_Trig_MouseMove(pixelX,pixelY);
 }
-#endif
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 {
@@ -382,69 +365,6 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             krkrsdl3::KRKR_Trig_TextInput(data);
             break;
         }
-#if defined(_KRKRSDL3_WINDOWS) || defined(_KRKRSDL3_LINUX) || defined(_KRKRSDL3_EMSCRIPTEN)
-        // 鼠标事件
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        {
-            tTVPMouseButton tmp = mbX1;
-            switch (event->button.button)
-            {
-                case SDL_BUTTON_RIGHT:
-                    tmp = mbRight;
-                    break;
-                case SDL_BUTTON_MIDDLE:
-                    tmp = mbMiddle;
-                    break;
-                case SDL_BUTTON_LEFT:
-                    tmp = mbLeft;
-                    break;
-                default:
-                    break;
-            }
-
-            if (tmp != mbX1)
-            {
-                krkrsdl3::KRKR_Trig_MouseDown(tmp, event->button.x, event->button.y);
-            }
-            break;
-        }
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-        {
-            tTVPMouseButton tmp = mbX1;
-            switch (event->button.button)
-            {
-                case SDL_BUTTON_RIGHT:
-                    tmp = mbRight;
-                    break;
-                case SDL_BUTTON_MIDDLE:
-                    tmp = mbMiddle;
-                    break;
-                case SDL_BUTTON_LEFT:
-                    tmp = mbLeft;
-                    break;
-                default:
-                    break;
-            }
-
-            if (tmp != mbX1)
-            {
-                krkrsdl3::KRKR_Trig_MouseUp(tmp, event->button.x, event->button.y);
-            }
-            break;
-        }
-        case SDL_EVENT_MOUSE_MOTION:
-        {
-            krkrsdl3::KRKR_Trig_MouseMove(event->motion.x, event->motion.y);
-            break;
-        }
-        case SDL_EVENT_MOUSE_WHEEL:
-        {
-            krkrsdl3::KRKR_Trig_MouseScroll(event->wheel.x, event->wheel.y, event->wheel.x,
-                                                event->wheel.y);
-            break;
-        }
-#endif
-#if defined(_KRKRSDL3_ANDROID) || defined(_KRKRSDL3_EMSCRIPTEN)
         // 触屏事件
         case SDL_EVENT_FINGER_DOWN:
             handleFingerDown(event->tfinger);
@@ -455,7 +375,6 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         case SDL_EVENT_FINGER_MOTION:
             handleFingerMotion(event->tfinger);
             break;
-#endif
         default:
             break;
     }

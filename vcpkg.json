@@ -2,10 +2,7 @@
     "dependencies": [
         "oniguruma",
         "zlib",
-        {
-            "name" : "ffmpeg",
-            "platform": "!emscripten"
-        },
+        "ffmpeg",
         "libpng",
         "libwebp",
         "libjpeg-turbo",
@@ -14,20 +11,13 @@
         "freetype",
         "plutovg",
 
-        "sdl2",
-        "sdl2-ttf",
         "sdl3",
         "sdl3-ttf",
         "glm",
         {
             "name": "glad",
-            "features": ["loader"],
-            "platform": "windows | linux"
-        },
-        {
-            "name": "glad",
             "features": ["egl", "loader"],
-            "platform": "android | emscripten"
+            "platform": "android"
         }
     ],
     "builtin-baseline": "8e8dfb4ba483886936ded5ca201b500b8d8b0096",
