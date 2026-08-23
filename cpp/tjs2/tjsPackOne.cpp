@@ -519,10 +519,10 @@ void Writer::Value(const tTJSVariant& v)
                                                tjs_int numparams, tTJSVariant** param,
                                                iTJSDispatch2* objthis)
                     {
-                        if (numparams >= 2)
+                        if (numparams >= 3)
                         {
                             ttstr name(*param[0]);
-                            out->emplace_back(name, *param[1]);
+                            out->emplace_back(name, *param[2]);
                         }
                         if (result)
                             *result = true;
