@@ -6,7 +6,9 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/AlphaMovie.cpp
     ${KRKRSDL_PLUGINS_PATH}/csvParser.cpp
     ${KRKRSDL_PLUGINS_PATH}/dirlist.cpp
-    ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D.cpp
+    ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D.cpp
+    ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D_reg.cpp
+    ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/D3DEmotePlayer.cpp
     ${KRKRSDL_PLUGINS_PATH}/expat.cpp
     ${KRKRSDL_PLUGINS_PATH}/fftgraph.cpp
     ${KRKRSDL_PLUGINS_PATH}/fstat.cpp

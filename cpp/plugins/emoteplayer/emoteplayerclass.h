@@ -77,6 +77,7 @@ public:
 
     void assign(iTJSDispatch2* anotherAdaptor);
     void clear();
+    void releaseRenderTargets();
 
     tjs_int get_absolute();
     void set_absolute(tjs_int v);
@@ -95,6 +96,22 @@ public:
 private:
     tTJSNI_Layer* _this = nullptr;
     tjs_int _type = 0;
+};
+
+class D3DAdaptor : public SeparateLayerAdaptor
+{
+public:
+    D3DAdaptor(iTJSDispatch2* targetLayer);
+
+    void removeAllTextures();
+    void unloadUnusedTextures();
+    void captureCanvas(iTJSDispatch2* layer);
+
+    bool get_clearEnabled();
+    void set_clearEnabled(bool enabled);
+
+private:
+    bool _clearEnabled = false;
 };
 
 // EmotePlayer 和Player是一个玩意

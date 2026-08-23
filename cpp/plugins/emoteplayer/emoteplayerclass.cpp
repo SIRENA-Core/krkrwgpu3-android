@@ -19,6 +19,57 @@ namespace emoteplayer
 iTJSDispatch2* ResourceManager::_kagWindow = nullptr;
 static SeparateLayerAdaptor* _motionWorkLayer = nullptr;
 
+static bool IsLayerObject(iTJSDispatch2* obj)
+{
+    if (!obj)
+        return false;
+    tTJSNI_Layer* layer = nullptr;
+    return obj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                      (iTJSNativeInstance**)&layer) >= 0 &&
+           layer != nullptr;
+}
+
+static iTJSDispatch2* GetObjectPropertyNoAddRef(iTJSDispatch2* obj, const tjs_char* name)
+{
+    if (!obj)
+        return nullptr;
+    tTJSVariant value;
+    if (TJS_FAILED(obj->PropGet(0, name, NULL, &value, obj)) || value.Type() != tvtObject)
+        return nullptr;
+    return value.AsObjectThisNoAddRef();
+}
+
+static iTJSDispatch2* ResolveD3DAdaptorLayer(iTJSDispatch2* obj)
+{
+    if (IsLayerObject(obj))
+        return obj;
+    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(obj, TJS_N("primaryLayer"));
+        IsLayerObject(layer))
+        return layer;
+    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(obj, TJS_N("poolLayer"));
+        IsLayerObject(layer))
+        return layer;
+    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(ResourceManager::_kagWindow,
+                                                        TJS_N("primaryLayer"));
+        IsLayerObject(layer))
+        return layer;
+    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(ResourceManager::_kagWindow,
+                                                        TJS_N("poolLayer"));
+        IsLayerObject(layer))
+        return layer;
+    TVPThrowExceptionMessage(TVPSpecifyLayer);
+    return nullptr;
+}
+
+static SeparateLayerAdaptor* GetSeparateLayerAdaptor(iTJSDispatch2* obj)
+{
+    if (!obj)
+        return nullptr;
+    if (auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(obj))
+        return self;
+    return ncbInstanceAdaptor<D3DAdaptor>::GetNativeInstance(obj);
+}
+
 // 递归查找 shapeNodeAreas 中指定名称的区域
 // 也作为后备: 直接检查节点的frame中的shape信息
 static bool findShapeAreaRecursive(emotemotionref* mtnRef, const char* name, emoterect& outArea)
@@ -223,6 +274,16 @@ void SeparateLayerAdaptor::assign(iTJSDispatch2* anotherAdaptor)
 }
 void SeparateLayerAdaptor::clear()
 {
+    releaseRenderTargets();
+    if (_this != nullptr)
+    {
+        _this->Invalidate();
+        delete _this;
+        _this = nullptr;
+    }
+}
+void SeparateLayerAdaptor::releaseRenderTargets()
+{
     krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
     if (renderer)
     {
@@ -237,12 +298,8 @@ void SeparateLayerAdaptor::clear()
             maskTarget = nullptr;
         }
     }
-    if (_this != nullptr)
-    {
-        _this->Invalidate();
-        delete _this;
-        _this = nullptr;
-    }
+    _width = 0;
+    _height = 0;
 }
 tjs_int SeparateLayerAdaptor::get_absolute()
 {
@@ -305,6 +362,50 @@ void SeparateLayerAdaptor::checkDrawArea(tjs_int width, tjs_int height)
         target = renderer->CreateTarget(width, height);
         maskTarget = renderer->CreateTarget(width, height);
     }
+}
+
+D3DAdaptor::D3DAdaptor(iTJSDispatch2* targetLayer)
+    : SeparateLayerAdaptor(ResolveD3DAdaptorLayer(targetLayer))
+{
+    if (tTJSNI_Layer* layer = GetLayer())
+    {
+        layer->SetVisible(false);
+        layer->SetHitType(htMask);
+    }
+}
+
+void D3DAdaptor::removeAllTextures()
+{
+    releaseRenderTargets();
+}
+
+void D3DAdaptor::unloadUnusedTextures()
+{
+}
+
+void D3DAdaptor::captureCanvas(iTJSDispatch2* layer)
+{
+    tTJSNI_Layer* src = GetLayer();
+    if (!src || !layer)
+        return;
+
+    tTJSNI_BaseLayer* dest = nullptr;
+    if (layer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                     (iTJSNativeInstance**)&dest) < 0 ||
+        dest == nullptr)
+        return;
+
+    dest->AssignImages(src);
+}
+
+bool D3DAdaptor::get_clearEnabled()
+{
+    return _clearEnabled;
+}
+
+void D3DAdaptor::set_clearEnabled(bool enabled)
+{
+    _clearEnabled = enabled;
 }
 
 // 专门用来保存contain信息 两类节点mtn和shape
@@ -688,7 +789,7 @@ void EmotePlayer::initPhysics(tTJSVariant metadata)
 }
 void EmotePlayer::clear(iTJSDispatch2* layer, tjs_uint32 neutralColor)
 {
-    auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(layer);
+    auto* self = GetSeparateLayerAdaptor(layer);
     tTJSNI_BaseLayer* ths = NULL;
     if (self != nullptr)
     {
@@ -789,14 +890,14 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
         if (_drawTarget)
             _drawTarget->AddRef();
     }
-    auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(objthis);
+    auto* self = GetSeparateLayerAdaptor(objthis);
     tTJSNI_BaseLayer* ths = NULL;
     if (self != nullptr)
     {
         ths = self->GetLayer();
         if (ths == NULL)
         {
-            EMOTE_LOG("draw EARLY-RETURN: SeparateLayerAdaptor GetLayer()==NULL target=%p", (void*)objthis);
+            EMOTE_LOG("draw EARLY-RETURN: layer adaptor GetLayer()==NULL target=%p", (void*)objthis);
             return;
         }
     }

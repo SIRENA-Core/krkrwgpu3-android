@@ -31,6 +31,20 @@ NCB_REGISTER_SUBCLASS(SeparateLayerAdaptor)
     PROPERTY(parent);
 }
 
+NCB_REGISTER_SUBCLASS(D3DAdaptor)
+{
+    NCB_CONSTRUCTOR((iTJSDispatch2*));
+    NCB_METHOD(assign);
+    NCB_METHOD(clear);
+    NCB_METHOD(removeAllTextures);
+    NCB_METHOD(unloadUnusedTextures);
+    NCB_METHOD(captureCanvas);
+    PROPERTY(absolute);
+    PROPERTY(isPrimary);
+    PROPERTY(parent);
+    PROPERTY(clearEnabled);
+}
+
 NCB_REGISTER_SUBCLASS(EmotePlayer)
 {
     NCB_CONSTRUCTOR((ResourceManager*));
@@ -154,6 +168,7 @@ NCB_REGISTER_CLASS(Motion)
     NCB_SUBCLASS(EmotePlayer, EmotePlayer);
     NCB_SUBCLASS(Player, Player);
     NCB_SUBCLASS(SeparateLayerAdaptor, SeparateLayerAdaptor);
+    NCB_SUBCLASS(D3DAdaptor, D3DAdaptor);
 }
 
 static void emoteplayer_init()
