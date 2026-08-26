@@ -33,15 +33,12 @@ NCB_REGISTER_SUBCLASS(SeparateLayerAdaptor)
 
 NCB_REGISTER_SUBCLASS(D3DAdaptor)
 {
-    NCB_CONSTRUCTOR((iTJSDispatch2*));
-    NCB_METHOD(assign);
-    NCB_METHOD(clear);
+    // GPU-to-CPU readback adaptor. It does not depend on DrawDeviceD3D.
+    NCB_CONSTRUCTOR((iTJSDispatch2*, tjs_int, tjs_int, tjs_int, tjs_int));
+    NCB_METHOD(setClearColor);
     NCB_METHOD(removeAllTextures);
-    NCB_METHOD(unloadUnusedTextures);
     NCB_METHOD(captureCanvas);
-    PROPERTY(absolute);
-    PROPERTY(isPrimary);
-    PROPERTY(parent);
+    NCB_METHOD(unloadUnusedTextures);
     PROPERTY(clearEnabled);
 }
 

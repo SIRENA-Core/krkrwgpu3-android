@@ -19,57 +19,6 @@ namespace emoteplayer
 iTJSDispatch2* ResourceManager::_kagWindow = nullptr;
 static SeparateLayerAdaptor* _motionWorkLayer = nullptr;
 
-static bool IsLayerObject(iTJSDispatch2* obj)
-{
-    if (!obj)
-        return false;
-    tTJSNI_Layer* layer = nullptr;
-    return obj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
-                                      (iTJSNativeInstance**)&layer) >= 0 &&
-           layer != nullptr;
-}
-
-static iTJSDispatch2* GetObjectPropertyNoAddRef(iTJSDispatch2* obj, const tjs_char* name)
-{
-    if (!obj)
-        return nullptr;
-    tTJSVariant value;
-    if (TJS_FAILED(obj->PropGet(0, name, NULL, &value, obj)) || value.Type() != tvtObject)
-        return nullptr;
-    return value.AsObjectThisNoAddRef();
-}
-
-static iTJSDispatch2* ResolveD3DAdaptorLayer(iTJSDispatch2* obj)
-{
-    if (IsLayerObject(obj))
-        return obj;
-    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(obj, TJS_N("primaryLayer"));
-        IsLayerObject(layer))
-        return layer;
-    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(obj, TJS_N("poolLayer"));
-        IsLayerObject(layer))
-        return layer;
-    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(ResourceManager::_kagWindow,
-                                                        TJS_N("primaryLayer"));
-        IsLayerObject(layer))
-        return layer;
-    if (iTJSDispatch2* layer = GetObjectPropertyNoAddRef(ResourceManager::_kagWindow,
-                                                        TJS_N("poolLayer"));
-        IsLayerObject(layer))
-        return layer;
-    TVPThrowExceptionMessage(TVPSpecifyLayer);
-    return nullptr;
-}
-
-static SeparateLayerAdaptor* GetSeparateLayerAdaptor(iTJSDispatch2* obj)
-{
-    if (!obj)
-        return nullptr;
-    if (auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(obj))
-        return self;
-    return ncbInstanceAdaptor<D3DAdaptor>::GetNativeInstance(obj);
-}
-
 // 递归查找 shapeNodeAreas 中指定名称的区域
 // 也作为后备: 直接检查节点的frame中的shape信息
 static bool findShapeAreaRecursive(emotemotionref* mtnRef, const char* name, emoterect& outArea)
@@ -364,45 +313,93 @@ void SeparateLayerAdaptor::checkDrawArea(tjs_int width, tjs_int height)
     }
 }
 
-D3DAdaptor::D3DAdaptor(iTJSDispatch2* targetLayer)
-    : SeparateLayerAdaptor(ResolveD3DAdaptorLayer(targetLayer))
+D3DAdaptor::D3DAdaptor(
+    iTJSDispatch2* winRef, tjs_int width, tjs_int height, tjs_int orgX, tjs_int orgY)
 {
-    if (tTJSNI_Layer* layer = GetLayer())
+    (void)winRef;
+    krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
+    if (renderer)
     {
-        layer->SetVisible(false);
-        layer->SetHitType(htMask);
+        _target = renderer->CreateTarget(width, height);
+        _maskTarget = renderer->CreateTarget(width, height);
+        _width = width;
+        _height = height;
+        _orgX = orgX;
+        _orgY = orgY;
     }
 }
-
+D3DAdaptor::~D3DAdaptor()
+{
+    krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
+    if (renderer)
+    {
+        if (_target)
+        {
+            renderer->DestroyTarget(_target);
+            _target = nullptr;
+        }
+        if (_maskTarget)
+        {
+            renderer->DestroyTarget(_maskTarget);
+            _maskTarget = nullptr;
+        }
+    }
+}
+void D3DAdaptor::setClearColor(tjs_uint32 color)
+{
+    _clearColor = color;
+}
 void D3DAdaptor::removeAllTextures()
 {
-    releaseRenderTargets();
+    krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
+    if (!renderer)
+        return;
+    if (_target)
+        renderer->DestroyTarget(_target);
+    if (_maskTarget)
+        renderer->DestroyTarget(_maskTarget);
+    _target = renderer->CreateTarget(_width, _height);
+    _maskTarget = renderer->CreateTarget(_width, _height);
 }
-
+void D3DAdaptor::captureCanvas(iTJSDispatch2* targetLayer)
+{
+    tTJSNI_BaseLayer* ths = nullptr;
+    if (!targetLayer ||
+        targetLayer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                           (iTJSNativeInstance**)&ths) < 0 ||
+        !ths)
+        return;
+    krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
+    if (!renderer || !_target)
+        return;
+    int pitch = 0;
+    uint8_t* pixels = renderer->LockTarget(_target, pitch);
+    tjs_uint8* buffer = (tjs_uint8*)ths->GetMainImagePixelBufferForWrite();
+    if (buffer && pixels)
+    {
+        const tjs_int copyWidth = std::min(_width, (tjs_int)ths->GetWidth());
+        const tjs_int copyHeight = std::min(_height, (tjs_int)ths->GetHeight());
+        const size_t rowBytes = (size_t)copyWidth * 4;
+        const size_t destPitch = (size_t)ths->GetWidth() * 4;
+        for (tjs_int y = 0; y < copyHeight; ++y)
+            std::memcpy(buffer + (size_t)y * destPitch, pixels + (size_t)y * pitch, rowBytes);
+    }
+    renderer->UnlockTarget(_target);
+    ths->Update();
+}
 void D3DAdaptor::unloadUnusedTextures()
 {
+    krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
+    if (renderer && _target)
+    {
+        renderer->SetTarget(_target);
+        renderer->ClearTarget(true);
+    }
 }
-
-void D3DAdaptor::captureCanvas(iTJSDispatch2* layer)
-{
-    tTJSNI_Layer* src = GetLayer();
-    if (!src || !layer)
-        return;
-
-    tTJSNI_BaseLayer* dest = nullptr;
-    if (layer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
-                                     (iTJSNativeInstance**)&dest) < 0 ||
-        dest == nullptr)
-        return;
-
-    dest->AssignImages(src);
-}
-
 bool D3DAdaptor::get_clearEnabled()
 {
     return _clearEnabled;
 }
-
 void D3DAdaptor::set_clearEnabled(bool enabled)
 {
     _clearEnabled = enabled;
@@ -789,7 +786,7 @@ void EmotePlayer::initPhysics(tTJSVariant metadata)
 }
 void EmotePlayer::clear(iTJSDispatch2* layer, tjs_uint32 neutralColor)
 {
-    auto* self = GetSeparateLayerAdaptor(layer);
+    auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(layer);
     tTJSNI_BaseLayer* ths = NULL;
     if (self != nullptr)
     {
@@ -890,8 +887,11 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
         if (_drawTarget)
             _drawTarget->AddRef();
     }
-    auto* self = GetSeparateLayerAdaptor(objthis);
+    auto* self = ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(objthis);
     tTJSNI_BaseLayer* ths = NULL;
+    D3DAdaptor* d3dAdaptor = nullptr;
+    withD3DAdaptor = false;
+    withoutAdaptor = false;
     if (self != nullptr)
     {
         ths = self->GetLayer();
@@ -901,7 +901,12 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
             return;
         }
     }
-    else
+    if (ths == NULL)
+    {
+        d3dAdaptor = ncbInstanceAdaptor<D3DAdaptor>::GetNativeInstance(objthis);
+        withD3DAdaptor = d3dAdaptor != nullptr;
+    }
+    if (!d3dAdaptor && ths == NULL)
     {
         if (objthis->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
                                            (iTJSNativeInstance**)&ths) < 0)
@@ -922,9 +927,10 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
     if (lastMainfile != (void*)emtEngine._mainfile || lastMainmotion != (void*)emtEngine._mainmotion ||
         lastPlaying != (int)_playing || lastIsStop != (int)_isStop || lastW != _width || lastH != _height)
     {
-        EMOTE_LOG("draw renderer=%s mainfile=%p mainmotion=%p _isStop=%d _playing=%d w=%d h=%d withoutAdaptor=%d",
+        EMOTE_LOG("draw renderer=%s mainfile=%p mainmotion=%p _isStop=%d _playing=%d w=%d h=%d withoutAdaptor=%d withD3DAdaptor=%d",
                   rendererName, (void*)emtEngine._mainfile, (void*)emtEngine._mainmotion,
-                  (int)_isStop, (int)_playing, _width, _height, (int)withoutAdaptor);
+                  (int)_isStop, (int)_playing, _width, _height, (int)withoutAdaptor,
+                  (int)withD3DAdaptor);
         lastMainfile = (void*)emtEngine._mainfile;
         lastMainmotion = (void*)emtEngine._mainmotion;
         lastPlaying = (int)_playing;
@@ -935,44 +941,66 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
 
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr)
     {
-        ResetDrawArea(ths->GetWidth(), ths->GetHeight());
-        if (!emtEngine.hasRenderState())
-        {
-            // progress() can run once before the target layer has established its draw area.
-            // Build the initial motion state here so the first visible draw is not transparent.
-            std::vector<emoteRender> initialRender(1, _renderMethod);
-            emtEngine.progress(std::max<tjs_real>(clockPassed, 0.0), initialRender, _limitArea);
-        }
         if (!renderer)
             return;
 
         void* target = nullptr;
         void* maskTarget = nullptr;
-        if (withoutAdaptor)
+        if (withD3DAdaptor)
         {
-            target = _target;
-            maskTarget = _maskTarget;
+            target = d3dAdaptor->_target;
+            maskTarget = d3dAdaptor->_maskTarget;
+            _limitArea.width = d3dAdaptor->_width;
+            _limitArea.height = d3dAdaptor->_height;
+            _limitArea.originX = d3dAdaptor->_orgX - d3dAdaptor->_width / 2;
+            _limitArea.originY = d3dAdaptor->_orgY - d3dAdaptor->_height / 2;
+            _width = d3dAdaptor->_width;
+            _height = d3dAdaptor->_height;
+            _limitArea.zMax = emtEngine.getZMax() * 2;
+            if (_limitArea.zMax < 30.0f)
+                _limitArea.zMax = 30.0f;
+            updateTransMat();
         }
         else
         {
-            self->checkDrawArea(ths->GetWidth(), ths->GetHeight());
-            target = self->target;
-            maskTarget = self->maskTarget;
+            ResetDrawArea(ths->GetWidth(), ths->GetHeight());
+            if (withoutAdaptor)
+            {
+                target = _target;
+                maskTarget = _maskTarget;
+            }
+            else
+            {
+                self->checkDrawArea(ths->GetWidth(), ths->GetHeight());
+                target = self->target;
+                maskTarget = self->maskTarget;
+            }
         }
         if (!target || !maskTarget)
             return;
 
-        renderer->SetTarget(target);
-        renderer->ClearTarget(isSelfClear);
+        if (!emtEngine.hasRenderState())
+        {
+            std::vector<emoteRender> initialRender(1, _renderMethod);
+            emtEngine.progress(std::max<tjs_real>(clockPassed, 0.0), initialRender, _limitArea);
+        }
+        if (!withD3DAdaptor)
+        {
+            renderer->SetTarget(target);
+            renderer->ClearTarget(isSelfClear);
+        }
         emtEngine.draw(renderer, target, _limitArea, maskTarget);
 
-        int pitch = 0;
-        uint8_t* pixels = renderer->LockTarget(target, pitch);
-        tjs_uint8* buff = (tjs_uint8*)ths->GetMainImagePixelBufferForWrite();
-        if (buff && pixels)
-            std::memcpy(buff, pixels, (size_t)_width * _height * 4);
-        renderer->UnlockTarget(target);
-        ths->Update();
+        if (!withD3DAdaptor)
+        {
+            int pitch = 0;
+            uint8_t* pixels = renderer->LockTarget(target, pitch);
+            tjs_uint8* buff = (tjs_uint8*)ths->GetMainImagePixelBufferForWrite();
+            if (buff && pixels)
+                std::memcpy(buff, pixels, (size_t)_width * _height * 4);
+            renderer->UnlockTarget(target);
+            ths->Update();
+        }
     }
 }
 

@@ -98,17 +98,24 @@ private:
     tjs_int _type = 0;
 };
 
-class D3DAdaptor : public SeparateLayerAdaptor
+class D3DAdaptor
 {
 public:
-    D3DAdaptor(iTJSDispatch2* targetLayer);
-
+    D3DAdaptor(
+        iTJSDispatch2* winRef, tjs_int width, tjs_int height, tjs_int orgX, tjs_int orgY);
+    ~D3DAdaptor();
+    void setClearColor(tjs_uint32 color);
     void removeAllTextures();
+    void captureCanvas(iTJSDispatch2* targetLayer);
     void unloadUnusedTextures();
-    void captureCanvas(iTJSDispatch2* layer);
-
     bool get_clearEnabled();
     void set_clearEnabled(bool enabled);
+
+    tjs_int _width = 0, _height = 0;
+    tjs_int _orgX = 0, _orgY = 0;
+    uint32_t _clearColor = 0;
+    void* _target = nullptr;
+    void* _maskTarget = nullptr;
 
 private:
     bool _clearEnabled = false;
@@ -227,6 +234,7 @@ private:
     // canvas
     void* _target = nullptr;
     void* _maskTarget = nullptr;
+    bool withD3DAdaptor = false;
     bool withoutAdaptor = false;
     // 最近一次 draw 的目标对象（引用计数），stop 时用于强制渲染最后一帧
     iTJSDispatch2* _drawTarget = nullptr;

@@ -512,30 +512,26 @@ iTJSDispatch2* TVPCreateMenuItemObject(iTJSDispatch2* window)
 static iTJSDispatch2* textToKeycodeMap = nullptr;
 static iTJSDispatch2* keycodeToTextList = nullptr;
 
-static std::map<tTVInteger, iTJSDispatch2*> MENU_LIST;
-static void AddMenuDispatch(tTVInteger hWnd, iTJSDispatch2* menu)
+static std::map<tTJSNI_Window*, iTJSDispatch2*> MENU_LIST;
+static void AddMenuDispatch(tTJSNI_Window* window, iTJSDispatch2* menu)
 {
-    MENU_LIST.insert(std::map<tTVInteger, iTJSDispatch2*>::value_type(hWnd, menu));
+    MENU_LIST.insert(std::map<tTJSNI_Window*, iTJSDispatch2*>::value_type(window, menu));
 }
-iTJSDispatch2* TVPGetMenuDispatch(tTVInteger hWnd)
+iTJSDispatch2* TVPGetMenuDispatch(tTJSNI_Window* window)
 {
-    std::map<tTVInteger, iTJSDispatch2*>::iterator i = MENU_LIST.find(hWnd);
+    auto i = MENU_LIST.find(window);
     if (i != MENU_LIST.end())
     {
         return i->second;
     }
     return NULL;
 }
-static void DelMenuDispatch(tTVInteger hWnd)
-{
-    MENU_LIST.erase(hWnd);
-}
-static bool _IsWindow(tTVInteger hWnd)
+static bool _IsWindow(tTJSNI_Window* window)
 {
     tjs_int count = TVPGetWindowCount();
     for (tjs_int i = 0; i < count; ++i)
     {
-        if (TVPGetWindowListAt(i) == (tTJSNI_Window*)(hWnd))
+        if (TVPGetWindowListAt(i) == window)
             return true;
     }
     return false;
@@ -543,15 +539,15 @@ static bool _IsWindow(tTVInteger hWnd)
 
 static void UpdateMenuList()
 {
-    std::map<tTVInteger, iTJSDispatch2*>::iterator i = MENU_LIST.begin();
+    auto i = MENU_LIST.begin();
     for (; i != MENU_LIST.end();)
     {
-        tTVInteger hWnd = i->first;
-        bool exist = _IsWindow(hWnd);
+        tTJSNI_Window* window = i->first;
+        bool exist = _IsWindow(window);
         if (exist == false)
         {
             // 既になくなったWindow
-            std::map<tTVInteger, iTJSDispatch2*>::iterator target = i;
+            auto target = i;
             i++;
             iTJSDispatch2* menu = target->second;
             MENU_LIST.erase(target);
@@ -570,18 +566,19 @@ class WindowMenuProperty
                                           const tjs_char* membername,
                                           tjs_uint32* hint,
                                           tTJSVariant* result,
-                                          iTJSDispatch2* objthis){tTJSVariant var;
-if (TJS_FAILED(objthis->PropGet(0, TJS_N("HWND"), NULL, &var, objthis)))
-{
+                                          iTJSDispatch2* objthis){
+tTJSNI_Window* window = nullptr;
+if (!objthis ||
+    objthis->NativeInstanceSupport(
+        TJS_NIS_GETINSTANCE, tTJSNC_Window::ClassID, (iTJSNativeInstance**)&window) < 0 ||
+    !window)
     return TJS_E_INVALIDOBJECT;
-}
-tTVInteger hWnd = var.AsInteger();
-iTJSDispatch2* menu = TVPGetMenuDispatch(hWnd);
+iTJSDispatch2* menu = TVPGetMenuDispatch(window);
 if (menu == NULL)
 {
     UpdateMenuList();
     menu = TVPCreateMenuItemObject(objthis);
-    AddMenuDispatch(hWnd, menu);
+    AddMenuDispatch(window, menu);
 }
 *result = tTJSVariant(menu, menu);
 return TJS_S_OK;
