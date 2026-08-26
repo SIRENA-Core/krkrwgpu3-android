@@ -3,5 +3,5 @@
 cd android
 
 echo [1/1] Building Release APK...
-call gradlew.bat assembleRelease
+call gradlew.bat :sdk:assembleRelease
 echo[

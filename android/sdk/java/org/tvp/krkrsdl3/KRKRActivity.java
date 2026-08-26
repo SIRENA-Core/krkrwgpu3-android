@@ -1,27 +1,19 @@
 package org.tvp.krkrsdl3;
 
-import static org.tvp.krkrsdl3.MainActivity.SHAREDPREF_GAMECONFIG;
-
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
-import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
-import android.view.WindowManager;
-
-import androidx.appcompat.app.AlertDialog;
-import androidx.core.content.FileProvider;
 
 import org.libsdl3.app.SDLActivity;
 
-import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Objects;
 
 public class KRKRActivity extends SDLActivity {
+    public static final String EXTRA_GAME_ARGS = "gameargs";
     private ArrayList<String> m_gameargs;
 
     // override sdl functions
@@ -60,10 +52,10 @@ public class KRKRActivity extends SDLActivity {
     private ArrayList<String> readGameArgs(Intent intent) {
         if (intent == null)
             return null;
-        ArrayList<String> args = intent.getStringArrayListExtra(SHAREDPREF_GAMECONFIG);
+        ArrayList<String> args = intent.getStringArrayListExtra(EXTRA_GAME_ARGS);
         if (args != null)
             return args;
-        String[] arr = intent.getStringArrayExtra(SHAREDPREF_GAMECONFIG);
+        String[] arr = intent.getStringArrayExtra(EXTRA_GAME_ARGS);
         if (arr == null)
             return null;
         args = new ArrayList<>();
