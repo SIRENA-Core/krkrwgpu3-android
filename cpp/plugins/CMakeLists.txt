@@ -5,7 +5,25 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/addFont.cpp
     ${KRKRSDL_PLUGINS_PATH}/AlphaMovie.cpp
     ${KRKRSDL_PLUGINS_PATH}/csvParser.cpp
+    ${KRKRSDL_PLUGINS_PATH}/compatSystemPlugins.cpp
+    ${KRKRSDL_PLUGINS_PATH}/base64.cpp
+    ${KRKRSDL_PLUGINS_PATH}/binaryStream.cpp
+    ${KRKRSDL_PLUGINS_PATH}/encode.cpp
+    ${KRKRSDL_PLUGINS_PATH}/lineParser.cpp
+    ${KRKRSDL_PLUGINS_PATH}/memfile.cpp
+    ${KRKRSDL_PLUGINS_PATH}/tomlPlugin.cpp
     ${KRKRSDL_PLUGINS_PATH}/dirlist.cpp
+    ${KRKRSDL_PLUGINS_PATH}/clipboardEx.cpp
+    ${KRKRSDL_PLUGINS_PATH}/menuExt.cpp
+    ${KRKRSDL_PLUGINS_PATH}/qrcode.cpp
+    ${KRKRSDL_PLUGINS_PATH}/qrcode/QR_Encode.cpp
+    ${KRKRSDL_PLUGINS_PATH}/layerExLongExposure.cpp
+    ${KRKRSDL_PLUGINS_PATH}/multiimage.cpp
+    ${KRKRSDL_PLUGINS_PATH}/imagesaver.cpp
+    ${KRKRSDL_PLUGINS_PATH}/wfBasicEffectCompat.cpp
+    ${KRKRSDL_PLUGINS_PATH}/wfTypicalDSPCompat.cpp
+    ${KRKRSDL_PLUGINS_PATH}/extNagano.cpp
+    ${KRKRSDL_PLUGINS_PATH}/dummyPluginStubs.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D_reg.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/D3DEmotePlayer.cpp

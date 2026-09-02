@@ -23,8 +23,12 @@
 // void 的 guard 为当前 b2（不推进）。trailer = 根值结束后三个寄存器的混淆组合。
 //
 // v1（魔数 "TJS/4s0\0"）：marker 后的 payload 先经 codeflag 解密
-// （Blake2s(key=marker) 派生 ChaCha20 密钥 + 自定义扩散），再按
-// 2 字节小端块长 + LZ4 块序列解压。
+// （Blake2s(key=marker+IV) 派生 ChaCha8 密钥 + 自定义扩散），再按
+// 2 字节小端块长 + LZ4 块序列解压（失败时回退 4 字节尺寸前缀的
+// 整块 LZ4，与 AetherKiri tjsNs0DataPack 的双帧格式探测一致）。
+// v0（"TJS/ns0\0"）的 codeflag==1 同样支持解密（不解压）。
+// IV 取自头部 charset 区（charset_len 字节）；调用方也可用 outerIv
+// （Scripts.loadDataPack 的 options.outeriv）覆盖。
 //---------------------------------------------------------------------------
 
 #include "tjsCommHead.h"
@@ -199,9 +203,19 @@ static void Blake2sKeyedMarker(const tjs_uint8* seed,
 
     if (seedlen != 0)
     {
+        // 多块 IV：满 64 字节的块直接压缩（不填充），末块零填充后终结
+        //（与 AetherKiri makePackinOneKey 的 Blake2s 计数语义逐字节一致）
+        size_t pos = 0;
+        tjs_uint64 count = 64;
+        while (seedlen - pos > 64)
+        {
+            Blake2sCompress(h, seed + pos, count + 64, false);
+            count += 64;
+            pos += 64;
+        }
         memset(block, 0, sizeof(block));
-        memcpy(block, seed, seedlen > 64 ? 64 : seedlen);
-        Blake2sCompress(h, block, 64 + seedlen, true);
+        memcpy(block, seed + pos, seedlen - pos);
+        Blake2sCompress(h, block, count + (seedlen - pos), true);
     }
 
     for (int i = 0; i < 8; i++)
@@ -254,11 +268,16 @@ static void ChaChaBlock(const tjs_uint8 key[32],
         Store32(out + i * 4, x[i] + st[i]);
 }
 
-static void DecryptCodeflag1(std::vector<tjs_uint8>& data, tjs_uint32 marker)
+static void DecryptPackinOne(std::vector<tjs_uint8>& data, tjs_uint32 marker,
+                             const std::vector<tjs_uint8>& iv)
 {
     tjs_uint8 key[32];
-    Blake2sKeyedMarker(NULL, 0, marker, key);
-    tjs_uint32 outeriv = XXH32(NULL, 0, marker);
+    Blake2sKeyedMarker(iv.empty() ? NULL : iv.data(), iv.size(), marker, key);
+    tjs_uint32 outeriv = XXH32(iv.empty() ? NULL : iv.data(), iv.size(), marker);
+    // 扩散字为 0 时的回退值（与 AetherKiri decryptPackinOne 一致）
+    tjs_uint32 zeroFallback = marker ^ outeriv;
+    if (zeroFallback == 0)
+        zeroFallback = marker != 0 ? marker : 0xFFFFFFFFU;
     std::vector<tjs_uint8> block(1024);
     tjs_uint64 counter = 0;
     size_t pos = 0;
@@ -274,7 +293,7 @@ static void DecryptCodeflag1(std::vector<tjs_uint8>& data, tjs_uint32 marker)
                 v ^= v >> 17;
                 v ^= v << 5;
                 if (v == 0)
-                    v = 0xFFFFFFFFU;
+                    v = zeroFallback;
                 Store32(block.data() + o + j * 4, v);
             }
         }
@@ -352,31 +371,84 @@ static size_t Lz4DecompressBlock(const tjs_uint8* block,
     return out.size() - start;
 }
 
+// sized 帧：4 字节小端解压后尺寸前缀 + 单个 LZ4 块
+//（AetherKiri decompressSizedLz4 的等价实现，自研 LZ4 解码器无需外部库）
+static std::vector<tjs_uint8> DecompressSizedLz4(const std::vector<tjs_uint8>& packed)
+{
+    static const size_t MAX_UNPACKED = 256u * 1024u * 1024u;
+    if (packed.size() < 4)
+        TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
+    const size_t unpackedSize = Load32(packed.data());
+    if (unpackedSize > MAX_UNPACKED)
+        TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
+    std::vector<tjs_uint8> out;
+    out.reserve(unpackedSize);
+    Lz4DecompressBlock(packed.data() + 4, packed.size() - 4, out, unpackedSize);
+    if (out.size() != unpackedSize)
+        TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
+    return out;
+}
+
+// 块帧：2 字节小端块长 + LZ4 块序列（v1 常规格式）
+static std::vector<tjs_uint8> DecompressBlockFramedLz4(const std::vector<tjs_uint8>& packed)
+{
+    std::vector<tjs_uint8> out;
+    const size_t maxOut = packed.size() * 64 + 4096;
+    size_t p = 0;
+    while (p < packed.size())
+    {
+        if (p + 2 > packed.size())
+            TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
+        size_t blockSize = (size_t)packed[p] | ((size_t)packed[p + 1] << 8);
+        p += 2;
+        if (blockSize == 0 || p + blockSize > packed.size())
+            TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
+        Lz4DecompressBlock(packed.data() + p, blockSize, out, maxOut);
+        p += blockSize;
+    }
+    return out;
+}
+
 static std::vector<tjs_uint8> DecodeV1Payload(const tjs_uint8* payload,
                                               size_t payloadSize,
                                               tjs_uint32 marker,
-                                              tjs_uint16 codeflag)
+                                              tjs_uint16 codeflag,
+                                              const std::vector<tjs_uint8>& iv)
 {
     std::vector<tjs_uint8> tmp(payload, payload + payloadSize);
     if (codeflag == 1)
-        DecryptCodeflag1(tmp, marker);
+        DecryptPackinOne(tmp, marker, iv);
     else if (codeflag != 0)
         TVPThrowExceptionMessage(TJS_N("datapack crypt mode not supported"));
 
+    // 双帧格式探测（与 AetherKiri decompressLz4 一致）：
+    // crypt==1 优先块帧，否则优先 sized 帧；失败时互换重试
+    const bool preferBlock = (codeflag == 1);
     std::vector<tjs_uint8> out;
-    const size_t maxOut = tmp.size() * 64 + 4096;
-    size_t p = 0;
-    while (p < tmp.size())
+    bool done = false;
+    try
     {
-        if (p + 2 > tmp.size())
-            TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
-        size_t blockSize = (size_t)tmp[p] | ((size_t)tmp[p + 1] << 8);
-        p += 2;
-        if (blockSize == 0 || p + blockSize > tmp.size())
-            TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
-        Lz4DecompressBlock(tmp.data() + p, blockSize, out, maxOut);
-        p += blockSize;
+        out = preferBlock ? DecompressBlockFramedLz4(tmp)
+                          : DecompressSizedLz4(tmp);
+        done = true;
     }
+    catch (...)
+    {
+    }
+    if (!done)
+    {
+        try
+        {
+            out = preferBlock ? DecompressSizedLz4(tmp)
+                              : DecompressBlockFramedLz4(tmp);
+            done = true;
+        }
+        catch (...)
+        {
+        }
+    }
+    if (!done)
+        TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
     return out;
 }
 
@@ -592,7 +664,7 @@ struct Reader
     Guard g;
     bool ok;
 
-    void Init(const tjs_uint8* data, size_t n)
+    void Init(const tjs_uint8* data, size_t n, const ttstr* outerIv)
     {
         p = data;
         base = data;
@@ -614,12 +686,39 @@ struct Reader
             {
                 tjs_uint16 codeflag, charsetlen;
                 ok = Read16(codeflag) && Read16(charsetlen);
+                // charset 区即 IV（crypt==1 时参与密钥派生）
+                const tjs_uint8* iv = p;
+                size_t ivlen = charsetlen;
                 if (ok && charsetlen)
                     ok = Skip((size_t)charsetlen);
+                std::vector<tjs_uint8> ivBytes;
+                if (ok)
+                {
+                    if (outerIv && !outerIv->IsEmpty())
+                    {
+                        // 本项目 ttstr 内部即 UTF-8，直接取原始字节
+                        const std::string& s = outerIv->AsStdString();
+                        ivBytes.assign(s.begin(), s.end());
+                    }
+                    else
+                    {
+                        ivBytes.assign(iv, iv + ivlen);
+                    }
+                }
                 g.Init(marker);
                 if (ok && version == '4')
                 {
-                    decoded = DecodeV1Payload(p, (size_t)(end - p), marker, codeflag);
+                    decoded = DecodeV1Payload(p, (size_t)(end - p), marker,
+                                              codeflag, ivBytes);
+                    p = decoded.data();
+                    base = decoded.data();
+                    end = decoded.data() + decoded.size();
+                }
+                else if (ok && codeflag == 1)
+                {
+                    // v0 加密：payload 解密后直接按值流解析（不解压）
+                    decoded.assign(p, end);
+                    DecryptPackinOne(decoded, marker, ivBytes);
                     p = decoded.data();
                     base = decoded.data();
                     end = decoded.data() + decoded.size();
@@ -844,11 +943,13 @@ bool IsPackOne(const tjs_uint8* header, size_t size)
            header[7] == 0;
 }
 
-// 解析整包（返回根值；格式错误抛异常）
-tTJSVariant ParsePack(const tjs_uint8* data, size_t size)
+// 解析整包（返回根值；格式错误抛异常）。
+// outerIv 非空时覆盖头部 IV（crypt==1 密钥派生用，对应
+// Scripts.loadDataPack 的 options.outeriv）
+tTJSVariant ParsePack(const tjs_uint8* data, size_t size, const ttstr* outerIv)
 {
     Reader r;
-    r.Init(data, size);
+    r.Init(data, size, outerIv);
     if (!r.ok)
         TVPThrowExceptionMessage(TJS_N("datapack malformed"));
     tTJSVariant root = r.Value();

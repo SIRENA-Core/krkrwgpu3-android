@@ -1135,6 +1135,23 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
     std::vector<tjs_uint8> raw;
     ttstr name;
     ttstr mode;
+    ttstr outerIv;
+
+    // param[1] 兼容两种形态：字符串 = 存储读取 mode；
+    // 对象 = 选项（识别 outeriv 属性，用于 PackinOne crypt==1 密钥派生，
+    // 与 AetherKiri Scripts.loadDataPack(path, {outeriv:...}) 签名对齐）
+    if (numparams >= 2 && param[1]->Type() == tvtObject)
+    {
+        tTJSVariant value;
+        tTJSVariantClosure closure = param[1]->AsObjectClosureNoAddRef();
+        if (closure.Object &&
+            TJS_SUCCEEDED(closure.PropGet(TJS_IGNOREPROP, TJS_N("outeriv"),
+                                          NULL, &value, NULL)) &&
+            value.Type() == tvtString)
+        {
+            outerIv = value;
+        }
+    }
 
     if (param[0]->Type() == tvtOctet)
     {
@@ -1146,7 +1163,7 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
     else
     {
         name = *param[0];
-        if (numparams >= 2 && param[1]->Type() != tvtVoid)
+        if (numparams >= 2 && param[1]->Type() == tvtString)
             mode = *param[1];
         tTJSBinaryStream* bs = TVPCreateBinaryStreamForRead(name, mode);
         if (!bs)
@@ -1199,7 +1216,9 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
             TVPThrowExceptionMessage(TJS_N("datapack big-endian not supported"));
         try
         {
-            tTJSVariant root = packone::ParsePack(raw.data(), raw.size());
+            tTJSVariant root =
+                packone::ParsePack(raw.data(), raw.size(),
+                                   outerIv.IsEmpty() ? NULL : &outerIv);
             if (result)
                 *result = root;
             return TJS_S_OK;
