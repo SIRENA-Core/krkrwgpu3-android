@@ -8,51 +8,97 @@
 class LZFSMedia : public iTVPStorageMedia
 {
 public:
-    LZFSMedia() : RefCount(1) {}
+    LZFSMedia() : refCount(1) {}
 
-    void AddRef() override { RefCount++; }
+    virtual void AddRef() override { refCount++; };
 
-    void Release() override
+    virtual void Release() override
     {
-        if (RefCount == 1)
+        if (refCount == 1)
+        {
             delete this;
+        }
         else
-            RefCount--;
+        {
+            refCount--;
+        }
+    };
+
+    // returns media name like "file", "http" etc.
+    virtual void GetName(ttstr& name) override { name = TJS_N("lzfs"); }
+
+    //	virtual ttstr IsCaseSensitive() = 0;
+    // returns whether this media is case sensitive or not
+
+    // normalize domain name according with the media's rule
+    virtual void NormalizeDomainName(ttstr& name) override
+    {
+        // nothing to do
     }
 
-    void GetName(ttstr& name) override { name = TJS_N("lzfs"); }
-    void NormalizeDomainName(ttstr& name) override {}
-    void NormalizePathName(ttstr& name) override {}
-    bool CheckExistentStorage(const ttstr& name) override { return false; }
-    tTJSBinaryStream* Open(const ttstr& name, tjs_uint32 flags) override { return nullptr; }
-    void GetListAt(const ttstr& name, iTVPStorageLister* lister) override {}
-    void GetLocallyAccessibleName(ttstr& name) override {}
+    // normalize path name according with the media's rule
+    virtual void NormalizePathName(ttstr& name) override
+    {
+        // nothing to do
+    }
+
+    // check file existence
+    virtual bool CheckExistentStorage(const ttstr& name) override
+    {
+        return false;
+    }
+
+    // open a storage and return a tTJSBinaryStream instance.
+    // name does not contain in-archive storage name but
+    // is normalized.
+    virtual tTJSBinaryStream* Open(const ttstr& name, tjs_uint32 flags) override
+    {
+        return nullptr;
+    }
+
+    // list files at given place
+    virtual void GetListAt(const ttstr& name, iTVPStorageLister* lister) override
+    {
+        // nothing to do
+    }
+
+    // basically the same as above,
+    // check wether given name is easily accessible from local OS filesystem.
+    // if true, returns local OS native name. otherwise returns an empty string.
+    virtual void GetLocallyAccessibleName(ttstr& name) override
+    {
+        // nothing to do
+    }
 
 protected:
-    ~LZFSMedia() override = default;
+    /**
+     * デストラクタ
+     */
+    virtual ~LZFSMedia() {}
 
 private:
-    tjs_uint RefCount;
+    tjs_uint refCount; //< リファレンスカウント
 };
+static LZFSMedia* _lzfsMedia = nullptr;
 
-static LZFSMedia* LzfsMedia = nullptr;
-
-static void lzfs_init()
+void lzfs_init()
 {
-    if (!LzfsMedia)
+    // 注册media
+    if (_lzfsMedia == nullptr)
     {
-        LzfsMedia = new LZFSMedia();
-        TVPRegisterStorageMedia(LzfsMedia);
+        _lzfsMedia = new LZFSMedia();
+        TVPRegisterStorageMedia(_lzfsMedia);
     }
 }
 
-static void lzfs_done()
+void lzfs_done()
 {
-    if (LzfsMedia)
+    // 解注media
+    if (_lzfsMedia != nullptr)
     {
-        TVPUnregisterStorageMedia(LzfsMedia);
-        LzfsMedia->Release();
-        LzfsMedia = nullptr;
+        TVPUnregisterStorageMedia(_lzfsMedia);
+        _lzfsMedia->Release();
+        _lzfsMedia = nullptr;
     }
 }
 

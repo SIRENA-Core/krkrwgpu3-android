@@ -20,6 +20,7 @@
 #include "GraphicsLoadThread.h"
 #include "Platform.h"
 #include "PlatformView.h"
+#include "RenderManager.h"
 #include "TVPEvent.h"
 
 #include "TVPStorage.h"

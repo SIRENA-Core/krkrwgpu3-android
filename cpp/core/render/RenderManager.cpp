@@ -5548,8 +5548,10 @@ iTVPRenderManager* TVPGetRenderManager(const ttstr& name)
 
 static iTVPRenderManager*& GetCurrentRenderManagerRef()
 {
-    static iTVPRenderManager* renderManager = nullptr;
-    return renderManager;
+    // 函数内静态：插件（DrawDeviceD3D 等）可经 TVPSetRenderManager 注入
+    // GPU 渲染管理器；置 nullptr 恢复默认软件渲染
+    static iTVPRenderManager* _RenderManager = nullptr;
+    return _RenderManager;
 }
 
 iTVPRenderManager* TVPGetRenderManager()
@@ -5570,6 +5572,8 @@ void TVPSetRenderManager(iTVPRenderManager* mgr)
 
 bool TVPIsSoftwareRenderManager()
 {
+    // 动态查询（不再缓存），以便插件运行时切换 GPU 渲染管理器后
+    // 脚本层（tjsNativeLayer::IsGPU）立即生效
     return TVPGetRenderManager()->IsSoftware();
 }
 

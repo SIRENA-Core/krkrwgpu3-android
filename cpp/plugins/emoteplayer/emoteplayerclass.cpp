@@ -389,8 +389,10 @@ void D3DAdaptor::captureCanvas(iTJSDispatch2* targetLayer)
 }
 void D3DAdaptor::unloadUnusedTextures()
 {
+    // 做一下清屏操作
+    // D3D自己清理
     krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
-    if (renderer && _target)
+    if (renderer)
     {
         renderer->SetTarget(_target);
         renderer->ClearTarget(true);
@@ -941,6 +943,8 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
 
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr)
     {
+        // 渲染统一走 core/render 的 2D 渲染抽象（GL/软渲染选择在 core 内部完成）
+        krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
         if (!renderer)
             return;
 
@@ -952,11 +956,15 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
             maskTarget = d3dAdaptor->_maskTarget;
             _limitArea.width = d3dAdaptor->_width;
             _limitArea.height = d3dAdaptor->_height;
+            // TODO 关于位置的锚定，后续再研究研究，如何进行全面的统一
             _limitArea.originX = d3dAdaptor->_orgX - d3dAdaptor->_width / 2;
             _limitArea.originY = d3dAdaptor->_orgY - d3dAdaptor->_height / 2;
             _width = d3dAdaptor->_width;
             _height = d3dAdaptor->_height;
-            _limitArea.zMax = emtEngine.getZMax() * 2;
+            if (emtEngine._mainfile != nullptr)
+            {
+                _limitArea.zMax = emtEngine.getZMax() * 2;
+            }
             if (_limitArea.zMax < 30.0f)
                 _limitArea.zMax = 30.0f;
             updateTransMat();
@@ -1004,6 +1012,7 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
     }
 }
 
+// GPU 直通绘制：直接绘制到给定后端离屏目标（不回读、不经引擎 Layer）
 void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
                                void* target,
                                void* maskTarget,
@@ -1017,6 +1026,9 @@ void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
         return;
     if (!renderer || !target)
         return;
+    // D3D 直通路径不经 draw()/ResetDrawArea()：_limitArea 必须在这里初始化，
+    // 否则 progress() 因"区域为零"提前返回（动画不推进）、updateTransMat()
+    // 投影矩阵退化（什么都不画）。只补区域/变换，不创建软渲染目标。
     if (width > 0 && height > 0 &&
         (_limitArea.width == _limitArea.originX || _limitArea.height == _limitArea.originY ||
          _width != width || _height != height || _limitArea.originX != originX ||
