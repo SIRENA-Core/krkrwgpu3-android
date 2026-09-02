@@ -85,7 +85,12 @@ static void addExtNaganoProvider(const tjs_char* name,
 }
 
 static void extNagano_init() {
-    addExtNaganoProvider(TJS_N("3duniversal"), TJS_N("universal"));
+    // 注意：全部回退到 crossfade（而非 universal）。本引擎旧行为是
+    // TVPFindTransHandlerProvider 找不到名字时静默回退 crossfade，
+    // Nagano 系游戏（如 DRACU-RIOT）按 Nagano 参数约定调用（无 rule
+    // 图），映射到 universal 会因参数约定不符导致过渡状态异常（层
+    // 错位/不恢复）。保持与旧行为完全等价。
+    addExtNaganoProvider(TJS_N("3duniversal"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("blurfade"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("book"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("bookLR"), TJS_N("crossfade"));
@@ -93,12 +98,12 @@ static void extNagano_init() {
     // flutter 调用方可能省略 universal 所需的 rule 图；
     // crossfade 接受该选项集合并保持过渡流程。
     addExtNaganoProvider(TJS_N("flut" "ter"), TJS_N("crossfade"));
-    addExtNaganoProvider(TJS_N("honeyturn"), TJS_N("universal"));
-    addExtNaganoProvider(TJS_N("imagewipe"), TJS_N("universal"));
+    addExtNaganoProvider(TJS_N("honeyturn"), TJS_N("crossfade"));
+    addExtNaganoProvider(TJS_N("imagewipe"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("morphing"), TJS_N("crossfade"));
-    addExtNaganoProvider(TJS_N("multiripple"), TJS_N("universal"));
+    addExtNaganoProvider(TJS_N("multiripple"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("rgbfade"), TJS_N("crossfade"));
-    addExtNaganoProvider(TJS_N("scanline"), TJS_N("universal"));
+    addExtNaganoProvider(TJS_N("scanline"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("spinfade"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("zoomfade"), TJS_N("crossfade"));
 }
