@@ -22,7 +22,6 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/imagesaver.cpp
     ${KRKRSDL_PLUGINS_PATH}/wfBasicEffectCompat.cpp
     ${KRKRSDL_PLUGINS_PATH}/wfTypicalDSPCompat.cpp
-    ${KRKRSDL_PLUGINS_PATH}/extNagano.cpp
     ${KRKRSDL_PLUGINS_PATH}/dummyPluginStubs.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D_reg.cpp
