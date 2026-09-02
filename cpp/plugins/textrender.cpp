@@ -438,6 +438,11 @@ private:
     void performLinebreak();
     void flush(bool force = false);
     void updateFont();
+
+public:
+    // 双语（主/副语言）渲染时，游戏脚本（如 rendermsgwin.tjs）在渲染副
+    // 语言文本前调用：先把缓冲中的字符落入当前行，再换行
+    void newline();
 };
 
 enum TextRenderAlignment
@@ -1319,6 +1324,12 @@ void TextRenderBase::done()
     flush();
 }
 
+void TextRenderBase::newline()
+{
+    flush();
+    performLinebreak();
+}
+
 void TextRenderBase::resetFont()
 {
     m_state = m_default;
@@ -1359,6 +1370,7 @@ NCB_REGISTER_CLASS(TextRenderBase)
     NCB_METHOD(resetStyle);
     NCB_METHOD(getKeyWait);
     NCB_METHOD(calcShowCount);
+    NCB_METHOD(newline);
     Property(TJS_N("keyWait"), &Class::getKeyWait, &Class::setKeyWait);
     property_delegate(renderCount);
     property_delegate(renderOver);
