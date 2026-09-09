@@ -150,6 +150,10 @@ void TVPJoinTexture(TVPSprite* sp);
 void TVPDepartTexture(TVPSprite* sp);
 // 渲染函数
 void TVPRenderOnce(int winWidth, int winHeight);
+// 预 present 钩子：在 TVPRenderOnce 绘制 currentSprite 之前调用，供插件
+// （如 Live2D）把内容合成进当前画面（此时 KAG 合成器已完成本帧图层绘制）
+typedef void (*TVPPrePresentHook)();
+void TVPSetPrePresentHook(TVPPrePresentHook hook);
 // The SDL software presenter is driven by a high-frequency application loop.
 // Keep presentation demand separate from that loop so an unchanged scene does
 // not continuously clear, draw and present the same frame.

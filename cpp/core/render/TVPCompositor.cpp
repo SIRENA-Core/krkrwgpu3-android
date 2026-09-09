@@ -29,6 +29,13 @@ namespace krkrsdl3
 {
 static bool TVPPresentRequested = true;
 
+// 预 present 钩子（Live2D 等插件在 KAG 本帧合成完毕后、上屏前叠加内容）
+static TVPPrePresentHook TVPPrePresentHookFn = nullptr;
+void TVPSetPrePresentHook(TVPPrePresentHook hook)
+{
+    TVPPrePresentHookFn = hook;
+}
+
 void TVPRequestPresent()
 {
     TVPPresentRequested = true;
@@ -1749,6 +1756,11 @@ void TVPRenderOnce(int winWidth, int winHeight)
     iTVPRenderBackend* backend = TVPGetRenderBackend();
     if (!backend)
         return;
+
+    // 预 present 钩子：KAG 本帧图层已合成完毕、即将绘制上屏前，
+    // 给 Live2D 等插件一个把内容叠加进 currentSprite 的机会
+    if (TVPPrePresentHookFn)
+        TVPPrePresentHookFn();
 
     auto drawSprite = [&](TVPSprite* sp) {
         if (!sp || !sp->texture.gpuTexture || sp->width <= 0 || sp->height <= 0)

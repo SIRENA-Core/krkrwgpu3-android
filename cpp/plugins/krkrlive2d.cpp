@@ -391,6 +391,13 @@ Live2DModel* g_activeLive2D = nullptr;
 // 模型被 GC 回收后仍可把缓存帧推上屏（PC 行为：图层显示的是渲染出的图像）
 std::vector<uint8_t> g_lastFrame;
 int g_lastFrameW = 0, g_lastFrameH = 0;
+// Phase 5：全局合成目标/缓存贴图/被替换的 sprite 句柄
+static void* g_screenTarget = nullptr;
+static int g_screenTargetW = 0, g_screenTargetH = 0;
+static void* g_cachedTex = nullptr; // g_lastFrame 的 GPU 纹理（缓存帧路径用）
+static TVPSprite* g_hookedSprite = nullptr;         // 被我们交换过贴图句柄的 sprite
+static void* g_originalSpriteTexture = nullptr;     // 交换前 sprite 的原始贴图句柄
+static int g_originalSpriteW = 0, g_originalSpriteH = 0; // 交换前 sprite 尺寸（恢复用）
 
 class Live2DModel
 {
@@ -1046,6 +1053,15 @@ public:
 #if defined(__aarch64__)
         if (g_activeLive2D == this)
             g_activeLive2D = nullptr;
+        // 恢复被交换的 sprite 贴图句柄（避免引擎误销毁我们的合成目标纹理）
+        if (g_hookedSprite)
+        {
+            g_hookedSprite->texture.swTexture = g_originalSpriteTexture;
+            g_hookedSprite->width = g_originalSpriteW;
+            g_hookedSprite->height = g_originalSpriteH;
+            g_hookedSprite = nullptr;
+            g_originalSpriteTexture = nullptr;
+        }
         if (krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend())
         {
             for (void* t : gpuTextures_)
@@ -1170,119 +1186,136 @@ public:
         return (int)drew;
     }
 
-    // 把 RGBA 帧推送到窗口 sprite（必要时缩放到 sprite 尺寸；原地更新自有纹理）
-    static void PublishToSprite(TVPSprite* spr, krkrsdl3::iTVPRenderBackend* rb,
-                                const uint8_t* rgba, int w, int h, int pitch)
+    // 把 g_lastFrame 上传为 GPU 纹理（缓存，供缓存帧路径全屏绘制）
+    static void* EnsureCachedTex(krkrsdl3::iTVPRenderBackend* rb)
     {
-        if (!spr || !rgba || w <= 0 || h <= 0)
-            return;
-        const int sw = spr->width > 0 ? spr->width : w;
-        const int sh = spr->height > 0 ? spr->height : h;
-        if (sw == w && sh == h && pitch == w * 4)
+        if (!rb || g_lastFrame.empty() || g_lastFrameW <= 0 || g_lastFrameH <= 0)
+            return nullptr;
+        if (!g_cachedTex)
         {
-            krkrsdl3::TVPUpdateTexture(spr, const_cast<uint8_t*>(rgba), w, h, pitch, 0, 0, w, h);
+            g_cachedTex = rb->CreateTexture(g_lastFrameW, g_lastFrameH);
+            if (g_cachedTex)
+                rb->UpdateTexture(g_cachedTex, g_lastFrame.data(), g_lastFrameW, g_lastFrameH,
+                                  g_lastFrameW * 4);
         }
-        else
-        {
-            std::vector<uint8_t> scaled((size_t)sw * sh * 4);
-            for (int y = 0; y < sh; ++y)
-            {
-                const int sy = std::min(h - 1, y * h / sh);
-                for (int x = 0; x < sw; ++x)
-                {
-                    const int sx = std::min(w - 1, x * w / sw);
-                    memcpy(&scaled[((size_t)y * sw + x) * 4], rgba + (size_t)sy * pitch + sx * 4,
-                           4);
-                }
-            }
-            krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
-        }
+        return g_cachedTex;
     }
 
-    // Phase 5：把模型合成进当前窗口 sprite（保留原背景，Live2D 画在其上）
+    // Phase 5：把模型/缓存帧合成进当前窗口 sprite（零拷贝：句柄指向合成目标纹理）
     static void CompositeToScreen(Live2DModel* self)
     {
-        if (!self)
-            return;
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb)
             return;
         TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
         if (!spr)
             return;
-        const int w = (int)self->core_.GetCanvasWidth();
-        const int h = (int)self->core_.GetCanvasHeight();
-        if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
-            return;
-        self->core_.Update();
 
-        if (!self->screenTarget_ || self->screenTargetW_ != w || self->screenTargetH_ != h)
+        int w = 0, h = 0;
+        if (self)
         {
-            if (self->screenTarget_)
-                rb->DestroyTarget(self->screenTarget_);
-            self->screenTarget_ = rb->CreateTarget(w, h);
-            self->screenTargetW_ = w;
-            self->screenTargetH_ = h;
+            w = (int)self->core_.GetCanvasWidth();
+            h = (int)self->core_.GetCanvasHeight();
+            if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
+                return;
+            self->core_.Update();
         }
-        if (!self->screenTarget_)
+        else if (!g_lastFrame.empty())
+        {
+            w = g_lastFrameW;
+            h = g_lastFrameH;
+        }
+        else
+        {
+            return;
+        }
+
+        if (!g_screenTarget || g_screenTargetW != w || g_screenTargetH != h)
+        {
+            if (g_screenTarget)
+                rb->DestroyTarget(g_screenTarget);
+            g_screenTarget = rb->CreateTarget(w, h);
+            g_screenTargetW = w;
+            g_screenTargetH = h;
+        }
+        if (!g_screenTarget)
             return;
 
-        rb->SetTarget(self->screenTarget_);
+        rb->SetTarget(g_screenTarget);
         rb->ClearTarget(true);
-        // 先画现有画面（保留背景/对话框），再画 Live2D
-        if (spr->texture.swTexture)
+        // 先画本帧合成器输出（背景+对话框；用原始纹理，句柄可能已被我们交换）
+        void* src = g_originalSpriteTexture ? g_originalSpriteTexture : spr->texture.swTexture;
+        if (src)
         {
             const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
             const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
             rb->SetBlendMode(0);
-            rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
+            rb->DrawMesh(q, 4, qi, 6, src, 1.0f);
         }
-        const int drew = self->DrawMeshesInto(rb, self->screenTarget_, w, h);
-
-        // 回读 → 缓存全局帧 → 推送到 sprite（原地更新，不替换句柄）
-        int pitch = 0;
-        if (uint8_t* px = rb->LockTarget(self->screenTarget_, pitch))
+        if (self)
         {
-            g_lastFrame.assign(px, px + (size_t)pitch * h);
-            g_lastFrameW = w;
-            g_lastFrameH = h;
-            PublishToSprite(spr, rb, px, w, h, pitch);
-            rb->UnlockTarget(self->screenTarget_);
-            LIVE2D_LOG("Live2DModel.composite id=%d drew=%d -> %dx%d", self->modelId_, drew,
-                       spr->width, spr->height);
+            self->DrawMeshesInto(rb, g_screenTarget, w, h);
+        }
+        else if (void* ct = EnsureCachedTex(rb))
+        {
+            const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
+            const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
+            rb->SetBlendMode(0);
+            rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
+        }
+
+        // 零拷贝：sprite 贴图句柄指向合成目标纹理（同一持久 target，句柄不变）
+        void* t = rb->GetTargetTexture(g_screenTarget);
+        if (t)
+        {
+            if (spr->texture.swTexture != t)
+            {
+                if (!g_hookedSprite)
+                {
+                    g_originalSpriteTexture = spr->texture.swTexture;
+                    g_originalSpriteW = spr->width;
+                    g_originalSpriteH = spr->height;
+                    g_hookedSprite = spr;
+                }
+                spr->texture.swTexture = t;
+                spr->width = w;
+                spr->height = h;
+                spr->isVisible = true;
+            }
+            LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (spr %dx%d)",
+                       self ? "model" : "cached", w, h, spr->width, spr->height);
         }
     }
 #endif
 };
 
 // ---- Phase 5：跨插件显示入口（krkrgles 的 makeCurrent / Live2DDevice.render 调用）----
+namespace
+{
+// pre-present 钩子：KAG 本帧合成完毕（背景+对话框已就绪）后、上屏前叠加 Live2D
+void Live2DPrePresentHook()
+{
+    Live2DModel* m = g_activeLive2D;
+    if (m)
+        Live2DModel::CompositeToScreen(m);
+    else if (!g_lastFrame.empty())
+        Live2DModel::CompositeToScreen(nullptr);
+}
+} // namespace
+
 namespace krkrsdl3
 {
 bool Live2DCompositeToScreen()
 {
-    if (Live2DModel* m = g_activeLive2D)
+    // 注册 pre-present 钩子（幂等）；实际合成由 TVPRenderOnce 在 present 前调用
+    static bool registered = false;
+    if (!registered)
     {
-        Live2DModel::CompositeToScreen(m);
-        return true;
+        registered = true;
+        TVPSetPrePresentHook(&Live2DPrePresentHook);
+        LIVE2D_LOG("Live2D pre-present hook registered");
     }
-    // 模型已被 GC 回收：推最近一次合成帧（PC 行为＝图层显示渲染出的图像）
-    if (!g_lastFrame.empty() && g_lastFrameW > 0 && g_lastFrameH > 0)
-    {
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
-        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
-        if (rb && spr)
-        {
-            Live2DModel::PublishToSprite(spr, rb, g_lastFrame.data(), g_lastFrameW, g_lastFrameH,
-                                         g_lastFrameW * 4);
-            LIVE2D_LOG("Live2DCompositeToScreen: cached frame %dx%d (model GC'd)", g_lastFrameW,
-                       g_lastFrameH);
-        }
-        return true;
-    }
-    static int warnCount = 0;
-    if (++warnCount <= 8 || warnCount % 400 == 0)
-        LIVE2D_LOG("Live2DCompositeToScreen: no active model and no cached frame");
-    return false;
+    return true;
 }
 } // namespace krkrsdl3
 
