@@ -14,6 +14,12 @@
 #define GLES_LOG(fmt, ...) TVPConsoleLog(fmt, ##__VA_ARGS__)
 #endif
 
+// Phase 5：每帧把当前 Live2D 合成进窗口画面（定义于 krkrlive2d.cpp）
+namespace krkrsdl3
+{
+bool Live2DCompositeToScreen();
+}
+
 #undef NCB_MODULE_NAME
 #define NCB_MODULE_NAME TJS_N("krkrgles.dll")
 
@@ -98,6 +104,8 @@ namespace
         static int c = 0;                                                          \
         if (TraceCall(#Cls "::makeCurrent", c))                                    \
             DumpParams(#Cls "::makeCurrent", n, p);                                \
+        /* Phase 5：每帧合成当前 Live2D 到窗口画面 */                              \
+        krkrsdl3::Live2DCompositeToScreen();                                       \
         if (r)                                                                     \
             *r = true;                                                             \
         return TJS_S_OK;                                                           \

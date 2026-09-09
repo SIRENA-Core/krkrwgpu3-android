@@ -10,6 +10,7 @@
 #include "TVPScript.h"  // TVPExecuteExpression
 #include "TVPStorage.h" // TVPCreateStream
 #include "TVPCompositor.h" // krkrsdl3::iTVPRenderBackend / TVPGetRenderBackend
+#include "PlatformView.h"  // TVPSprite（窗口贴图，Phase 5 合成目标）
 #include "live2d/l2d_container.h"
 #include "live2d/live2d_core.h"
 
@@ -359,6 +360,12 @@ public:
     }
 };
 
+// Phase 5：每帧把当前 Live2D 合成进窗口画面（定义见文件后部）
+namespace krkrsdl3
+{
+bool Live2DCompositeToScreen();
+}
+
 class Live2DDevice
 {
 public:
@@ -370,10 +377,16 @@ public:
 
     static tjs_error renderCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DDevice*)
     {
+        // Phase 5：每帧把当前 Live2D 合成进窗口画面（游戏调用 device.render 的时机）
+        krkrsdl3::Live2DCompositeToScreen();
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
 };
+
+// 最近成功加载的模型（Phase 5 每帧显示用；类后定义，此处前置声明供析构清空）
+struct Live2DModel;
+Live2DModel* g_activeLive2D = nullptr;
 
 class Live2DModel
 {
@@ -974,6 +987,7 @@ public:
                                        (double)self->core_.GetCanvasWidth(),
                                        (double)self->core_.GetCanvasHeight(),
                                        (double)self->core_.GetPixelsPerUnit());
+                            g_activeLive2D = self; // 记录为当前显示模型（Phase 5）
                         }
                         else
                         {
@@ -1011,8 +1025,211 @@ private:
     std::vector<std::pair<std::string, std::vector<std::string>>> motions_;
     int playingGroup_ = -1; // 当前播放 group 索引（-1=无）
     int playingMotion_ = -1; // 当前播放 motion 索引
+
+    // Phase 5：缓存 GPU 纹理与屏幕合成目标（避免每帧重复解码 4096² ETC2）
+    std::vector<void*> gpuTextures_;
+    void* screenTarget_ = nullptr;
+    int screenTargetW_ = 0, screenTargetH_ = 0;
+#endif
+
+public:
+    ~Live2DModel()
+    {
+#if defined(__aarch64__)
+        if (g_activeLive2D == this)
+            g_activeLive2D = nullptr;
+        if (krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend())
+        {
+            for (void* t : gpuTextures_)
+                if (t)
+                    rb->DestroyTexture(t);
+            gpuTextures_.clear();
+            if (screenTarget_)
+            {
+                rb->DestroyTarget(screenTarget_);
+                screenTarget_ = nullptr;
+            }
+        }
+#endif
+    }
+
+#if defined(__aarch64__)
+    // 一次性把 KTX(mip0) 软件解码上传为 GPU 纹理并缓存
+    void EnsureGpuTextures()
+    {
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        if (!rb || !gpuTextures_.empty())
+            return;
+        for (const auto& ktx : ktxTextures_)
+        {
+            void* t = nullptr;
+            krkrsdl3::Live2DContainer::KTXInfo ki;
+            if (krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+            {
+                const int tw = (int)ki.pixelWidth, th = (int)ki.pixelHeight;
+                std::vector<uint8_t> rgba((size_t)tw * th * 4, 0);
+                const uint8_t* p = ktx.data() + ki.texBodyOffset;
+                for (int by = 0; by < th / 4; ++by)
+                    for (int bx = 0; bx < tw / 4; ++bx)
+                    {
+                        ETC2DecodeBlock(p, rgba.data() + ((size_t)by * 4 * tw + bx * 4) * 4);
+                        p += 8;
+                    }
+                t = rb->CreateTexture(tw, th);
+                if (t)
+                    rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
+            }
+            gpuTextures_.push_back(t);
+        }
+    }
+
+    // 把模型 drawable 画进给定 target；返回实际绘制数
+    int DrawMeshesInto(krkrsdl3::iTVPRenderBackend* rb, void* target, int w, int h)
+    {
+        if (!rb || !target || w <= 0 || h <= 0)
+            return 0;
+        EnsureGpuTextures();
+        if (gpuTextures_.empty())
+            return 0;
+        const int dc = core_.GetDrawableCount();
+        if (dc <= 0)
+            return 0;
+
+        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+        for (int d = 0; d < dc; ++d)
+        {
+            const float* v = core_.GetDrawableVertexPositions(d);
+            const int vc = core_.GetDrawableVertexCount(d);
+            for (int i = 0; i < vc; ++i)
+            {
+                const float x = v[i * 2], y = v[i * 2 + 1];
+                minx = std::min(minx, x);
+                miny = std::min(miny, y);
+                maxx = std::max(maxx, x);
+                maxy = std::max(maxy, y);
+            }
+        }
+        const float cx = (minx + maxx) * 0.5f;
+        const float cy = (miny + maxy) * 0.5f;
+        const float spanx = maxx - minx;
+        const float spany = maxy - miny;
+        const float scale =
+            (spanx > 1e-6f && spany > 1e-6f) ? std::min(w / spanx, h / spany) : 1.0f;
+
+        std::vector<int> order(dc);
+        for (int i = 0; i < dc; ++i)
+            order[i] = i;
+        const int* ro = core_.GetDrawableRenderOrders();
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int a, int b) { return ro[a] < ro[b]; });
+
+        std::vector<float> inter;
+        size_t drew = 0;
+        rb->SetTarget(target);
+        for (int d : order)
+        {
+            const float op = core_.GetDrawableOpacity(d);
+            const int vc = core_.GetDrawableVertexCount(d);
+            const int ic = core_.GetDrawableIndexCount(d);
+            if (op <= 0.001f || vc < 3 || ic < 3)
+                continue;
+            const int ti = core_.GetDrawableTextureIndex(d);
+            if (ti < 0 || ti >= (int)gpuTextures_.size() || !gpuTextures_[ti])
+                continue;
+            ++drew;
+            const float* v = core_.GetDrawableVertexPositions(d);
+            const float* uv = core_.GetDrawableVertexUvs(d);
+            inter.clear();
+            for (int i = 0; i < vc; ++i)
+            {
+                const float px = (v[i * 2] - cx) * scale + w * 0.5f;
+                const float py = (cy - v[i * 2 + 1]) * scale + h * 0.5f;
+                inter.push_back(px / w * 2.f - 1.f);
+                inter.push_back(1.f - py / h * 2.f);
+                inter.push_back(uv[i * 2]);
+                inter.push_back(uv[i * 2 + 1]);
+            }
+            const int bm = core_.GetDrawableBlendMode(d);
+            const int gm = (bm == 2) ? 1 : 0; // Mul→乘性(1)，其余→alpha(0)（DrawMesh 混合码约定）
+            rb->SetBlendMode(gm);
+            float mod[4] = {1, 1, 1, 1};
+            if (const float* mc = core_.GetDrawableMultiplyColors(d))
+                memcpy(mod, mc, sizeof(mod));
+            rb->DrawMesh(inter.data(), vc,
+                         (const uint16_t*)core_.GetDrawableIndices(d), ic,
+                         gpuTextures_[ti], op, mod);
+        }
+        return (int)drew;
+    }
+
+    // Phase 5：把模型合成进当前窗口 sprite（保留原背景，Live2D 画在其上）
+    static void CompositeToScreen(Live2DModel* self)
+    {
+        if (!self)
+            return;
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        if (!rb)
+            return;
+        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
+        if (!spr)
+            return;
+        const int w = (int)self->core_.GetCanvasWidth();
+        const int h = (int)self->core_.GetCanvasHeight();
+        if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
+            return;
+        self->core_.Update();
+
+        if (!self->screenTarget_ || self->screenTargetW_ != w || self->screenTargetH_ != h)
+        {
+            if (self->screenTarget_)
+                rb->DestroyTarget(self->screenTarget_);
+            self->screenTarget_ = rb->CreateTarget(w, h);
+            self->screenTargetW_ = w;
+            self->screenTargetH_ = h;
+        }
+        if (!self->screenTarget_)
+            return;
+
+        rb->SetTarget(self->screenTarget_);
+        rb->ClearTarget(true);
+        // 先画现有画面（保留背景/对话框），再画 Live2D
+        if (spr->texture.swTexture)
+        {
+            const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
+            const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
+            rb->SetBlendMode(0);
+            rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
+        }
+        const int drew = self->DrawMeshesInto(rb, self->screenTarget_, w, h);
+
+        // 把合成结果作为窗口贴图上屏
+        void* t = rb->GetTargetTexture(self->screenTarget_);
+        if (t)
+        {
+            spr->texture.swTexture = t;
+            spr->width = w;
+            spr->height = h;
+            spr->isVisible = true;
+            spr->borrowedTexture = true; // 纹理属于持久 target，不由 sprite 销毁
+        }
+        LIVE2D_LOG("Live2DModel.composite id=%d drew=%d w=%dx%d", self->modelId_, drew, w, h);
+        krkrsdl3::TVPRequestPresent();
+    }
 #endif
 };
+
+// ---- Phase 5：跨插件显示入口（krkrgles 的 makeCurrent / Live2DDevice.render 调用）----
+namespace krkrsdl3
+{
+bool Live2DCompositeToScreen()
+{
+    Live2DModel* m = g_activeLive2D;
+    if (!m)
+        return false;
+    Live2DModel::CompositeToScreen(m);
+    return true;
+}
+} // namespace krkrsdl3
 
 NCB_REGISTER_CLASS(Live2DMatrix)
 {
