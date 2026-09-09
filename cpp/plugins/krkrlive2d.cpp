@@ -1241,17 +1241,32 @@ public:
         if (!g_screenTarget)
             return;
 
-        rb->SetTarget(g_screenTarget);
-        rb->ClearTarget(true);
-        // 先画本帧合成器输出（背景+对话框；此刻合成器已完成本帧，纹理即最新场景）
-        void* src = spr->texture.swTexture;
-        if (src)
+        // 合成器每帧把场景写进 spr->texture.swTexture。让它的目标就是我们的
+        // target 颜色纹理：场景天然在 target 里，我们只需在其上叠加模型
+        // （ClearTarget(false)=只清深度保留颜色，避免反馈/回读/二次绘制）。
+        void* ourTex = rb->GetTargetTexture(g_screenTarget);
+        if (!ourTex)
+            return;
+        if (spr->texture.swTexture != ourTex)
         {
-            const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
-            const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
-            rb->SetBlendMode(0);
-            rb->DrawMesh(q, 4, qi, 6, src, 1.0f);
+            // 首次（或合成器重建贴图后）：此刻场景还在原纹理里，先画进我们的
+            // target 再挂钩，避免首帧背景丢失；旧 target 交由合成器接管不销毁
+            rb->SetTarget(g_screenTarget);
+            rb->ClearTarget(true);
+            if (spr->texture.swTexture)
+            {
+                const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
+                const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
+                rb->SetBlendMode(0);
+                rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
+            }
+            spr->texture.swTexture = ourTex;
+            spr->width = w;
+            spr->height = h;
+            spr->isVisible = true;
         }
+        rb->SetTarget(g_screenTarget);
+        rb->ClearTarget(false); // 保留合成器已写入的场景，只重置深度
         if (self)
         {
             self->DrawMeshesInto(rb, g_screenTarget, w, h);
@@ -1263,36 +1278,8 @@ public:
             rb->SetBlendMode(0);
             rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
         }
-
-        // 回读 → 原地更新 sprite 自有纹理（不替换句柄；pre-present 时机无竞争）
-        int pitch = 0;
-        if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
-        {
-            const int sw = spr->width > 0 ? spr->width : w;
-            const int sh = spr->height > 0 ? spr->height : h;
-            if (sw == w && sh == h && pitch == w * 4)
-            {
-                krkrsdl3::TVPUpdateTexture(spr, px, w, h, pitch, 0, 0, w, h);
-            }
-            else
-            {
-                std::vector<uint8_t> scaled((size_t)sw * sh * 4);
-                for (int y = 0; y < sh; ++y)
-                {
-                    const int sy = std::min(h - 1, y * h / sh);
-                    for (int x = 0; x < sw; ++x)
-                    {
-                        const int sx = std::min(w - 1, x * w / sw);
-                        memcpy(&scaled[((size_t)y * sw + x) * 4], px + (size_t)sy * pitch + sx * 4,
-                               4);
-                    }
-                }
-                krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
-            }
-            rb->UnlockTarget(g_screenTarget);
-            LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (spr %dx%d)",
-                       self ? "model" : "cached", w, h, sw, sh);
-        }
+        LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (hooked=%d)", self ? "model" : "cached", w,
+                   h, (int)(spr->texture.swTexture == ourTex));
     }
 #endif
 };
