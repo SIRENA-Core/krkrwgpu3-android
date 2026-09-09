@@ -1278,9 +1278,9 @@ public:
             rb->SetBlendMode(0);
             rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
         }
-        // 诊断：合成结果落盘 PNG（首 2 帧）+ 像素统计，二分“合成错”还是“上屏错”
-        static int dbgFrames = 0;
-        if (dbgFrames < 2)
+        // 诊断：合成 60 帧后（CG 淡入完成）落盘合成结果 PNG + 像素统计，
+        // 与 FBO0 截屏同帧对比：定位"合成错"还是"采样/上屏错"
+        if (krkrsdl3::g_l2dCompositeCount == 60)
         {
             int dpitch = 0;
             if (uint8_t* dpx = rb->LockTarget(g_screenTarget, dpitch))
@@ -1299,15 +1299,10 @@ public:
                             ++dlit;
                     }
                 }
-                char path[160];
-                snprintf(path, sizeof(path),
-                         "/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_present_%d.png",
-                         dbgFrames);
-                SaveRGBA_Png(path, dpitch, w, h, dpx);
-                LIVE2D_LOG("Live2DModel.present dbg[%d] opaque=%zu lit=%zu maxA=%d", dbgFrames,
-                           dopaque, dlit, dmaxA);
+                SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_cg60.png",
+                             dpitch, w, h, dpx);
+                LIVE2D_LOG("Live2DModel.cg60 opaque=%zu lit=%zu maxA=%d", dopaque, dlit, dmaxA);
                 rb->UnlockTarget(g_screenTarget);
-                ++dbgFrames;
             }
         }
         LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (hooked=%d)", self ? "model" : "cached", w,

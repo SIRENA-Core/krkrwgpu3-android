@@ -1802,11 +1802,11 @@ void TVPRenderOnce(int winWidth, int winHeight)
             }
         }
 
-        // 诊断（一次性）：Live2D 合成 ≥3 帧（CG 场景已激活）后，截取即将 swap 的
-        // FBO0 内容，判定“drawSprite 是否画上”
+        // 诊断（一次性）：Live2D 合成 60 帧（CG 淡入完成后）截取即将 swap 的 FBO0，
+        // 与 live2d_cg60.png（合成结果）同帧对比：定位“合成错”还是“采样/上屏错”
         {
             static bool fboShot = false;
-            if (!fboShot && krkrsdl3::g_l2dCompositeCount >= 3 && TVPGetRenderBackend() &&
+            if (!fboShot && krkrsdl3::g_l2dCompositeCount >= 60 && TVPGetRenderBackend() &&
                 TVPGetRenderBackend()->IsHardware())
             {
                 fboShot = true;
