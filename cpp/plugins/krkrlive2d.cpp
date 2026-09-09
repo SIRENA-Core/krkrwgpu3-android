@@ -387,6 +387,10 @@ public:
 // 最近成功加载的模型（Phase 5 每帧显示用；类后定义，此处前置声明供析构清空）
 struct Live2DModel;
 Live2DModel* g_activeLive2D = nullptr;
+// 最近一次合成的完整帧（RGBA，1920×1080 canvas 尺寸）——不依赖模型对象存活，
+// 模型被 GC 回收后仍可把缓存帧推上屏（PC 行为：图层显示的是渲染出的图像）
+std::vector<uint8_t> g_lastFrame;
+int g_lastFrameW = 0, g_lastFrameH = 0;
 
 class Live2DModel
 {
@@ -601,6 +605,10 @@ public:
                        maxA, drew, dc);
             SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
                          pitch, w, h, px);
+            // 缓存合成帧（模型被 GC 后仍可推上屏）
+            g_lastFrame.assign(px, px + (size_t)pitch * h);
+            g_lastFrameW = w;
+            g_lastFrameH = h;
             rb->UnlockTarget(target);
             LIVE2D_LOG("Live2DModel.debugRender id=%d saved %dx%d image", self->modelId_, w, h);
         }
@@ -1162,6 +1170,35 @@ public:
         return (int)drew;
     }
 
+    // 把 RGBA 帧推送到窗口 sprite（必要时缩放到 sprite 尺寸；原地更新自有纹理）
+    static void PublishToSprite(TVPSprite* spr, krkrsdl3::iTVPRenderBackend* rb,
+                                const uint8_t* rgba, int w, int h, int pitch)
+    {
+        if (!spr || !rgba || w <= 0 || h <= 0)
+            return;
+        const int sw = spr->width > 0 ? spr->width : w;
+        const int sh = spr->height > 0 ? spr->height : h;
+        if (sw == w && sh == h && pitch == w * 4)
+        {
+            krkrsdl3::TVPUpdateTexture(spr, const_cast<uint8_t*>(rgba), w, h, pitch, 0, 0, w, h);
+        }
+        else
+        {
+            std::vector<uint8_t> scaled((size_t)sw * sh * 4);
+            for (int y = 0; y < sh; ++y)
+            {
+                const int sy = std::min(h - 1, y * h / sh);
+                for (int x = 0; x < sw; ++x)
+                {
+                    const int sx = std::min(w - 1, x * w / sw);
+                    memcpy(&scaled[((size_t)y * sw + x) * 4], rgba + (size_t)sy * pitch + sx * 4,
+                           4);
+                }
+            }
+            krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
+        }
+    }
+
     // Phase 5：把模型合成进当前窗口 sprite（保留原背景，Live2D 画在其上）
     static void CompositeToScreen(Live2DModel* self)
     {
@@ -1169,24 +1206,14 @@ public:
             return;
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb)
-        {
-            LIVE2D_LOG("Live2DModel.composite: no backend");
             return;
-        }
         TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
         if (!spr)
-        {
-            LIVE2D_LOG("Live2DModel.composite: no current sprite");
             return;
-        }
         const int w = (int)self->core_.GetCanvasWidth();
         const int h = (int)self->core_.GetCanvasHeight();
         if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
-        {
-            LIVE2D_LOG("Live2DModel.composite: bad canvas %dx%d dc=%d", w, h,
-                       self->core_.GetDrawableCount());
             return;
-        }
         self->core_.Update();
 
         if (!self->screenTarget_ || self->screenTargetW_ != w || self->screenTargetH_ != h)
@@ -1212,33 +1239,17 @@ public:
         }
         const int drew = self->DrawMeshesInto(rb, self->screenTarget_, w, h);
 
-        // 回读 → 缩放到 sprite 尺寸 → 原地更新 sprite 自有纹理（不替换句柄，无双重释放）
+        // 回读 → 缓存全局帧 → 推送到 sprite（原地更新，不替换句柄）
         int pitch = 0;
         if (uint8_t* px = rb->LockTarget(self->screenTarget_, pitch))
         {
-            const int sw = spr->width > 0 ? spr->width : w;
-            const int sh = spr->height > 0 ? spr->height : h;
-            if (sw == w && sh == h && pitch == w * 4)
-            {
-                krkrsdl3::TVPUpdateTexture(spr, px, w, h, pitch, 0, 0, w, h);
-            }
-            else
-            {
-                std::vector<uint8_t> scaled((size_t)sw * sh * 4);
-                for (int y = 0; y < sh; ++y)
-                {
-                    const int sy = std::min(h - 1, y * h / sh);
-                    for (int x = 0; x < sw; ++x)
-                    {
-                        const int sx = std::min(w - 1, x * w / sw);
-                        memcpy(&scaled[((size_t)y * sw + x) * 4], px + sy * pitch + sx * 4, 4);
-                    }
-                }
-                krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
-            }
+            g_lastFrame.assign(px, px + (size_t)pitch * h);
+            g_lastFrameW = w;
+            g_lastFrameH = h;
+            PublishToSprite(spr, rb, px, w, h, pitch);
             rb->UnlockTarget(self->screenTarget_);
-            LIVE2D_LOG("Live2DModel.composite id=%d drew=%d -> %dx%d", self->modelId_, drew, sw,
-                       sh);
+            LIVE2D_LOG("Live2DModel.composite id=%d drew=%d -> %dx%d", self->modelId_, drew,
+                       spr->width, spr->height);
         }
     }
 #endif
@@ -1249,14 +1260,29 @@ namespace krkrsdl3
 {
 bool Live2DCompositeToScreen()
 {
-    Live2DModel* m = g_activeLive2D;
-    if (!m)
+    if (Live2DModel* m = g_activeLive2D)
     {
-        LIVE2D_LOG("Live2DCompositeToScreen: no active model (g_activeLive2D==null)");
-        return false;
+        Live2DModel::CompositeToScreen(m);
+        return true;
     }
-    Live2DModel::CompositeToScreen(m);
-    return true;
+    // 模型已被 GC 回收：推最近一次合成帧（PC 行为＝图层显示渲染出的图像）
+    if (!g_lastFrame.empty() && g_lastFrameW > 0 && g_lastFrameH > 0)
+    {
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
+        if (rb && spr)
+        {
+            Live2DModel::PublishToSprite(spr, rb, g_lastFrame.data(), g_lastFrameW, g_lastFrameH,
+                                         g_lastFrameW * 4);
+            LIVE2D_LOG("Live2DCompositeToScreen: cached frame %dx%d (model GC'd)", g_lastFrameW,
+                       g_lastFrameH);
+        }
+        return true;
+    }
+    static int warnCount = 0;
+    if (++warnCount <= 8 || warnCount % 400 == 0)
+        LIVE2D_LOG("Live2DCompositeToScreen: no active model and no cached frame");
+    return false;
 }
 } // namespace krkrsdl3
 
