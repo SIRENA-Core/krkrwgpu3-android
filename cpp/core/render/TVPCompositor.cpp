@@ -1795,6 +1795,44 @@ void TVPRenderOnce(int winWidth, int winHeight)
                 drawSprite(texture);
             }
         }
+
+        // 诊断（一次性）：截取即将 swap 的 FBO0 内容，判定“drawSprite 是否画上”
+        {
+            static bool fboShot = false;
+            if (!fboShot && TVPGetRenderBackend() && TVPGetRenderBackend()->IsHardware())
+            {
+                fboShot = true;
+                std::vector<uint8_t> px((size_t)winWidth * winHeight * 4);
+                glReadPixels(0, 0, winWidth, winHeight, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+                // 写 24bit BMP（BGR，y 翻转）
+                const int w = winWidth, h = winHeight;
+                const size_t rowSize = ((size_t)w * 3 + 3) & ~3u;
+                std::vector<uint8_t> bmp(54 + rowSize * h);
+                bmp[0] = 'B'; bmp[1] = 'M';
+                const uint32_t fsz = (uint32_t)bmp.size();
+                bmp[2] = fsz & 0xff; bmp[3] = (fsz >> 8) & 0xff; bmp[4] = (fsz >> 16) & 0xff;
+                bmp[10] = 54;
+                bmp[14] = 40; bmp[18] = w & 0xff; bmp[19] = (w >> 8) & 0xff;
+                bmp[22] = h & 0xff; bmp[23] = (h >> 8) & 0xff;
+                bmp[26] = 1; bmp[28] = 24;
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const uint8_t* c = px.data() + ((size_t)(h - 1 - y) * w + x) * 4;
+                        uint8_t* o = bmp.data() + 54 + (size_t)y * rowSize + (size_t)x * 3;
+                        o[0] = c[2]; o[1] = c[1]; o[2] = c[0];
+                    }
+                FILE* fp = fopen("/storage/emulated/0/galgame/yanyun6krkr/savedata/present_fbo0.bmp",
+                                 "wb");
+                if (fp)
+                {
+                    fwrite(bmp.data(), 1, bmp.size(), fp);
+                    fclose(fp);
+                    TVPAddImportantLog(TJS_N("present_fbo0.bmp saved ") + ttstr(w) + TJS_N("x") +
+                                       ttstr(h));
+                }
+            }
+        }
     }
     backend->EndFrame();
 }
