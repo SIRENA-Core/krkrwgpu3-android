@@ -100,11 +100,13 @@
 - `live2d.xp3` 共 **36 个 `.l2d` 文件**（cg_mv / ev_cg 系列，解压后 21~84MB）；
 - `.l2d` = **ZIP 容器**：`<名字>.moc3`（`MOC3` v4）+ `model3.json` + `cdi3.json` + `motions/*.motion3.json`（Cubism 4 JSON）+ `<名字>.4096/texture_00.ktx`（**4096² KTX1** 贴图，≈20MB）；
 - 场景 `sc_4_041` 对应 `cg_mv003~010_41.l2d`（与黑屏场景一致）；
-- 解析工具：自写 Python XP3 列举器（按内核 XP3Archive.cpp 的 index/File/info 结构 + 实测偏移），已可在本地列举与解包归档（临时脚本 `/tmp/yanyun6/xp3_list.py`，Phase 2 落地时迁入仓库 tools/ 复用）。
+- **贴图确认为 ETC2 RGB**：KTX1 头 `glInternalFormat=0x8e8c`（GL_COMPRESSED_RGB8_ETC2）、4096²、2 级 mipmap、glBaseFormat=RGB → 可 `glCompressedTexImage2D` 直接上传，无需解码；
+- **model3.json 纹理引用为 `.png`，但 zip 内实为 `.ktx`**（如 `cg_mv003_41.4096/texture_00.png` → 实际条目 `texture_00.ktx`）→ 加载纹理时须做 `png→ktx` 扩展名映射；
+- 动作文件为 `motion3.json`（组 `""`），每组 3~8 个；`Groups` 含 EyeBlink/LipSync（Ids 为空，由脚本驱动）；
+- 解析工具：自写 Python XP3 列举器（按内核 XP3Archive.cpp 的 index/File/info 结构 + 实测偏移，数据区从偏移 19 起、按 arc 累计定位段），已在本地完整列举/解包全部 36 个模型（临时脚本 `/tmp/yanyun6/xp3_list.py`，Phase 2 落地时迁入仓库 tools/ 复用）；清单见**附录 A**。
 
 **待办（测试床）**：
-- 建立"最小复现脚本"：在游戏项目外新增一个 demo 场景（或临时 .tjs），固定加载某一个模型并循环渲染，便于日志/截图对比（`krkrsdl3-loadwd` 已有 tjs dump 能力可复用为加载钩子）；
-- 记录模型文件清单到本文档附录（命名、尺寸、贴图分辨率、运动文件数）。
+- 建立"最小复现脚本"：在游戏项目外新增一个 demo 场景（或临时 .tjs），固定加载某一个模型并循环渲染，便于日志/截图对比（`krkrsdl3-loadwd` 已有 tjs dump 能力可复用为加载钩子）。
 
 **验证**：demo 脚本在 stub（Phase 0）下不崩；`.l2d` 可经 `TVPCreateStream` 读取 → zip 解包 → Core 加载。
 
@@ -114,10 +116,10 @@
 
 **目标**：.moc3 模型能在内核内实例化并输出网格数据；.l2d 容器可解包。
 
-- 源码引入：`Live2D/CubismCore`（或 CubismNativeFramework 组件子集，取其 moc/motion/exp/physics/matrix 模块，剔掉其平台渲染层）。
-- Android 构建：vcpkg/CMake 引入官方 arm64 预编译 `.so`（或源码编译 Core for Android）。
-- **`.l2d` 解包器**：zip 读取（自实现或引入 miniz）+ 内部条目定位（.moc3 / model3.json 引用的纹理）。
-- **KTX1 贴图加载**：解析 KTX1 头（internalFormat / glType / mipmap 层级）并上传 GL 纹理（压缩格式可用 `glCompressedTexImage2D` 直传；非压缩走 `glTexImage2D`）；4096² 需评估内存与上传耗时（首帧阻塞）。
+- **SDK 获取（已核实 2026-09-09）**：`Live2D/CubismNativeFramework`（GitHub 公开，含 Framework 全部源码 + LICENSE.md）已可克隆；但 **Cubism Core（`libLive2DCubismCore` 预编译库及其头文件）不在该仓库**（README 明示 "Live2D Cubism Core for Native is not included"，其 CMake 期望 `../Core/include` 与同级 `../Core/`）→ 需从 **live2d.com 官网下载 "Cubism SDK for Native"**（含 Core 各平台预编译 + 头文件），下载需接受 Live2D Open Software License（年营收 <1000 万日元个人/小规模免 Release License，符合本项目场景）。此步骤属外部人工动作，见风险 #1。
+- Android 构建：vcpkg/CMake 引入 arm64 预编译 `.so`（或源码编译 Core for Android）。
+- **`.l2d` 解包器**：zip 读取（可复用 Kirikiroid2/minizip——仓库已有 unzip.c）+ 内部条目定位（.moc3 / model3.json）；**纹理引用 png→ktx 扩展名映射**。
+- **KTX1 贴图加载**：解析 KTX1 头（glInternalFormat=0x8e8c ETC2、4096²、2 级 mipmap）→ `glCompressedTexImage2D` 直传；需评估 4096² 内存与上传耗时（首帧阻塞）。
 - 封装层 `krkrsdl3::Live2DCore`（独立于 TJS）：`Load(bytes)` → `csmReviveMocInPlace` / `csmInstantiateModel` → 暴露 drawable 数组、part 参数、参数 id/最小值/最大值、model matrix。
 - TJS 绑定（替换 Phase 0 的 no-op）：`Live2DModel.load(storage)` 走封装层；`getExpressionCount/getMotionGroupCount/getParameterCount/getPartCount/getEventCount` 等查询从实例读出**真实值**（这是让脚本分支正确、CG 能"走完流程"的关键）。
 
@@ -163,7 +165,8 @@
 
 | # | 问题 | 影响 | 应对 |
 |---|---|---|---|
-| 1 | Cubism SDK 授权条款核对（个人/小规模免费；本地私有运行可不发布 SDK 本体，但仍需与许可证一致） | 合规 | 实施前拉取 `Live2D/CubismCore` 与 NativeFramework 的 LICENSE 核对；与用户确认 |
+| 1 | Cubism Core 获取与授权：Core 预编译库/头文件不在公开仓库，仅 live2d.com 官网 SDK 下载（需接受 Live2D Open Software License；年营收 ≥1000 万日元企业需另行 Release License，本项目个人/小规模免费合规） | 合规 + 可获取性 | ①用户从 live2d.com 下载 "Cubism SDK for Native"（Android）并提供 zip；②或将下载的 Core/ 与已获的 Framework 源码一起 vendor 进 `third_party/`；③Core 缺位期间，先行落地不依赖 Core 的 .l2d 解包/KTX 上传 |
+| 1b | Framework 源码已拿：`Live2D/CubismNativeFramework`（/tmp/nf，含 src/ + LICENSE.md），可随 Phase 2 直接 vendor | — | 已取得 |
 | 2 | ~游戏模型确认为 .moc3（原为 DLL 符号推断）~ → **已实测确认**：`live2d.xp3` 抽样 .l2d 内为 `MOC3` v4 + model3.json + motion3.json，无 v2 资产（2026-09-09） | 已关闭 | — |
 | 3 | PC 插件行为黑盒（无源码） | 接口细节可能偏离 | 用 Phase 0 日志 + 脚本字符串表枚举方法全集；必要时对 PK dll 做有限逆向（反编译核对方法语义） |
 | 4 | KAG 图层交互复杂（device/glesAdaptor/render 三者关系） | 集成工作量 | Phase 3 先走"离屏 target 回读"最简路径，直通 FBO 后置 |
@@ -192,7 +195,7 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 ## 七、参考资料（已核实）
 
 - AetherKiri: `cpp/plugins/krkrlive2d_stub.cpp`（方法全集）、`cpp/plugins/krkrgles.cpp`（GLESModule/GLESAdaptor/OGLDrawDevice）— 与本工程 ncbind 同构
-- Live2D 官方：`CubismCore` / `CubismNativeFramework`（GitHub 公开，Android 支持）
+- Live2D 官方：`CubismNativeFramework`（GitHub 公开：`Live2D/CubismNativeFramework`，Framework 源码 + LICENSE.md；**Core 不含**，见下）；Cubism Core for Native → live2d.com 官网 SDK 下载（license：Live2D Open Software License）
 - KiriKiri-LauncherC（xiaocongyu66）：已有"可选 Cubism 接入"的插件桥接骨架，可参考其 CMake/链接方式
 - 设备实证：`/storage/emulated/0/galgame/yanyun6krkr/` 下 `live2d.xp3`、`plugin/krkrlive2d.dll`(1.7MB)、`plugin/krkrgles.dll`(228KB)；savedata `d_057_live2d.tjs`、`d_058_AffineSourceLive2D.tjs`、`d_044_GLESAffineLayer.tjs`、`d_045_AffineSourceGLES.tjs`
 
@@ -225,3 +228,54 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 **待用户验证**（= §2.1 Phase 0 验收）：
 - yanyun6krkr 动态 CG 场景：不再出现 `CALLD on void` / MemberNotFound 弹窗；可正常存/读档；CG 仍黑屏（预期）；日志应出现 `LoadModule(krkrlive2d.dll)` 与 `krkrsdl3-live2d` 的 load/render 记录。
 - 回归：M2 / DRACU-RIOT / 7days 冒烟。
+
+### Phase 1 — 素材确认与格式定案（2026-09-09）
+
+**成果**：素材确认部分完成（ZIP 容器结构、ETC2 KTX 贴图、model3.json png→ktx 映射、36 模型完整清单），详见 §四 Phase 1 与附录 A。测试床（最小复现 demo 脚本）待 Phase 2 落地时一并建立。
+
+---
+
+## 附录 A：live2d.xp3 模型清单（2026-09-09 实测）
+
+> `org`=解压后大小(bytes)；motions/ktx=zip 内 `*.motion3.json` / `*.ktx` 条目数；每个模型含 1 个 `.moc3`（MOC3 v4）
+
+| 文件 | org | motions | ktx |
+|---|---|---|---|
+| cg_mv003_41.l2d | 21,659,566 | 3 | 1 |
+| cg_mv004_41.l2d | 21,642,610 | 3 | 1 |
+| cg_mv005_41.l2d | 21,683,494 | 3 | 1 |
+| cg_mv006_41.l2d | 21,644,151 | 3 | 1 |
+| cg_mv007_41.l2d | 21,614,051 | 3 | 1 |
+| cg_mv008_41.l2d | 21,619,041 | 3 | 1 |
+| cg_mv009_41.l2d | 21,599,180 | 3 | 1 |
+| cg_mv010_41.l2d | 21,618,992 | 3 | 1 |
+| ev_cg001_02.l2d | 23,090,247 | 8 | 1 |
+| ev_cg001_41.l2d | 21,641,353 | 3 | 1 |
+| ev_cg002_02.l2d | 43,376,529 | 5 | 2 |
+| ev_cg002_41.l2d | 21,667,359 | 3 | 1 |
+| ev_cg003_02.l2d | 21,981,071 | 5 | 1 |
+| ev_cg004_03.l2d | 21,917,341 | 4 | 1 |
+| ev_cg005_02.l2d | 22,212,193 | 7 | 1 |
+| ev_cg006_01.l2d | 63,331,547 | 5 | 3 |
+| ev_cg006_04.l2d | 22,326,603 | 4 | 1 |
+| ev_cg007_03.l2d | 22,531,148 | 6 | 1 |
+| ev_cg008_04.l2d | 21,952,687 | 5 | 1 |
+| ev_cg008_07a.l2d | 63,408,718 | 3 | 3 |
+| ev_cg008_07b.l2d | 63,409,756 | 3 | 3 |
+| ev_cg009_02.l2d | 43,202,434 | 7 | 2 |
+| ev_cg010_01.l2d | 21,784,134 | 5 | 1 |
+| ev_cg021_02.l2d | 63,351,664 | 5 | 3 |
+| ev_cg022_02.l2d | 63,372,183 | 5 | 3 |
+| ev_cg023_04.l2d | 63,408,979 | 5 | 3 |
+| ev_cg024_03.l2d | 63,432,094 | 5 | 3 |
+| ev_cg025_04.l2d | 63,340,642 | 6 | 3 |
+| ev_cg026_02.l2d | 63,323,177 | 6 | 3 |
+| ev_cg027_04.l2d | 63,311,875 | 5 | 3 |
+| ev_cg028_02.l2d | 63,363,249 | 5 | 3 |
+| ev_cg029_04.l2d | 84,399,639 | 5 | 4 |
+| ev_cg030_03.l2d | 84,518,822 | 6 | 4 |
+| ev_cg041_01.l2d | 43,199,989 | 6 | 2 |
+| ev_cg042_01.l2d | 22,206,448 | 5 | 1 |
+| ev_cgx03_01_.l2d | 21,993,682 | 5 | 1 |
+
+统计：36 模型；motions 3~8；ktx 1~4（4096² ETC2）；单模型解压 21~84MB。
