@@ -320,11 +320,11 @@ public:
                 inter.push_back(uv[i * 2 + 1]);
             }
             // Core blend: 0=Normal 1=Add 2=Mul 3=Screen
+            // DrawMesh 路径混合码（GL 后端约定）：0/3=alpha，1/4=乘性，21=uniform color
             const int bm = self->core_.GetDrawableBlendMode(d);
-            const int lbm = (bm == 1) ? krkrsdl3::iTVPRenderBackend::LBM_ADD
-                                      : (bm == 2) ? krkrsdl3::iTVPRenderBackend::LBM_MUL
-                                                  : krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
-            rb->SetBlendMode(lbm);
+            const int gm = (bm == 2) ? 1   // Mul → 乘性
+                                     : 0;  // Normal/Add/Screen 先用 alpha（Add/Screen 后续细化）
+            rb->SetBlendMode(gm);
             float mod[4] = {1, 1, 1, 1};
             if (const float* mc = self->core_.GetDrawableMultiplyColors(d))
             {
@@ -339,6 +339,21 @@ public:
         int pitch = 0;
         if (uint8_t* px = rb->LockTarget(target, pitch))
         {
+            size_t opaque = 0, lit = 0;
+            int maxA = 0;
+            for (size_t i = 0; i < (size_t)w * h; ++i)
+            {
+                const uint8_t* c = px + i * 4;
+                if (c[3] > (uint8_t)maxA)
+                    maxA = c[3];
+                if (c[3] > 0)
+                {
+                    ++opaque;
+                    if (c[0] | c[1] | c[2])
+                        ++lit;
+                }
+            }
+            LIVE2D_LOG("  pixels: opaque=%zu lit=%zu maxAlpha=%d", opaque, lit, maxA);
             SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
                          pitch, w, h, px);
             rb->UnlockTarget(target);
