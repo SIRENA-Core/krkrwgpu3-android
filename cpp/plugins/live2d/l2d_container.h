@@ -33,5 +33,22 @@ struct Live2DContainer
     };
     // data 指向整个 .ktx 文件。成功返回 true。
     static bool ParseKTX1(const uint8_t* data, size_t size, KTXInfo& info);
+
+    // ---- model3.json（Cubism 4 模型描述）----
+    struct ModelSetting
+    {
+        std::string mocFile;              // FileReferences.Moc
+        std::vector<std::string> textures; // FileReferences.Textures（原始引用，*.png）
+        std::vector<std::string> userData; // FileReferences.UserData
+        std::vector<std::string> displayInfo; // FileReferences.DisplayInfo
+        // 动作：分组名（可能为空串）→ 文件列表
+        std::vector<std::pair<std::string, std::vector<std::string>>> motions;
+    };
+    // 解析 model3.json；成功后 iOS 的 texture 引用 png→ktx 映射由调用方用 MapTextureRef 处理。
+    static bool ParseModel3Json(const char* json, size_t size, ModelSetting& out);
+    // 将 model3.json 的纹理引用（如 "xxx.4096/texture_00.png"）映射为 zip 内实际条目名（.ktx）
+    static std::string MapTextureRef(const std::string& ref, size_t pngExtPos);
+    // 便捷：容器内查找模型/纹理/运动文件
+    const std::vector<uint8_t>* FindMoc3() const;
 };
 } // namespace krkrsdl3

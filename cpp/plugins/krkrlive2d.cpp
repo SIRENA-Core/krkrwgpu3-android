@@ -30,6 +30,14 @@ static int NextLive2DModelId()
     return ++nextId;
 }
 
+static std::string ToLowerAscii(std::string s)
+{
+    for (auto& c : s)
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + ('a' - 'A'));
+    return s;
+}
+
 static bool LoadStorageBytes(const ttstr& storage, std::vector<unsigned char>& out)
 {
     out.clear();
@@ -214,7 +222,7 @@ public:
                         moc++;
                     else if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".ktx") == 0)
                         ktx++;
-                    else if (n.size() >= 17 && n.compare(n.size() - 17, 17, ".motion3.json") == 0)
+                    else if (n.size() >= 13 && n.compare(n.size() - 13, 13, ".motion3.json") == 0)
                         mtn++;
                 }
                 LIVE2D_LOG("Live2DModel.container id=%d entries=%zu moc3=%d ktx=%d motion3=%d",
@@ -230,6 +238,36 @@ public:
                             LIVE2D_LOG("  ktx %s internalFormat=0x%x %ux%u mips=%u",
                                        kv.first.c_str(), ki.internalFormat, ki.pixelWidth,
                                        ki.pixelHeight, ki.mipLevels);
+                        }
+                        break;
+                    }
+                }
+                // model3.json 结构解析（纹理 png→ktx 映射 + 动作分组）
+                for (const auto& kv : c.entries)
+                {
+                    const std::string& n = kv.first;
+                    if (n.size() >= 12 && n.compare(n.size() - 12, 12, ".model3.json") == 0)
+                    {
+                        krkrsdl3::Live2DContainer::ModelSetting ms;
+                        if (krkrsdl3::Live2DContainer::ParseModel3Json(
+                                (const char*)kv.second.data(), kv.second.size(), ms))
+                        {
+                            LIVE2D_LOG("  model3 moc=%s textures=%zu motions=%zu",
+                                       ms.mocFile.c_str(), ms.textures.size(), ms.motions.size());
+                            for (size_t ti = 0; ti < ms.textures.size(); ++ti)
+                            {
+                                const size_t pos = ms.textures[ti].rfind(".png");
+                                const std::string mapped =
+                                    krkrsdl3::Live2DContainer::MapTextureRef(ms.textures[ti], pos);
+                                const bool has = c.Entry(ToLowerAscii(mapped)) != nullptr;
+                                LIVE2D_LOG("    tex[%zu] %s -> %s %s", ti,
+                                           ms.textures[ti].c_str(), mapped.c_str(),
+                                           has ? "OK" : "MISSING");
+                            }
+                        }
+                        else
+                        {
+                            LIVE2D_LOG("  model3 parse FAILED (%zu bytes)", kv.second.size());
                         }
                         break;
                     }

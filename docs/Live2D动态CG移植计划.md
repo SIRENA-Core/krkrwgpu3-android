@@ -249,6 +249,20 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 
 **待办（依赖 Cubism Core SDK）**：Core 实例化（csmReviveMocInPlace/csmInstantiateModel）、model3.json 解析、motion/exp 播放、drawable → DrawMesh 渲染（Phase 2b~4）。
 
+### Phase 2b — model3.json 解析与纹理映射（2026-09-09，Core 无关）
+
+**改动**：
+| 文件 | 内容 |
+|---|---|
+| `l2d_container.{h,cpp}` | 新增自包含极简 JSON 解析（object/array/string/数字）与 `ParseModel3Json`（Moc/Textures/UserData/DisplayInfo/Motions 结构）、`MapTextureRef`（png→ktx）、`FindMoc3` |
+| `krkrlive2d.cpp` | load 日志追加 model3.json 解析结果：moc 名、纹理引用 → ktx 映射命中、动作分组计数 |
+
+**本地真机数据验证（macOS 编译 harness 对真实资源）**：
+- `cg_mv003_41.l2d`：8 条目，moc3=1 ktx=1 motion3=3 model3=1；KTX=ETC2 4096² mips2；纹理映射 OK；motions=[''×3] ✓
+- `ev_cg006_01.l2d`：12 条目，moc3=1 ktx=3 motion3=5 model3=1；3 张纹理全部 png→ktx OK ✓
+
+**备注**：`.model3.json`=12 字符、`.motion3.json`=13 字符（此前计数有误已修正）。.so 已重新部署。
+
 ---
 
 ## 附录 A：live2d.xp3 模型清单（2026-09-09 实测）

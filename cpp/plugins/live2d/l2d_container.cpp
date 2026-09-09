@@ -116,12 +116,6 @@ bool Live2DContainer::Load(const uint8_t* data, size_t size)
     return !entries.empty();
 }
 
-const std::vector<uint8_t>* Live2DContainer::Entry(const std::string& lowerName) const
-{
-    auto it = entries.find(lowerName);
-    return it == entries.end() ? nullptr : &it->second;
-}
-
 bool Live2DContainer::ParseKTX1(const uint8_t* data, size_t size, KTXInfo& info)
 {
     static const uint8_t kktxMagic[12] = {0xab, 0x4b, 0x54, 0x58, 0x20, 0x31,
@@ -145,5 +139,290 @@ bool Live2DContainer::ParseKTX1(const uint8_t* data, size_t size, KTXInfo& info)
         return false;
     info.texBodySize = size - info.texBodyOffset;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// 极简 JSON 解析（只读，供 model3.json / 后续 motion3.json 结构提取）
+// ---------------------------------------------------------------------------
+namespace
+{
+struct JsonVal;
+using JsonObj = std::vector<std::pair<std::string, JsonVal>>;
+
+struct JsonVal
+{
+    enum Type
+    {
+        Null,
+        String,
+        Number,
+        Bool,
+        Object,
+        Array
+    } type = Null;
+    std::string str;
+    JsonObj obj;
+    std::vector<JsonVal> arr;
+
+    const JsonVal* Find(const std::string& key) const
+    {
+        if (type != Object)
+            return nullptr;
+        for (const auto& kv : obj)
+            if (kv.first == key)
+                return &kv.second;
+        return nullptr;
+    }
+    const JsonVal* At(size_t index) const
+    {
+        return (type == Array && index < arr.size()) ? &arr[index] : nullptr;
+    }
+};
+
+const JsonVal* SkipWs(const char*& p, const char* end)
+{
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+        ++p;
+    return nullptr;
+}
+
+bool ParseStringValue(const char*& p, const char* end, std::string& out)
+{
+    if (p >= end || *p != '"')
+        return false;
+    ++p;
+    out.clear();
+    while (p < end)
+    {
+        char c = *p++;
+        if (c == '"')
+            return true;
+        if (c == '\\' && p < end)
+        {
+            char e = *p++;
+            switch (e)
+            {
+                case 'n': out += '\n'; break;
+                case 't': out += '\t'; break;
+                case 'r': out += '\r'; break;
+                case 'u':
+                {
+                    // 仅透传 \uXXXX 原样（本项目 json 路径为 ASCII，出现处不做解码）
+                    out += "\\u";
+                    for (int i = 0; i < 4 && p < end; ++i)
+                        out += *p++;
+                    break;
+                }
+                default: out += e; break;
+            }
+        }
+        else
+        {
+            out += c;
+        }
+    }
+    return false;
+}
+
+bool ParseValue(const char*& p, const char* end, JsonVal& out);
+
+bool ParseObject(const char*& p, const char* end, JsonObj& obj)
+{
+    if (p >= end || *p != '{')
+        return false;
+    ++p;
+    for (;;)
+    {
+        SkipWs(p, end);
+        if (p < end && *p == '}')
+        {
+            ++p;
+            return true;
+        }
+        std::string key;
+        if (!ParseStringValue(p, end, key))
+            return false;
+        SkipWs(p, end);
+        if (p >= end || *p != ':')
+            return false;
+        ++p;
+        JsonVal v;
+        if (!ParseValue(p, end, v))
+            return false;
+        obj.emplace_back(std::move(key), std::move(v));
+        SkipWs(p, end);
+        if (p < end && *p == ',')
+        {
+            ++p;
+            continue;
+        }
+        if (p < end && *p == '}')
+        {
+            ++p;
+            return true;
+        }
+        return false;
+    }
+}
+
+bool ParseArray(const char*& p, const char* end, JsonVal& out)
+{
+    if (p >= end || *p != '[')
+        return false;
+    ++p;
+    for (;;)
+    {
+        SkipWs(p, end);
+        if (p < end && *p == ']')
+        {
+            ++p;
+            out.type = JsonVal::Array;
+            return true;
+        }
+        JsonVal v;
+        if (!ParseValue(p, end, v))
+            return false;
+        out.arr.push_back(std::move(v));
+        SkipWs(p, end);
+        if (p < end && *p == ',')
+        {
+            ++p;
+            continue;
+        }
+        if (p < end && *p == ']')
+        {
+            ++p;
+            out.type = JsonVal::Array;
+            return true;
+        }
+        return false;
+    }
+}
+
+bool ParseValue(const char*& p, const char* end, JsonVal& out)
+{
+    SkipWs(p, end);
+    if (p >= end)
+        return false;
+    switch (*p)
+    {
+        case '{':
+        {
+            out.type = JsonVal::Object;
+            return ParseObject(p, end, out.obj);
+        }
+        case '[':
+            return ParseArray(p, end, out);
+        case '"':
+        {
+            out.type = JsonVal::String;
+            return ParseStringValue(p, end, out.str);
+        }
+        case 't':
+            out.type = JsonVal::Bool;
+            out.str = "true";
+            p += 4;
+            return true;
+        case 'f':
+            out.type = JsonVal::Bool;
+            out.str = "false";
+            p += 5;
+            return true;
+        case 'n':
+            out.type = JsonVal::Null;
+            p += 4;
+            return true;
+        default:
+        {
+            out.type = JsonVal::Number;
+            const char* s = p;
+            while (p < end && (*p == '-' || *p == '+' || *p == '.' || *p == 'e' || *p == 'E' ||
+                               (*p >= '0' && *p <= '9')))
+                ++p;
+            out.str.assign(s, p);
+            return !out.str.empty();
+        }
+    }
+}
+
+bool ParseTopLevel(const char* json, size_t size, JsonVal& root)
+{
+    const char* p = json;
+    const char* end = json + size;
+    if (!ParseValue(p, end, root))
+        return false;
+    SkipWs(p, end);
+    return p == end || std::string(p, end).find_first_not_of(" \t\r\n") == std::string::npos;
+}
+} // namespace
+
+const std::vector<uint8_t>* Live2DContainer::Entry(const std::string& lowerName) const
+{
+    auto it = entries.find(lowerName);
+    return it == entries.end() ? nullptr : &it->second;
+}
+
+const std::vector<uint8_t>* Live2DContainer::FindMoc3() const
+{
+    for (const auto& kv : entries)
+    {
+        const std::string& n = kv.first;
+        if (n.size() >= 5 && n.compare(n.size() - 5, 5, ".moc3") == 0)
+            return &kv.second;
+    }
+    return nullptr;
+}
+
+std::string Live2DContainer::MapTextureRef(const std::string& ref, size_t pngExtPos)
+{
+    // "xxx.4096/texture_00.png" → "xxx.4096/texture_00.ktx"（zip 内实际条目）
+    if (pngExtPos == std::string::npos || pngExtPos + 4 > ref.size() ||
+        ref.compare(pngExtPos, 4, ".png") != 0)
+        return ref;
+    return ref.substr(0, pngExtPos) + ".ktx";
+}
+
+bool Live2DContainer::ParseModel3Json(const char* json, size_t size, ModelSetting& out)
+{
+    if (!json || size == 0)
+        return false;
+    JsonVal root;
+    if (!ParseTopLevel(json, size, root) || root.type != JsonVal::Object)
+        return false;
+    const JsonVal* fr = root.Find("FileReferences");
+    if (!fr || fr->type != JsonVal::Object)
+        return false;
+    const JsonVal* moc = fr->Find("Moc");
+    if (moc && moc->type == JsonVal::String)
+        out.mocFile = moc->str;
+    const JsonVal* tex = fr->Find("Textures");
+    if (tex && tex->type == JsonVal::Array)
+    {
+        for (size_t i = 0; i < tex->arr.size(); ++i)
+            if (tex->arr[i].type == JsonVal::String)
+                out.textures.push_back(tex->arr[i].str);
+    }
+    const JsonVal* ud = fr->Find("UserData");
+    if (ud && ud->type == JsonVal::String)
+        out.userData.push_back(ud->str);
+    const JsonVal* di = fr->Find("DisplayInfo");
+    if (di && di->type == JsonVal::String)
+        out.displayInfo.push_back(di->str);
+    const JsonVal* ms = fr->Find("Motions");
+    if (ms && ms->type == JsonVal::Object)
+    {
+        for (const auto& kv : ms->obj)
+        {
+            std::vector<std::string> files;
+            for (size_t i = 0; i < kv.second.arr.size(); ++i)
+            {
+                const JsonVal* f = kv.second.arr[i].Find("File");
+                if (f && f->type == JsonVal::String)
+                    files.push_back(f->str);
+            }
+            out.motions.emplace_back(kv.first, std::move(files));
+        }
+    }
+    return !out.mocFile.empty();
 }
 } // namespace krkrsdl3
