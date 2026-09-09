@@ -157,6 +157,11 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/LoadWEBP.cpp
     )
 
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    # Live2D Cubism Core 封装：仅 arm64-v8a（对应 third_party/CubismCore 预编译库）
+    list(APPEND KRKRSDL_PLUGINS_SRC ${KRKRSDL_PLUGINS_PATH}/live2d/live2d_core.cpp)
+endif()
+
 if(USE_FFMPEG)
     list(APPEND KRKRSDL_PLUGINS_SRC ${KRKRSDL_PLUGINS_PATH}/wuffmpeg.cpp)
 endif()

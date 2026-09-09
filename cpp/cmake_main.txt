@@ -108,6 +108,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)
 target_link_libraries(${PROJECT_NAME} PRIVATE android mediandk)
 # Android logcat (__android_log_print)
 target_link_libraries(${PROJECT_NAME} PRIVATE log)
+# Live2D Cubism Core（仅 arm64-v8a 预编译）
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_include_directories(${PROJECT_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CubismCore/include)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CubismCore/lib/android/arm64-v8a/libLive2DCubismCore.a)
+endif()
 # freetype is built with bzip2 + brotli; when built against a plain
 # vcpkg-installed tree via CMake's FindFreetype module, those transitive
 # static deps are not on the interface. Link them explicitly if present.

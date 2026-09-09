@@ -10,6 +10,7 @@
 #include "TVPScript.h"  // TVPExecuteExpression
 #include "TVPStorage.h" // TVPCreateStream
 #include "live2d/l2d_container.h"
+#include "live2d/live2d_core.h"
 
 #include <limits>
 #include <vector>
@@ -160,6 +161,44 @@ public:
         SetArrayResult(result);
         return TJS_S_OK;
     }
+#if defined(__aarch64__)
+    static tjs_error paramCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        SetIntResult(r, s ? s->core_.GetParameterCount() : 0);
+        return TJS_S_OK;
+    }
+    static tjs_error partCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        SetIntResult(r, s ? s->core_.GetPartCount() : 0);
+        return TJS_S_OK;
+    }
+    static tjs_error paramValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (r)
+            *r = (s && n > 0 && p && p[0]) ? (tjs_real)s->core_.GetParameterValue((tjs_int)p[0]->AsInteger())
+                                           : (tjs_real)0;
+        return TJS_S_OK;
+    }
+    static tjs_error setParamValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (s && n > 1 && p && p[0] && p[1])
+            s->core_.SetParameterValue((tjs_int)p[0]->AsInteger(), (float)p[1]->AsReal());
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+    static tjs_error paramInfoCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (r)
+        {
+            if (s && n > 0 && p && p[0])
+                *r = std::string(s->core_.GetParameterId((tjs_int)p[0]->AsInteger()));
+            else
+                *r = std::string("");
+        }
+        return TJS_S_OK;
+    }
+#endif
     static tjs_error cloneCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DModel*)
     {
         return CreateLive2DObject(result, TJS_N("new Live2DModel()"));
@@ -272,6 +311,28 @@ public:
                         break;
                     }
                 }
+#if defined(__aarch64__)
+                // 加载 moc3 到 Cubism Core 并输出统计（Phase 2c 验证点）
+                {
+                    const auto* moc = self ? c.FindMoc3() : nullptr;
+                    if (moc != nullptr)
+                    {
+                        if (self->core_.Load(moc->data(), moc->size()))
+                        {
+                            LIVE2D_LOG("Live2DModel.core id=%d params=%d parts=%d drawables=%d canvas=%.0fx%.0f ppu=%g",
+                                       self->modelId_, self->core_.GetParameterCount(),
+                                       self->core_.GetPartCount(), self->core_.GetDrawableCount(),
+                                       (double)self->core_.GetCanvasWidth(),
+                                       (double)self->core_.GetCanvasHeight(),
+                                       (double)self->core_.GetPixelsPerUnit());
+                        }
+                        else
+                        {
+                            LIVE2D_LOG("Live2DModel.core FAILED id=%d", self->modelId_);
+                        }
+                    }
+                }
+#endif
             }
             else
             {
@@ -288,6 +349,9 @@ public:
 
 private:
     int modelId_ = 0;
+#if defined(__aarch64__)
+    krkrsdl3::Live2DModelCore core_; // 模型实例（arm64 构建）
+#endif
 };
 
 NCB_REGISTER_CLASS(Live2DMatrix)
@@ -339,10 +403,19 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(stopMotion, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getCurrentMotions, &Live2DModel::emptyArrayCb, 0);
     NCB_METHOD_RAW_CALLBACK(isPlaying, &Live2DModel::falseCb, 0);
+    #if defined(__aarch64__)
+    NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::paramCountCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::paramInfoCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::paramValueCb, 0);
+    NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::setParamValueCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getPartCount, &Live2DModel::partCountCb, 0);
+#else
     NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::emptyStringCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::okCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getPartCount, &Live2DModel::zeroCb, 0);
+#endif
     NCB_METHOD_RAW_CALLBACK(setParameterType, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(setDiffParameterValue, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getDiffParameterValue, &Live2DModel::zeroCb, 0);
@@ -350,7 +423,6 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(addLipSyncId, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(canSync, &Live2DModel::falseCb, 0);
     NCB_METHOD_RAW_CALLBACK(sync, &Live2DModel::okCb, 0);
-    NCB_METHOD_RAW_CALLBACK(getPartCount, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartInfo, &Live2DModel::emptyStringCb, 0);
     NCB_METHOD_RAW_CALLBACK(setPart, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartValue, &Live2DModel::zeroCb, 0);

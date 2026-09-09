@@ -165,7 +165,7 @@
 
 | # | 问题 | 影响 | 应对 |
 |---|---|---|---|
-| 1 | Cubism Core 获取与授权：Core 预编译库/头文件不在公开仓库，仅 live2d.com 官网 SDK 下载（需接受 Live2D Open Software License；年营收 ≥1000 万日元企业需另行 Release License，本项目个人/小规模免费合规） | 合规 + 可获取性 | ①用户从 live2d.com 下载 "Cubism SDK for Native"（Android）并提供 zip；②或将下载的 Core/ 与已获的 Framework 源码一起 vendor 进 `third_party/`；③Core 缺位期间，先行落地不依赖 Core 的 .l2d 解包/KTX 上传 |
+| 1 | Cubism Core 获取与授权：~仅官网下载~ → **已解决**（用户提供 CubismSdkForNative-5-r.5，vendor 至 `third_party/CubismCore/`；LICENSE 已随附，个人/小规模合规） | 已关闭 | — |
 | 1b | Framework 源码已拿：`Live2D/CubismNativeFramework`（/tmp/nf，含 src/ + LICENSE.md），可随 Phase 2 直接 vendor | — | 已取得 |
 | 2 | ~游戏模型确认为 .moc3（原为 DLL 符号推断）~ → **已实测确认**：`live2d.xp3` 抽样 .l2d 内为 `MOC3` v4 + model3.json + motion3.json，无 v2 资产（2026-09-09） | 已关闭 | — |
 | 3 | PC 插件行为黑盒（无源码） | 接口细节可能偏离 | 用 Phase 0 日志 + 脚本字符串表枚举方法全集；必要时对 PK dll 做有限逆向（反编译核对方法语义） |
@@ -262,6 +262,26 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 - `ev_cg006_01.l2d`：12 条目，moc3=1 ktx=3 motion3=5 model3=1；3 张纹理全部 png→ktx OK ✓
 
 **备注**：`.model3.json`=12 字符、`.motion3.json`=13 字符（此前计数有误已修正）。.so 已重新部署。
+
+### Phase 2c — Cubism Core 接入与实例化（2026-09-09，SDK 已就位）
+
+**SDK**：用户提供 `CubismSdkForNative-5-r.5.zip`；vendor `Core/include/Live2DCubismCore.h` +
+`lib/android/arm64-v8a/libLive2DCubismCore.a`（静态库）+ Core LICENSE 至 `third_party/CubismCore/`；
+CMake 在 arm64-v8a 时链接并编译封装层（其他 ABI 自动跳过）。
+
+**改动**：
+| 文件 | 内容 |
+|---|---|
+| `cpp/plugins/live2d/live2d_core.{h,cpp}`（新增） | `krkrsdl3::Live2DModelCore`：moc3 → `csmReviveMocInPlace`（64B 对齐缓冲）+ `csmInitializeModelInPlace`（16B 对齐）→ 参数/Part/Drawable 查询、`Update()`、`ResetModel()`（参数回默认值）、画布信息 |
+| `cpp/plugins/krkrlive2d.cpp` | `Live2DModel` 持有 Core 实例：`load` 成功后加载 .moc3 并输出统计日志；`getParameterCount/getPartCount/getParameterValue/setParameterValue/getParameterInfo` 改为真实查询（arm64；其他 ABI 保持 no-op） |
+| `cpp/plugins/CMakeLists.txt` / `cpp/cmake_main.txt` | live2d_core.cpp arm64 门控 + 头文件目录 + 静态库链接 |
+
+**本地冒烟（macOS 链接官方 arm64 静态库，对真实游戏资源）**：
+- `cg_mv003_41.moc3`：Load=1，params=112 / parts=35 / drawables=91，canvas=**1920×1080** ppu=2000；drawable 与参数 id/值/范围均正常（ArtMesh*、ParamAngleX/EyesOpen…）
+- `ev_cg006_01.moc3`：params=35 / parts=49 / drawables=307，canvas=1920×1080 ppu=1080 ✓
+
+**待真机验证（部署 .so 后）**：logcat `krkrsdl3-live2d` 应输出 `Live2DModel.core id=N params=112 parts=35 drawables=91 canvas=1920x1080 ...`。
+**后续（Phase 3/4）**：drawable → DrawMesh 渲染、motion3.json 动画、KAG 集成。
 
 ---
 
