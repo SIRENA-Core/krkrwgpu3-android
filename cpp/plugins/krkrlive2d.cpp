@@ -1322,6 +1322,7 @@ namespace
 // pre-present 钩子：KAG 本帧合成完毕（背景+对话框已就绪）后、上屏前叠加 Live2D
 void Live2DPrePresentHook()
 {
+    ++krkrsdl3::g_l2dCompositeCount; // 诊断：门控 FBO0 截屏在 CG 场景触发
     Live2DModel* m = g_activeLive2D;
     if (m)
         Live2DModel::CompositeToScreen(m);

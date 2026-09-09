@@ -35,6 +35,7 @@ void TVPSetPrePresentHook(TVPPrePresentHook hook)
 {
     TVPPrePresentHookFn = hook;
 }
+int g_l2dCompositeCount = 0; // Live2D 插件合成帧计数（诊断门控）
 
 void TVPRequestPresent()
 {
@@ -1797,10 +1798,12 @@ void TVPRenderOnce(int winWidth, int winHeight)
             }
         }
 
-        // 诊断（一次性）：截取即将 swap 的 FBO0 内容，判定“drawSprite 是否画上”
+        // 诊断（一次性）：Live2D 合成 ≥3 帧（CG 场景已激活）后，截取即将 swap 的
+        // FBO0 内容，判定“drawSprite 是否画上”
         {
             static bool fboShot = false;
-            if (!fboShot && TVPGetRenderBackend() && TVPGetRenderBackend()->IsHardware())
+            if (!fboShot && krkrsdl3::g_l2dCompositeCount >= 3 && TVPGetRenderBackend() &&
+                TVPGetRenderBackend()->IsHardware())
             {
                 fboShot = true;
                 std::vector<uint8_t> px((size_t)winWidth * winHeight * 4);
