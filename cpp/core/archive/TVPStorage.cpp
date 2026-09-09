@@ -932,9 +932,14 @@ static tjs_uint TVPRebuildAutoPathTable()
                             // Build the value from the normalized archive prefix;
                             // otherwise a child such as common/override.tjs becomes
                             // "archive.xp3>maincommon/override.tjs".
-                            TVPAutoPathTable.Add(
-                                sname,
-                                arcname + TVPArchiveDelimiter + in_arc_name + subdir_prefix);
+                            // 已存在则不覆盖：auto path 按注册顺序遍历，先注册的
+                            // （patch.xp3 优先于 data.xp3）胜出，对齐原版 krkr2 的
+                            // "首个 wins" 补丁覆盖语义；否则后遍历的 data.xp3 会
+                            // 覆盖 patch.xp3 的汉化版脚本导致补丁失效。
+                            if (!TVPAutoPathTable.Find(sname))
+                                TVPAutoPathTable.Add(
+                                    sname,
+                                    arcname + TVPArchiveDelimiter + in_arc_name + subdir_prefix);
                             count++;
                         }
                         else
@@ -966,7 +971,9 @@ static tjs_uint TVPRebuildAutoPathTable()
             TVPStorageMediaManager.GetListAt(path, &lister);
             for (std::vector<ttstr>::iterator i = lister.list.begin(); i != lister.list.end(); i++)
             {
-                TVPAutoPathTable.Add(*i, path);
+                // 同归档分支：已存在则不覆盖，先注册者（补丁）胜出
+                if (!TVPAutoPathTable.Find(*i))
+                    TVPAutoPathTable.Add(*i, path);
                 count++;
             }
         }
