@@ -1278,6 +1278,38 @@ public:
             rb->SetBlendMode(0);
             rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
         }
+        // 诊断：合成结果落盘 PNG（首 2 帧）+ 像素统计，二分“合成错”还是“上屏错”
+        static int dbgFrames = 0;
+        if (dbgFrames < 2)
+        {
+            int dpitch = 0;
+            if (uint8_t* dpx = rb->LockTarget(g_screenTarget, dpitch))
+            {
+                size_t dopaque = 0, dlit = 0;
+                int dmaxA = 0;
+                for (size_t i = 0; i < (size_t)w * h; ++i)
+                {
+                    const uint8_t* c = dpx + i * 4;
+                    if (c[3] > (uint8_t)dmaxA)
+                        dmaxA = c[3];
+                    if (c[3] > 0)
+                    {
+                        ++dopaque;
+                        if (c[0] | c[1] | c[2])
+                            ++dlit;
+                    }
+                }
+                char path[160];
+                snprintf(path, sizeof(path),
+                         "/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_present_%d.png",
+                         dbgFrames);
+                SaveRGBA_Png(path, dpitch, w, h, dpx);
+                LIVE2D_LOG("Live2DModel.present dbg[%d] opaque=%zu lit=%zu maxA=%d", dbgFrames,
+                           dopaque, dlit, dmaxA);
+                rb->UnlockTarget(g_screenTarget);
+                ++dbgFrames;
+            }
+        }
         LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (hooked=%d)", self ? "model" : "cached", w,
                    h, (int)(spr->texture.swTexture == ourTex));
     }
