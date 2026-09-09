@@ -291,7 +291,8 @@ NCB_REGISTER_CLASS(FlashPlayer) {
 // global.FBFSteam 保持 null，随后 MainWindow.tjs 的
 // `if (FBFSteam != void)`（null != void 在 TJS 中为真）会触发
 // FBFSteam.GetUserLanguage() 对 null 解引用 -> 致命弹窗。
-// GetUserLanguage 返回 0（English 分支），解锁与回调安全跳过。
+// GetUserLanguage 返回 1（Japanese 分支，游戏内 FBFSetLanguage(1)），
+// 解锁与回调安全跳过。
 // ----------------------------------------------------------------
 #undef NCB_MODULE_NAME
 #define NCB_MODULE_NAME TJS_N("FBFSteamPlugin.dll")
@@ -301,7 +302,7 @@ public:
     void RunCallBacks() {}
     void ShutDownSteamAPI() {}
     void UnlockAchievement(tjs_int) {}
-    tjs_int GetUserLanguage() const { return 0; }
+    tjs_int GetUserLanguage() const { return 1; }
 };
 
 NCB_REGISTER_CLASS(CFBFSteam) {
