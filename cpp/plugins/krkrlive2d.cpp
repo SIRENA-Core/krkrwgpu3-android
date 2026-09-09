@@ -1169,14 +1169,24 @@ public:
             return;
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb)
+        {
+            LIVE2D_LOG("Live2DModel.composite: no backend");
             return;
+        }
         TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
         if (!spr)
+        {
+            LIVE2D_LOG("Live2DModel.composite: no current sprite");
             return;
+        }
         const int w = (int)self->core_.GetCanvasWidth();
         const int h = (int)self->core_.GetCanvasHeight();
         if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
+        {
+            LIVE2D_LOG("Live2DModel.composite: bad canvas %dx%d dc=%d", w, h,
+                       self->core_.GetDrawableCount());
             return;
+        }
         self->core_.Update();
 
         if (!self->screenTarget_ || self->screenTargetW_ != w || self->screenTargetH_ != h)
@@ -1202,18 +1212,34 @@ public:
         }
         const int drew = self->DrawMeshesInto(rb, self->screenTarget_, w, h);
 
-        // 把合成结果作为窗口贴图上屏
-        void* t = rb->GetTargetTexture(self->screenTarget_);
-        if (t)
+        // 回读 → 缩放到 sprite 尺寸 → 原地更新 sprite 自有纹理（不替换句柄，无双重释放）
+        int pitch = 0;
+        if (uint8_t* px = rb->LockTarget(self->screenTarget_, pitch))
         {
-            spr->texture.swTexture = t;
-            spr->width = w;
-            spr->height = h;
-            spr->isVisible = true;
-            spr->borrowedTexture = true; // 纹理属于持久 target，不由 sprite 销毁
+            const int sw = spr->width > 0 ? spr->width : w;
+            const int sh = spr->height > 0 ? spr->height : h;
+            if (sw == w && sh == h && pitch == w * 4)
+            {
+                krkrsdl3::TVPUpdateTexture(spr, px, w, h, pitch, 0, 0, w, h);
+            }
+            else
+            {
+                std::vector<uint8_t> scaled((size_t)sw * sh * 4);
+                for (int y = 0; y < sh; ++y)
+                {
+                    const int sy = std::min(h - 1, y * h / sh);
+                    for (int x = 0; x < sw; ++x)
+                    {
+                        const int sx = std::min(w - 1, x * w / sw);
+                        memcpy(&scaled[((size_t)y * sw + x) * 4], px + sy * pitch + sx * 4, 4);
+                    }
+                }
+                krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
+            }
+            rb->UnlockTarget(self->screenTarget_);
+            LIVE2D_LOG("Live2DModel.composite id=%d drew=%d -> %dx%d", self->modelId_, drew, sw,
+                       sh);
         }
-        LIVE2D_LOG("Live2DModel.composite id=%d drew=%d w=%dx%d", self->modelId_, drew, w, h);
-        krkrsdl3::TVPRequestPresent();
     }
 #endif
 };
@@ -1225,7 +1251,10 @@ bool Live2DCompositeToScreen()
 {
     Live2DModel* m = g_activeLive2D;
     if (!m)
+    {
+        LIVE2D_LOG("Live2DCompositeToScreen: no active model (g_activeLive2D==null)");
         return false;
+    }
     Live2DModel::CompositeToScreen(m);
     return true;
 }
