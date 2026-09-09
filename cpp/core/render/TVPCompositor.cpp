@@ -1319,6 +1319,36 @@ public:
         Textures.push_back(texture);
         return texture;
     }
+    void* CreateETC2Texture(int width, int height, int mipLevels, const uint8_t* data) override
+    {
+        // GL_COMPRESSED_RGB8_ETC2（0x8e8c）是 GLES3 核心格式；ETC2 4bpp 块编码，
+        // 每 4x4 块 8 字节，各 mip 依次排列（KTX1 布局，4 字节对齐天然满足）。
+        if (!data || width <= 0 || height <= 0 || mipLevels <= 0)
+            return nullptr;
+        auto* texture = new Texture();
+        texture->width = width;
+        texture->height = height;
+        glGenTextures(1, &texture->id);
+        glBindTexture(GL_TEXTURE_2D, texture->id);
+        const uint8_t* p = data;
+        int w = width;
+        int h = height;
+        for (int level = 0; level < mipLevels; ++level)
+        {
+            const size_t levelSize = (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8;
+            glCompressedTexImage2D(GL_TEXTURE_2D, level, 0x8e8c, w, h, 0,
+                                   (GLsizei)levelSize, p);
+            p += levelSize;
+            w = std::max(1, w / 2);
+            h = std::max(1, h / 2);
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        Textures.push_back(texture);
+        return texture;
+    }
     void UpdateTexture(void* handle, const uint8_t* pixels, int width, int height, int pitch) override
     {
         Texture* texture = FindTexture(handle);

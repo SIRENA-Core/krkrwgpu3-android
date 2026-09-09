@@ -233,6 +233,22 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 
 **成果**：素材确认部分完成（ZIP 容器结构、ETC2 KTX 贴图、model3.json png→ktx 映射、36 模型完整清单），详见 §四 Phase 1 与附录 A。测试床（最小复现 demo 脚本）待 Phase 2 落地时一并建立。
 
+### Phase 2a — SDK 无关基础层（2026-09-09）
+
+**完成改动**（不依赖 Cubism Core，先行落地并已编译部署）：
+| 文件 | 内容 |
+|---|---|
+| `cpp/plugins/live2d/l2d_container.{h,cpp}`（新增） | `.l2d` zip 极简解析（Central Directory + raw deflate）+ KTX1 头解析（internalFormat/尺寸/mip），独立于 Core 可编译 |
+| `cpp/core/render/TVPCompositor.h/.cpp` | `iTVPRenderBackend` 新增 `CreateETC2Texture()`（默认 nullptr 不支持）；GL 后端实现 ETC2 多 mip `glCompressedTexImage2D` 直传（GLES3 核心格式 0x8e8c，扫描线自动 4 字节对齐） |
+| `cpp/plugins/krkrlive2d.cpp` | `Live2DModel.load` 不再纯 no-op：读 .l2d 后解析容器并输出摘要日志（`krkrsdl3-live2d`：entries/moc3/ktx/motion3 计数 + 首个 KTX 格式）——Core 到位前即可真机验证容器层 |
+| `cpp/plugins/CMakeLists.txt` | 加入 l2d_container.cpp |
+
+**构建与部署**：ninja 编译通过（18 目标）；.so 部署至 TyranorNext jniLibs。
+
+**验证预期（随 Phase 0 一起）**：logcat `krkrsdl3-live2d` 应输出 `container id=N entries=5 moc3=1 ktx=1 motion3=3` 及 `ktx ... internalFormat=0x8e8c 4096x4096 mips=2`。
+
+**待办（依赖 Cubism Core SDK）**：Core 实例化（csmReviveMocInPlace/csmInstantiateModel）、model3.json 解析、motion/exp 播放、drawable → DrawMesh 渲染（Phase 2b~4）。
+
 ---
 
 ## 附录 A：live2d.xp3 模型清单（2026-09-09 实测）

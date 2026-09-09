@@ -9,6 +9,7 @@
 #include "TVPSystem.h"  // TVPAddLog
 #include "TVPScript.h"  // TVPExecuteExpression
 #include "TVPStorage.h" // TVPCreateStream
+#include "live2d/l2d_container.h"
 
 #include <limits>
 #include <vector>
@@ -199,8 +200,45 @@ public:
         std::vector<unsigned char> bytes;
         if (self && LoadStorageBytes(storage, bytes))
         {
-            LIVE2D_LOG("Live2DModel.load id=%d storage=%s bytes=%zu (Phase0 no-op)",
+            LIVE2D_LOG("Live2DModel.load id=%d storage=%s bytes=%zu",
                        self->modelId_, storage.AsStdString().c_str(), bytes.size());
+            // Phase 2 容器验证：解析 .l2d（zip）并输出内容摘要（Core 接入前即可真机验证）
+            krkrsdl3::Live2DContainer c;
+            if (c.Load(bytes.data(), bytes.size()))
+            {
+                int moc = 0, ktx = 0, mtn = 0;
+                for (const auto& kv : c.entries)
+                {
+                    const std::string& n = kv.first;
+                    if (n.size() >= 5 && n.compare(n.size() - 5, 5, ".moc3") == 0)
+                        moc++;
+                    else if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".ktx") == 0)
+                        ktx++;
+                    else if (n.size() >= 17 && n.compare(n.size() - 17, 17, ".motion3.json") == 0)
+                        mtn++;
+                }
+                LIVE2D_LOG("Live2DModel.container id=%d entries=%zu moc3=%d ktx=%d motion3=%d",
+                           self->modelId_, c.entries.size(), moc, ktx, mtn);
+                // 第一个 KTX 的格式
+                for (const auto& kv : c.entries)
+                {
+                    if (kv.first.size() >= 4 && kv.first.compare(kv.first.size() - 4, 4, ".ktx") == 0)
+                    {
+                        krkrsdl3::Live2DContainer::KTXInfo ki;
+                        if (krkrsdl3::Live2DContainer::ParseKTX1(kv.second.data(), kv.second.size(), ki))
+                        {
+                            LIVE2D_LOG("  ktx %s internalFormat=0x%x %ux%u mips=%u",
+                                       kv.first.c_str(), ki.internalFormat, ki.pixelWidth,
+                                       ki.pixelHeight, ki.mipLevels);
+                        }
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                LIVE2D_LOG("Live2DModel.container parse FAILED for %s", storage.AsStdString().c_str());
+            }
         }
         else
         {

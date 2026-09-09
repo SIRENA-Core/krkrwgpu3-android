@@ -26,6 +26,7 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/dummyPluginStubs.cpp
     ${KRKRSDL_PLUGINS_PATH}/krkrgles.cpp
     ${KRKRSDL_PLUGINS_PATH}/krkrlive2d.cpp
+    ${KRKRSDL_PLUGINS_PATH}/live2d/l2d_container.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D_reg.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/D3DEmotePlayer.cpp

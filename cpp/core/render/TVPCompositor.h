@@ -72,6 +72,19 @@ public:
                                int height,
                                int pitch) = 0;
     virtual void DestroyTexture(void* texture) = 0;
+    // ETC2 压缩贴图上传（Live2D KTX 用）：data 为 KTX1 纹理体（各 mip 4 字节对齐，
+    // 依次为 mip0..mipN-1，ETC2 4bpp 块编码）。不支持时返回 nullptr（调用方可软件解压）。
+    virtual void* CreateETC2Texture(int width,
+                                    int height,
+                                    int mipLevels,
+                                    const uint8_t* data)
+    {
+        (void)width;
+        (void)height;
+        (void)mipLevels;
+        (void)data;
+        return nullptr;
+    }
     // 读取一般贴图像素（SW=CPU 缓冲零拷贝；GPU 后端返回 nullptr，GPU 走别名路径）
     virtual uint8_t* LockTexture(void* texture, int& pitch) { return nullptr; }
 
