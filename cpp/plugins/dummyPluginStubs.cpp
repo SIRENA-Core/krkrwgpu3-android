@@ -67,10 +67,6 @@ REGISTER_EMPTY_PLUGIN(m2vdec, m2vdec);
 REGISTER_EMPTY_PLUGIN(version, version);
 
 #undef NCB_MODULE_NAME
-#define NCB_MODULE_NAME TJS_N("krkrgles.dll")
-REGISTER_EMPTY_PLUGIN(krkrgles, krkrgles);
-
-#undef NCB_MODULE_NAME
 #define NCB_MODULE_NAME TJS_N("drawdevice.dll")
 REGISTER_EMPTY_PLUGIN(drawdevice, drawdevice);
 

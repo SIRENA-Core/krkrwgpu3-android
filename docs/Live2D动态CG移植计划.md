@@ -203,3 +203,25 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 - 每个 Phase 独立提交、独立验证，可随时合入/回滚；Phase 0 为最短可交付单元，建议最先落地。
 - 执行记录追加到本文档（沿用《AetherKiri插件移植计划.md》的"执行记录"格式）。
 - 游戏侧资料（live2d.xp3 抽样、模型清单）按 Phase 1 需要从设备 adb 拉取。
+
+---
+
+## 九、执行记录
+
+### Phase 0 — 插件类注册兼容层（2026-09-09）
+
+**完成改动**：
+| 文件 | 内容 |
+|---|---|
+| `cpp/plugins/krkrlive2d.cpp`（新增） | 注册 `krkrlive2d.dll`：Live2DModel（62 个方法 + device 属性）/Live2DDevice/Live2DMatrix，no-op 实现；load 读取存储并记日志（`krkrsdl3-live2d` tag） |
+| `cpp/plugins/krkrgles.cpp`（新增） | 注册 `krkrgles.dll`：GLESModule/GLESAdaptor/OGLDrawDevice，方法面对齐 AetherKiri；createModel/createDevice/createMatrix 经 `new Live2DModel()` 等表达式创建（需 krkrlive2d 模块已注册） |
+| `cpp/plugins/dummyPluginStubs.cpp` | 移除 `krkrgles` 空壳注册（避免模块名冲突） |
+| `cpp/plugins/CMakeLists.txt` | 加入 krkrgles.cpp / krkrlive2d.cpp |
+
+**构建与部署**：`out/android-arm64` ninja 编译通过（NDK 27.1）；libkrkrsdl3.so（28MB）部署至 TyranorNext `engine/src/main/jniLibs/arm64-v8a/`。
+
+**修复项**：`StorageIntf.h` 不存在 → 换 `TVPStorage.h`（TVPCreateStream 声明处）。
+
+**待用户验证**（= §2.1 Phase 0 验收）：
+- yanyun6krkr 动态 CG 场景：不再出现 `CALLD on void` / MemberNotFound 弹窗；可正常存/读档；CG 仍黑屏（预期）；日志应出现 `LoadModule(krkrlive2d.dll)` 与 `krkrsdl3-live2d` 的 load/render 记录。
+- 回归：M2 / DRACU-RIOT / 7days 冒烟。
