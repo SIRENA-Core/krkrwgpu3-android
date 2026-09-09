@@ -1243,8 +1243,8 @@ public:
 
         rb->SetTarget(g_screenTarget);
         rb->ClearTarget(true);
-        // 先画本帧合成器输出（背景+对话框；用原始纹理，句柄可能已被我们交换）
-        void* src = g_originalSpriteTexture ? g_originalSpriteTexture : spr->texture.swTexture;
+        // 先画本帧合成器输出（背景+对话框；此刻合成器已完成本帧，纹理即最新场景）
+        void* src = spr->texture.swTexture;
         if (src)
         {
             const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
@@ -1264,26 +1264,34 @@ public:
             rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
         }
 
-        // 零拷贝：sprite 贴图句柄指向合成目标纹理（同一持久 target，句柄不变）
-        void* t = rb->GetTargetTexture(g_screenTarget);
-        if (t)
+        // 回读 → 原地更新 sprite 自有纹理（不替换句柄；pre-present 时机无竞争）
+        int pitch = 0;
+        if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
         {
-            if (spr->texture.swTexture != t)
+            const int sw = spr->width > 0 ? spr->width : w;
+            const int sh = spr->height > 0 ? spr->height : h;
+            if (sw == w && sh == h && pitch == w * 4)
             {
-                if (!g_hookedSprite)
-                {
-                    g_originalSpriteTexture = spr->texture.swTexture;
-                    g_originalSpriteW = spr->width;
-                    g_originalSpriteH = spr->height;
-                    g_hookedSprite = spr;
-                }
-                spr->texture.swTexture = t;
-                spr->width = w;
-                spr->height = h;
-                spr->isVisible = true;
+                krkrsdl3::TVPUpdateTexture(spr, px, w, h, pitch, 0, 0, w, h);
             }
+            else
+            {
+                std::vector<uint8_t> scaled((size_t)sw * sh * 4);
+                for (int y = 0; y < sh; ++y)
+                {
+                    const int sy = std::min(h - 1, y * h / sh);
+                    for (int x = 0; x < sw; ++x)
+                    {
+                        const int sx = std::min(w - 1, x * w / sw);
+                        memcpy(&scaled[((size_t)y * sw + x) * 4], px + (size_t)sy * pitch + sx * 4,
+                               4);
+                    }
+                }
+                krkrsdl3::TVPUpdateTexture(spr, scaled.data(), sw, sh, sw * 4, 0, 0, sw, sh);
+            }
+            rb->UnlockTarget(g_screenTarget);
             LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (spr %dx%d)",
-                       self ? "model" : "cached", w, h, spr->width, spr->height);
+                       self ? "model" : "cached", w, h, sw, sh);
         }
     }
 #endif
