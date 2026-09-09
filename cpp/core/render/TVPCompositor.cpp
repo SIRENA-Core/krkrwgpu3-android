@@ -1,4 +1,9 @@
 #include "tjsCommHead.h"
+
+#ifdef _KRKRSDL3_ANDROID
+#include <android/log.h>
+#endif
+
 #include "TVPCompositor.h"
 
 #ifdef _KRKRSDL3_GL
