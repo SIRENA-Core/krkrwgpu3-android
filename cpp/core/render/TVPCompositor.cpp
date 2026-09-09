@@ -1322,29 +1322,29 @@ public:
     void* CreateETC2Texture(int width, int height, int mipLevels, const uint8_t* data) override
     {
         // GL_COMPRESSED_RGB8_ETC2（0x8e8c）是 GLES3 核心格式；ETC2 4bpp 块编码，
-        // 每 4x4 块 8 字节，各 mip 依次排列（KTX1 布局，4 字节对齐天然满足）。
-        if (!data || width <= 0 || height <= 0 || mipLevels <= 0)
+        // 每 4x4 块 8 字节。只上传 mip0 + GL_LINEAR（不依赖 mip 链完整，
+        // 规避 KTX 体层级布局与理论体积不一致导致的采样黑屏）。
+        if (!data || width <= 0 || height <= 0)
             return nullptr;
+        const size_t level0Size = (size_t)((width + 3) / 4) * ((height + 3) / 4) * 8;
         auto* texture = new Texture();
         texture->width = width;
         texture->height = height;
         glGenTextures(1, &texture->id);
         glBindTexture(GL_TEXTURE_2D, texture->id);
-        const uint8_t* p = data;
-        int w = width;
-        int h = height;
-        for (int level = 0; level < mipLevels; ++level)
+        glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8e8c, width, height, 0,
+                               (GLsizei)level0Size, data);
+#ifdef _KRKRSDL3_ANDROID
+        if (const GLenum err = glGetError())
         {
-            const size_t levelSize = (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8;
-            glCompressedTexImage2D(GL_TEXTURE_2D, level, 0x8e8c, w, h, 0,
-                                   (GLsizei)levelSize, p);
-            p += levelSize;
-            w = std::max(1, w / 2);
-            h = std::max(1, h / 2);
+            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-gles",
+                                "ETC2 upload err=0x%x w=%d h=%d size=%zu", err, width, height,
+                                level0Size);
         }
+#endif
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipLevels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         Textures.push_back(texture);
         return texture;
