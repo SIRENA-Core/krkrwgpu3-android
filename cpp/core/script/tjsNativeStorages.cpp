@@ -5,6 +5,11 @@
 #include "TVPMsg.h"
 #include "Platform.h"
 #include "TextStream.h"
+#include "PlatformFile.h" // TVPGetLocalFileListAt
+#include "tjsArray.h"     // TJSCreateArrayObject / tTJSArrayNI
+
+#include <functional>
+#include <vector>
 
 //---------------------------------------------------------------------------
 // tTJSNC_Storages
@@ -170,6 +175,178 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ setTextEncoding)
     return TJS_S_OK;
 }
 TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ setTextEncoding)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ addAutoPathRecursive)
+{
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+
+    ttstr path = *param[0];
+
+    // 递归收集子目录与 *xp3/归档，并注册到 auto path
+    std::function<void(const ttstr&)> recursiveAdd = [&](const ttstr& dir) {
+        std::vector<ttstr> subdirs;
+        std::vector<ttstr> archives;
+        try
+        {
+            TVPGetLocalFileListAt(dir,
+                                  [&](const ttstr& name, tTVPLocalFileInfo* info) {
+                                      if (info->Mode & S_IFDIR)
+                                          subdirs.push_back(name);
+                                      else if (info->Mode & S_IFREG)
+                                          archives.push_back(name);
+                                  });
+        }
+        catch (...)
+        {
+            return;
+        }
+        // 目录本身加入 auto path（TVPAddAutoPath 要求以 '/'|'>' 结尾）
+        try
+        {
+            TVPAddAutoPath(dir);
+        }
+        catch (...)
+        {
+        }
+        for (const auto& a : archives)
+        {
+            ttstr lower = a;
+            lower.ToLowerCase();
+            bool isXp3 = lower.GetLen() >= 4 &&
+                         TJS_strcmp(lower.c_str() + lower.GetLen() - 4, TJS_N(".xp3")) == 0;
+            if (isXp3)
+            {
+                try
+                {
+                    TVPAddAutoPath(dir + a + TVPArchiveDelimiter);
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        for (const auto& d : subdirs)
+        {
+            ttstr sub = dir + d;
+            if (sub.GetLastChar() != TJS_N('/'))
+                sub += TJS_N('/');
+            recursiveAdd(sub);
+        }
+    };
+
+    if (path.GetLastChar() != TJS_N('/'))
+        path += TJS_N('/');
+    recursiveAdd(path);
+
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ addAutoPathRecursive)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ dirlist)
+{
+    // 标准 krkr 签名：
+    //   dirlist(name, filename_mode=true, recursion=true, mask, dir_mode=false)
+    // 返回 String 数组；recursion 时子目录文件带相对前缀。
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+
+    ttstr name = *param[0];
+    bool filenameMode = numparams >= 2 && param[1]->Type() != tvtVoid
+                            ? param[1]->operator bool()
+                            : true;
+    bool recursion = numparams >= 3 && param[2]->Type() != tvtVoid
+                         ? param[2]->operator bool()
+                         : true;
+    ttstr mask = numparams >= 4 && param[3]->Type() != tvtVoid ? ttstr(*param[3]) : ttstr();
+    bool dirMode = numparams >= 5 && param[4]->Type() != tvtVoid
+                       ? param[4]->operator bool()
+                       : false;
+
+    if (name.GetLastChar() != TJS_N('/'))
+        name += TJS_N('/');
+
+    // 简单通配符匹配（* ?）
+    auto matchMask = [](const ttstr& fname, const ttstr& pat) -> bool {
+        if (pat.IsEmpty())
+            return true;
+        const tjs_char* f = fname.c_str();
+        const tjs_char* p = pat.c_str();
+        // 支持 * 与 ? 的递归回溯匹配
+        struct M
+        {
+            static bool go(const tjs_char* f, const tjs_char* p)
+            {
+                if (*p == TJS_N('\0'))
+                    return *f == TJS_N('\0');
+                if (*p == TJS_N('*'))
+                {
+                    while (*f)
+                        if (go(f++, p + 1))
+                            return true;
+                    return go(f, p + 1);
+                }
+                if (*f == TJS_N('\0'))
+                    return false;
+                if (*p == TJS_N('?') || *p == *f)
+                    return go(f + 1, p + 1);
+                return false;
+            }
+        };
+        return M::go(f, p);
+    };
+
+    iTJSDispatch2* array = TJSCreateArrayObject();
+    tTJSArrayNI* ni;
+    array->NativeInstanceSupport(TJS_NIS_GETINSTANCE, TJSGetArrayClassID(),
+                                 (iTJSNativeInstance**)&ni);
+
+    try
+    {
+        std::function<void(const ttstr&)> listDir = [&](const ttstr& dir) {
+            std::vector<std::pair<ttstr, bool>> entries; // name, isDir
+            try
+            {
+                TVPGetLocalFileListAt(dir,
+                                      [&](const ttstr& nm, tTVPLocalFileInfo* info) {
+                                          bool isDir = (info->Mode & S_IFDIR) != 0;
+                                          entries.emplace_back(nm, isDir);
+                                      });
+            }
+            catch (...)
+            {
+                return;
+            }
+            for (const auto& e : entries)
+            {
+                if (e.second)
+                {
+                    if (dirMode)
+                    {
+                        ttstr sub = filenameMode ? e.first : dir + e.first;
+                        ni->Items.emplace_back(sub);
+                    }
+                    if (recursion)
+                        listDir(dir + e.first + TJS_N('/'));
+                }
+                else if (matchMask(e.first, mask))
+                {
+                    ni->Items.emplace_back(filenameMode ? e.first : dir + e.first);
+                }
+            }
+        };
+        listDir(name);
+        *result = tTJSVariant(array, array);
+    }
+    catch (...)
+    {
+        array->Release();
+        throw;
+    }
+    array->Release();
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ dirlist)
 //----------------------------------------------------------------------
 TJS_END_NATIVE_MEMBERS
 }

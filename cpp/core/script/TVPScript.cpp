@@ -1231,11 +1231,14 @@ static bool TVPTryStartupFromArchives()
     for (const std::string& xp3 : xp3s)
     {
         ttstr arcPath = nativeDir + ttstr(xp3);
-        // 仅处理含 startup.tjs 的归档
+        // 总是注册为 auto path（file://<native>.xp3>），使归档内文件可按名搜索。
+        // 汉化补丁（patch.xp3/patch2.xp3）通常不含 startup.tjs，仅覆盖脚本与
+        // 文本资源；若仅对含 startup.tjs 的归档挂载，补丁会被整个跳过导致
+        // 汉化失效（如 yanyun6krkr）。
+        TVPAddAutoPath(TJS_N("file://") + arcPath + TVPArchiveDelimiter);
+        // 仅含 startup.tjs 的归档才作为启动候选
         if (TVPCheckArchive(arcPath) != 1)
             continue;
-        // 注册为 auto path（file://<native>.xp3>），使归档内文件可按名搜索
-        TVPAddAutoPath(TJS_N("file://") + arcPath + TVPArchiveDelimiter);
         try
         {
             TVPExecuteStorage(TVPStartupScriptName);
