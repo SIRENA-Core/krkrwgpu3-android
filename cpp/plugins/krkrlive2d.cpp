@@ -189,13 +189,39 @@ public:
     }
     static tjs_error paramInfoCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
-        if (r)
-        {
-            if (s && n > 0 && p && p[0])
-                *r = std::string(s->core_.GetParameterId((tjs_int)p[0]->AsInteger()));
-            else
-                *r = std::string("");
-        }
+        // PC 版 getParameterInfo 返回 {id:..., name:...} 字典（游戏脚本访问 .id/.name）
+        if (!r)
+            return TJS_S_OK;
+        iTJSDispatch2* obj = TJSCreateDictionaryObject();
+        tTJSVariant vobj(obj, obj);
+        const char* id = (s && n > 0 && p && p[0])
+                             ? s->core_.GetParameterId((tjs_int)p[0]->AsInteger())
+                             : "";
+        ttstr sid(std::string(id));
+        tTJSVariant vid(sid);
+        obj->PropSet(TJS_MEMBERENSURE, TJS_N("id"), nullptr, &vid, obj);
+        tTJSVariant vname(sid);
+        obj->PropSet(TJS_MEMBERENSURE, TJS_N("name"), nullptr, &vname, obj);
+        *r = vobj;
+        obj->Release();
+        return TJS_S_OK;
+    }
+    static tjs_error partInfoCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (!r)
+            return TJS_S_OK;
+        iTJSDispatch2* obj = TJSCreateDictionaryObject();
+        tTJSVariant vobj(obj, obj);
+        const char* id = (s && n > 0 && p && p[0])
+                             ? s->core_.GetPartId((tjs_int)p[0]->AsInteger())
+                             : "";
+        ttstr sid(std::string(id));
+        tTJSVariant vid(sid);
+        obj->PropSet(TJS_MEMBERENSURE, TJS_N("id"), nullptr, &vid, obj);
+        tTJSVariant vname(sid);
+        obj->PropSet(TJS_MEMBERENSURE, TJS_N("name"), nullptr, &vname, obj);
+        *r = vobj;
+        obj->Release();
         return TJS_S_OK;
     }
 #endif
@@ -235,7 +261,18 @@ public:
     static tjs_error progressCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DModel* self)
     {
         if (self)
+        {
+#if defined(__aarch64__)
+            self->core_.Update(); // 每帧按当前参数重算几何（Phase 3 渲染的数据源）
+            if (++self->updateCount_ % 150 == 0)
+            {
+                LIVE2D_LOG("Live2DModel.progress id=%d frame=%d", self->modelId_,
+                           (int)self->updateCount_);
+            }
+#else
             LIVE2D_LOG("Live2DModel.progress id=%d", self->modelId_);
+#endif
+        }
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
@@ -351,6 +388,7 @@ private:
     int modelId_ = 0;
 #if defined(__aarch64__)
     krkrsdl3::Live2DModelCore core_; // 模型实例（arm64 构建）
+    int updateCount_ = 0;            // progress() 驱动帧计数
 #endif
 };
 
@@ -409,6 +447,7 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::paramValueCb, 0);
     NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::setParamValueCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartCount, &Live2DModel::partCountCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getPartInfo, &Live2DModel::partInfoCb, 0);
 #else
     NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::emptyStringCb, 0);
@@ -423,7 +462,6 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(addLipSyncId, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(canSync, &Live2DModel::falseCb, 0);
     NCB_METHOD_RAW_CALLBACK(sync, &Live2DModel::okCb, 0);
-    NCB_METHOD_RAW_CALLBACK(getPartInfo, &Live2DModel::emptyStringCb, 0);
     NCB_METHOD_RAW_CALLBACK(setPart, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartValue, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(setPartValue, &Live2DModel::okCb, 0);
