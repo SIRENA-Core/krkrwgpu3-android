@@ -614,7 +614,8 @@ public:
                   const uint16_t* indices,
                   int indexCount,
                   void* handle,
-                  float opacity) override
+                  float opacity,
+                  const float* colorModulation = nullptr) override
     {
         if (SkipDraw || !CurrentTarget || !vertices || !indices || vertexCount <= 0 ||
             indexCount <= 0)
@@ -638,6 +639,8 @@ public:
                                   (uint8_t)(UniformColor[1] * 255),
                                   (uint8_t)(UniformColor[2] * 255),
                                   (uint8_t)(UniformColor[3] * 255)};
+        const float whiteModulation[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        const float* modulation = colorModulation ? colorModulation : whiteModulation;
 
         for (int idx = 0; idx + 2 < indexCount; idx += 3)
         {
@@ -713,8 +716,12 @@ public:
                         ty = std::max(0, std::min(ty, texH_1));
                         if (!maskRow || ((maskRow[px] >> 24) & 0xFF) >= 128)
                         {
-                            row[px] = BlendPixels(texData[(size_t)ty * texW + tx], row[px],
-                                                  BlendMode, opacity, uniformColor);
+                            ColorRGBA src = texData[(size_t)ty * texW + tx];
+                            src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
+                            src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
+                            src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);
+                            src.a = static_cast<uint8_t>(src.a * modulation[3] + 0.5f);
+                            row[px] = BlendPixels(src, row[px], BlendMode, opacity, uniformColor);
                         }
                     }
                     f01_row += df01_dx;
@@ -822,6 +829,7 @@ uniform sampler2D maskTexture;
 uniform float opa;
 uniform bool enableColor;
 uniform vec4 uniformColor;
+uniform vec4 colorModulation;
 void main()
 {
     vec4 maskColor = vec4(1.0f);
@@ -838,6 +846,7 @@ void main()
         {
             color = vec4(uniformColor.xyz, uniformColor.a * color.a);
         }
+        color *= colorModulation;
         color.a = color.a * opa;
         FragColor = vec4(color.rgba);
     }
@@ -865,6 +874,7 @@ uniform sampler2D maskTexture;
 uniform float opa;
 uniform bool enableColor;
 uniform vec4 uniformColor;
+uniform vec4 colorModulation;
 void main()
 {
     vec4 maskColor = vec4(1.0);
@@ -881,6 +891,7 @@ void main()
         {
             color = vec4(uniformColor.xyz, uniformColor.a * color.a);
         }
+        color *= colorModulation;
         color.a = color.a * opa;
         gl_FragColor = color;
     }
@@ -979,6 +990,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     GLint MeshLocEnableColor = -1;
     GLint MeshLocOpa = -1;
     GLint MeshLocUniformColor = -1;
+    GLint MeshLocColorModulation = -1;
     GLint MeshLocViewportSize = -1;
     GLint LayerLocTexture = -1;
     GLint LayerLocMethod = -1;
@@ -1042,6 +1054,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         MeshLocEnableColor = glGetUniformLocation(prog, "enableColor");
         MeshLocOpa = glGetUniformLocation(prog, "opa");
         MeshLocUniformColor = glGetUniformLocation(prog, "uniformColor");
+        MeshLocColorModulation = glGetUniformLocation(prog, "colorModulation");
         MeshLocViewportSize = glGetUniformLocation(prog, "viewportSize");
         MeshProgram = prog;
         return true;
@@ -1369,7 +1382,8 @@ public:
                   const uint16_t* indices,
                   int indexCount,
                   void* handle,
-                  float opacity) override
+                  float opacity,
+                  const float* colorModulation = nullptr) override
     {
         if (SkipDraw || !CurrentTarget || !vertices || !indices || vertexCount <= 0 ||
             indexCount <= 0)
@@ -1423,6 +1437,10 @@ public:
         glUniform1i(MeshLocEnableColor, EnableColor ? GL_TRUE : GL_FALSE);
         glUniform4f(MeshLocUniformColor, UniformColor[0], UniformColor[1], UniformColor[2],
                     UniformColor[3]);
+        const float whiteModulation[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        const float* modulation = colorModulation ? colorModulation : whiteModulation;
+        glUniform4f(MeshLocColorModulation, modulation[0], modulation[1], modulation[2],
+                    modulation[3]);
         glUniform2f(MeshLocViewportSize, (float)CurrentTarget->width, (float)CurrentTarget->height);
         if (MaskTarget)
         {

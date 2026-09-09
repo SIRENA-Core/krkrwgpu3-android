@@ -791,6 +791,7 @@ void emotenoderef::draw(krkrsdl3::iTVPRenderBackend* renderer, void* target, emo
         totalOpa *= renderMethod.at(i).opa;
 
     float uniformColor[4] = {0, 0, 0, 0};
+    float colorModulation[4] = {1, 1, 1, 1};
     if (currbm == 21 && frame)
     {
         uniformColor[0] = ((frame->color) & 0xFF) / 255.0f;
@@ -798,12 +799,23 @@ void emotenoderef::draw(krkrsdl3::iTVPRenderBackend* renderer, void* target, emo
         uniformColor[2] = ((frame->color >> 16) & 0xFF) / 255.0f;
         uniformColor[3] = ((frame->color >> 24) & 0xFF) / 255.0f;
     }
+    else if (frame && frame->hasColor && static_cast<uint32_t>(frame->color) != 0xff808080u)
+    {
+        // bm!=21 时 color 是乘性染色。0xff808080 是 PSB 中性灰，必须保持原图；
+        // 未写 color 时 hasColor=false，也不能用默认 0 去乘（会把虹膜乘成黑/灰）。
+        const uint32_t tint = static_cast<uint32_t>(frame->color);
+        colorModulation[0] = (tint & 0xFF) / 255.0f;
+        colorModulation[1] = ((tint >> 8) & 0xFF) / 255.0f;
+        colorModulation[2] = ((tint >> 16) & 0xFF) / 255.0f;
+        colorModulation[3] = ((tint >> 24) & 0xFF) / 255.0f;
+    }
     renderer->SetBlendMode(currbm, currbm == 21 ? uniformColor : nullptr);
     if (currbm == 6)
         return;
 
     renderer->DrawMesh((const float*)_meshVertices.data(), (int)_meshVertices.size(),
-                       _meshIndices.data(), (int)_meshIndices.size(), ic->selftexture, totalOpa);
+                       _meshIndices.data(), (int)_meshIndices.size(), ic->selftexture, totalOpa,
+                       colorModulation);
 }
 float emotenoderef::getCurrentRenderZ()
 {

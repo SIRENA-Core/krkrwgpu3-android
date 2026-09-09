@@ -83,7 +83,8 @@ public:
                           const uint16_t* indices,
                           int indexCount,
                           void* texture,
-                          float opacity) = 0;
+                          float opacity,
+                          const float* colorModulation = nullptr) = 0;
 
     // ---- Layer 合成（图层合成路径，供 DrawDeviceD3D 的 GPU RenderManager 使用）----
     // 与 2D 网格（DrawMesh，emoteplayer 用）的区别：混合公式遵循软件 RenderManager
