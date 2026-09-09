@@ -48,6 +48,178 @@ static std::string ToLowerAscii(std::string s)
 // （先绕开 KAG 图层集成验证渲染管线；Phase 5 再对接图层显示）
 namespace
 {
+// ---- ETC2 RGB（GL_COMPRESSED_RGB8_ETC2, 0x8e8c）软件解码 ----
+static inline int ETC2Extend4(int v) { return (v << 4) | v; }
+static inline int ETC2Extend5(int v) { return (v << 3) | (v >> 2); }
+static inline int ETC2Extend6(int v) { return (v << 2) | (v >> 4); }
+static inline int ETC2Extend7(int v) { return (v << 1) | (v >> 6); }
+static inline int ETC2Clamp(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+static const int ETC2StssTables[8][4] = {
+    {-8, -2, 2, 8},   {-17, -5, 5, 17}, {-29, -9, 9, 29},  {-42, -13, 13, 42},
+    {-60, -24, 24, 60}, {-80, -34, 34, 80}, {-106, -47, 47, 106}, {-183, -81, 81, 183}};
+static const int ETC2DistanceTable[8] = {3, 6, 11, 16, 23, 32, 41, 64};
+
+static void ETC2DecodeBlock(const uint8_t* blk, uint8_t* px)
+{
+    const uint64_t v = ((uint64_t)blk[0] << 56) | ((uint64_t)blk[1] << 48) |
+                       ((uint64_t)blk[2] << 40) | ((uint64_t)blk[3] << 32) |
+                       ((uint64_t)blk[4] << 24) | ((uint64_t)blk[5] << 16) |
+                       ((uint64_t)blk[6] << 8) | (uint64_t)blk[7];
+    const auto pixIndex = [&](int pix) {
+        return (int)((((v >> (16 + pix)) & 1) << 1) | ((v >> pix) & 1));
+    };
+    const int diff = (int)((v >> 63) & 1);
+    if (!diff)
+    {
+        // individual 模式：两个 4bit 基色 + 2 张表 + flip
+        const int R = ETC2Extend4((int)((v >> 60) & 15));
+        const int G = ETC2Extend4((int)((v >> 52) & 15));
+        const int B = ETC2Extend4((int)((v >> 44) & 15));
+        const int R2 = ETC2Extend4((int)((v >> 56) & 15));
+        const int G2 = ETC2Extend4((int)((v >> 48) & 15));
+        const int B2 = ETC2Extend4((int)((v >> 40) & 15));
+        const int t1 = (int)((v >> 37) & 7);
+        const int t2 = (int)((v >> 34) & 7);
+        const int flip = (int)((v >> 32) & 1);
+        const int* m1 = ETC2StssTables[t1];
+        const int* m2 = ETC2StssTables[t2];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                const int pix = y * 4 + x;
+                const int idx = pixIndex(pix);
+                const int sub = flip ? (y > 1) : (x > 1);
+                const int* m = sub ? m2 : m1;
+                const int r = sub ? R2 : R, g = sub ? G2 : G, b = sub ? B2 : B;
+                uint8_t* o = px + pix * 4;
+                o[0] = (uint8_t)ETC2Clamp(r + m[idx]);
+                o[1] = (uint8_t)ETC2Clamp(g + m[idx]);
+                o[2] = (uint8_t)ETC2Clamp(b + m[idx]);
+                o[3] = 255;
+            }
+        return;
+    }
+    const int R5 = (int)((v >> 58) & 31);
+    int Rd = (int)((v >> 55) & 7);
+    if (Rd > 3) Rd -= 8;
+    const int G5 = (int)((v >> 50) & 31);
+    int Gd = (int)((v >> 47) & 7);
+    if (Gd > 3) Gd -= 8;
+    const int B5 = (int)((v >> 42) & 31);
+    int Bd = (int)((v >> 39) & 7);
+    if (Bd > 3) Bd -= 8;
+    const int R1 = R5 + Rd, G1 = G5 + Gd, B1 = B5 + Bd;
+    const bool okR = (R1 >= 0 && R1 <= 31);
+    const bool okG = (G1 >= 0 && G1 <= 31);
+    const bool okB = (B1 >= 0 && B1 <= 31);
+    if (okR && okG && okB)
+    {
+        // differential 模式：5bit 基色 + 3bit 差分
+        const int R = ETC2Extend5(R5), G = ETC2Extend5(G5), B = ETC2Extend5(B5);
+        const int R2 = ETC2Extend5(R1), G2 = ETC2Extend5(G1), B2 = ETC2Extend5(B1);
+        const int t1 = (int)((v >> 36) & 7);
+        const int t2 = (int)((v >> 33) & 7);
+        const int flip = (int)((v >> 32) & 1);
+        const int* m1 = ETC2StssTables[t1];
+        const int* m2 = ETC2StssTables[t2];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                const int pix = y * 4 + x;
+                const int idx = pixIndex(pix);
+                const int sub = flip ? (y > 1) : (x > 1);
+                const int* m = sub ? m2 : m1;
+                const int r = sub ? R2 : R, g = sub ? G2 : G, b = sub ? B2 : B;
+                uint8_t* o = px + pix * 4;
+                o[0] = (uint8_t)ETC2Clamp(r + m[idx]);
+                o[1] = (uint8_t)ETC2Clamp(g + m[idx]);
+                o[2] = (uint8_t)ETC2Clamp(b + m[idx]);
+                o[3] = 255;
+            }
+        return;
+    }
+    if (!okR)
+    {
+        // T 模式
+        const int R = ETC2Extend4(((int)((v >> 60) & 3) << 2) | (int)((v >> 56) & 3));
+        const int G = ETC2Extend4((int)((v >> 52) & 15));
+        const int B = ETC2Extend4((int)((v >> 48) & 15));
+        const int R2 = ETC2Extend4((int)((v >> 44) & 15));
+        const int G2 = ETC2Extend4((int)((v >> 40) & 15));
+        const int B2 = ETC2Extend4((int)((v >> 36) & 15));
+        const int d = ETC2DistanceTable[(int)(((v >> 34) & 3) << 1 | ((v >> 32) & 1))];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                const int pix = y * 4 + x;
+                const int idx = pixIndex(pix);
+                uint8_t* o = px + pix * 4;
+                if (idx == 0)
+                {
+                    o[0] = (uint8_t)R; o[1] = (uint8_t)G; o[2] = (uint8_t)B;
+                }
+                else
+                {
+                    o[0] = (uint8_t)ETC2Clamp(R2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
+                    o[1] = (uint8_t)ETC2Clamp(G2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
+                    o[2] = (uint8_t)ETC2Clamp(B2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
+                }
+                o[3] = 255;
+            }
+        return;
+    }
+    if (!okG)
+    {
+        // H 模式
+        const int R = ETC2Extend4((int)((v >> 59) & 15));
+        const int G = ETC2Extend4(((int)((v >> 55) & 7) << 1) | (int)((v >> 53) & 1));
+        const int B = ETC2Extend4(((int)((v >> 52) & 1) << 3) | (int)((v >> 46) & 7));
+        const int R2 = ETC2Extend4((int)((v >> 42) & 15));
+        const int G2 = ETC2Extend4((int)((v >> 38) & 15));
+        const int B2 = ETC2Extend4((int)((v >> 34) & 15));
+        const int c1 = (R << 16) | (G << 8) | B;
+        const int c2 = (R2 << 16) | (G2 << 8) | B2;
+        const int d = ETC2DistanceTable[(int)(((v >> 33) & 1) << 2 | ((v >> 32) & 1) << 1 |
+                                             ((c1 >= c2) ? 1 : 0))];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                const int pix = y * 4 + x;
+                const int idx = pixIndex(pix);
+                const int baseR = (idx < 2) ? R : R2;
+                const int baseG = (idx < 2) ? G : G2;
+                const int baseB = (idx < 2) ? B : B2;
+                const int s = ((idx & 1) == 0) ? d : -d;
+                uint8_t* o = px + pix * 4;
+                o[0] = (uint8_t)ETC2Clamp(baseR + s);
+                o[1] = (uint8_t)ETC2Clamp(baseG + s);
+                o[2] = (uint8_t)ETC2Clamp(baseB + s);
+                o[3] = 255;
+            }
+        return;
+    }
+    // planar 模式（6-7-6 三基色，双线性插值）
+    const int R = ETC2Extend6((int)((v >> 57) & 63));
+    const int G = ETC2Extend7(((int)((v >> 56) & 1) << 6) | (int)((v >> 49) & 63));
+    const int B = ETC2Extend6(((int)((v >> 48) & 1) << 6) | (int)((v >> 43) & 3) << 4 |
+                              (int)((v >> 37) & 7));
+    const int Rh = ETC2Extend6((int)((v >> 31) & 63));
+    const int Gh = ETC2Extend7((int)((v >> 24) & 127));
+    const int Bh = ETC2Extend6((int)((v >> 18) & 63));
+    const int Rv = ETC2Extend6((int)((v >> 12) & 63));
+    const int Gv = ETC2Extend7((int)((v >> 5) & 127));
+    const int Bv = ETC2Extend6((int)(v & 63));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+        {
+            uint8_t* o = px + (y * 4 + x) * 4;
+            o[0] = (uint8_t)ETC2Clamp((x * (Rh - R) + y * (Rv - R) + 4 * R + 2) >> 2);
+            o[1] = (uint8_t)ETC2Clamp((x * (Gh - G) + y * (Gv - G) + 4 * G + 2) >> 2);
+            o[2] = (uint8_t)ETC2Clamp((x * (Bh - B) + y * (Bv - B) + 4 * B + 2) >> 2);
+            o[3] = 255;
+        }
+}
+
 void PngChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t size)
 {
     const uint32_t len = (uint32_t)size;
@@ -248,16 +420,28 @@ public:
         if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
             return;
 
-        // 1) ETC2 贴图上传（按 model3 纹理顺序 → drawable 纹理索引）
+        // 1) 纹理：ETC2 KTX 软件解码 → RGBA（GL 上下文不支持压缩上传，见 err=0x501）
         std::vector<void*> textures;
         for (const auto& ktx : self->ktxTextures_)
         {
             krkrsdl3::Live2DContainer::KTXInfo ki;
             void* t = nullptr;
             if (krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
-                t = rb->CreateETC2Texture((int)ki.pixelWidth, (int)ki.pixelHeight,
-                                          (int)ki.mipLevels,
-                                          ktx.data() + ki.texBodyOffset);
+            {
+                const int tw = (int)ki.pixelWidth, th = (int)ki.pixelHeight;
+                std::vector<uint8_t> rgba((size_t)tw * th * 4, 0);
+                const uint8_t* body = ktx.data() + ki.texBodyOffset;
+                const uint8_t* p = body;
+                for (int by = 0; by < th / 4; ++by)
+                    for (int bx = 0; bx < tw / 4; ++bx)
+                    {
+                        ETC2DecodeBlock(p, rgba.data() + ((size_t)by * 4 * tw + bx * 4) * 4);
+                        p += 8;
+                    }
+                t = rb->CreateTexture(tw, th);
+                if (t)
+                    rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
+            }
             textures.push_back(t);
         }
 
