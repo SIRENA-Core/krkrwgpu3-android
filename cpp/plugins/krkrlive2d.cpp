@@ -9,11 +9,16 @@
 #include "TVPSystem.h"  // TVPAddLog
 #include "TVPScript.h"  // TVPExecuteExpression
 #include "TVPStorage.h" // TVPCreateStream
+#include "TVPCompositor.h" // krkrsdl3::iTVPRenderBackend / TVPGetRenderBackend
 #include "live2d/l2d_container.h"
 #include "live2d/live2d_core.h"
 
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <vector>
+#include <zlib.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -38,6 +43,73 @@ static std::string ToLowerAscii(std::string s)
             c = (char)(c + ('a' - 'A'));
     return s;
 }
+
+// ---- Phase 3 调试渲染：把当前模型 drawable 渲染到离屏 target 并存 PNG ----
+// （先绕开 KAG 图层集成验证渲染管线；Phase 5 再对接图层显示）
+namespace
+{
+void PngChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t size)
+{
+    const uint32_t len = (uint32_t)size;
+    out.push_back((uint8_t)(len >> 24));
+    out.push_back((uint8_t)(len >> 16));
+    out.push_back((uint8_t)(len >> 8));
+    out.push_back((uint8_t)len);
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), data, data + size);
+    const uint32_t crc = crc32(0, (const Bytef*)type, 4);
+    const uint32_t crc2 = crc32(crc, (const Bytef*)data, (uInt)size);
+    out.push_back((uint8_t)(crc2 >> 24));
+    out.push_back((uint8_t)(crc2 >> 16));
+    out.push_back((uint8_t)(crc2 >> 8));
+    out.push_back((uint8_t)crc2);
+}
+
+void SaveRGBA_Png(const char* path, int pitch, int width, int height, const uint8_t* rgba)
+{
+    // 组装 RGBA scanlines（每行前置 filter=0）
+    std::vector<uint8_t> raw((size_t)width * height * 4 + height);
+    size_t o = 0;
+    for (int y = 0; y < height; ++y)
+    {
+        raw[o++] = 0;
+        std::memcpy(&raw[o], rgba + (size_t)y * pitch, (size_t)width * 4);
+        o += (size_t)width * 4;
+    }
+    uLongf compLen = compressBound((uLong)raw.size());
+    std::vector<uint8_t> comp(compLen);
+    if (compress2(comp.data(), &compLen, raw.data(), (uLong)raw.size(), Z_BEST_SPEED) != Z_OK)
+        return;
+    comp.resize(compLen);
+
+    std::vector<uint8_t> png;
+    static const uint8_t sig[8] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+    png.insert(png.end(), sig, sig + 8);
+    uint8_t ihdr[13];
+    ihdr[0] = (uint8_t)(width >> 24);
+    ihdr[1] = (uint8_t)(width >> 16);
+    ihdr[2] = (uint8_t)(width >> 8);
+    ihdr[3] = (uint8_t)width;
+    ihdr[4] = (uint8_t)(height >> 24);
+    ihdr[5] = (uint8_t)(height >> 16);
+    ihdr[6] = (uint8_t)(height >> 8);
+    ihdr[7] = (uint8_t)height;
+    ihdr[8] = 8;  // bit depth
+    ihdr[9] = 6;  // RGBA
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    PngChunk(png, "IHDR", ihdr, 13);
+    PngChunk(png, "IDAT", comp.data(), comp.size());
+    PngChunk(png, "IEND", nullptr, 0);
+    FILE* f = std::fopen(path, "wb");
+    if (f)
+    {
+        std::fwrite(png.data(), 1, png.size(), f);
+        std::fclose(f);
+    }
+}
+} // namespace
 
 static bool LoadStorageBytes(const ttstr& storage, std::vector<unsigned char>& out)
 {
@@ -162,6 +234,121 @@ public:
         return TJS_S_OK;
     }
 #if defined(__aarch64__)
+    // Phase 3：把模型 drawable 渲染到离屏 target 并存 PNG（验证渲染管线）
+    static void DebugRenderPng(Live2DModel* self)
+    {
+        if (!self)
+            return;
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        if (!rb)
+            return;
+        const int w = (int)self->core_.GetCanvasWidth();
+        const int h = (int)self->core_.GetCanvasHeight();
+        if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
+            return;
+
+        // 1) ETC2 贴图上传（按 model3 纹理顺序 → drawable 纹理索引）
+        std::vector<void*> textures;
+        for (const auto& ktx : self->ktxTextures_)
+        {
+            krkrsdl3::Live2DContainer::KTXInfo ki;
+            void* t = nullptr;
+            if (krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+                t = rb->CreateETC2Texture((int)ki.pixelWidth, (int)ki.pixelHeight,
+                                          (int)ki.mipLevels,
+                                          ktx.data() + ki.texBodyOffset);
+            textures.push_back(t);
+        }
+
+        // 2) 离屏目标
+        void* target = rb->CreateTarget(w, h);
+        if (!target)
+        {
+            for (auto t : textures)
+                if (t)
+                    rb->DestroyTexture(t);
+            return;
+        }
+        rb->SetTarget(target);
+        rb->ClearTarget(true);
+
+        // 3) 包围盒居中
+        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+        const int dc = self->core_.GetDrawableCount();
+        for (int d = 0; d < dc; ++d)
+        {
+            const float* v = self->core_.GetDrawableVertexPositions(d);
+            const int vc = self->core_.GetDrawableVertexCount(d);
+            for (int i = 0; i < vc; ++i)
+            {
+                const float x = v[i * 2], y = v[i * 2 + 1];
+                minx = std::min(minx, x);
+                miny = std::min(miny, y);
+                maxx = std::max(maxx, x);
+                maxy = std::max(maxy, y);
+            }
+        }
+        const float ox = w * 0.5f - (minx + maxx) * 0.5f;
+        const float oy = h * 0.5f - (miny + maxy) * 0.5f;
+
+        // 4) 按 renderOrder 排序绘制
+        std::vector<int> order(dc);
+        for (int i = 0; i < dc; ++i)
+            order[i] = i;
+        const int* ro = self->core_.GetDrawableRenderOrders();
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int a, int b) { return ro[a] < ro[b]; });
+        std::vector<float> inter;
+        for (int d : order)
+        {
+            const float op = self->core_.GetDrawableOpacity(d);
+            const int vc = self->core_.GetDrawableVertexCount(d);
+            const int ic = self->core_.GetDrawableIndexCount(d);
+            if (op <= 0.001f || vc < 3 || ic < 3)
+                continue;
+            const int ti = self->core_.GetDrawableTextureIndex(d);
+            if (ti < 0 || ti >= (int)textures.size() || !textures[ti])
+                continue;
+            const float* v = self->core_.GetDrawableVertexPositions(d);
+            const float* uv = self->core_.GetDrawableVertexUvs(d);
+            inter.clear();
+            for (int i = 0; i < vc; ++i)
+            {
+                inter.push_back(v[i * 2] + ox);
+                inter.push_back(v[i * 2 + 1] + oy);
+                inter.push_back(uv[i * 2]);
+                inter.push_back(uv[i * 2 + 1]);
+            }
+            // Core blend: 0=Normal 1=Add 2=Mul 3=Screen
+            const int bm = self->core_.GetDrawableBlendMode(d);
+            const int lbm = (bm == 1) ? krkrsdl3::iTVPRenderBackend::LBM_ADD
+                                      : (bm == 2) ? krkrsdl3::iTVPRenderBackend::LBM_MUL
+                                                  : krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
+            rb->SetBlendMode(lbm);
+            float mod[4] = {1, 1, 1, 1};
+            if (const float* mc = self->core_.GetDrawableMultiplyColors(d))
+            {
+                memcpy(mod, mc, sizeof(mod));
+            }
+            rb->DrawMesh(inter.data(), vc,
+                         (const uint16_t*)self->core_.GetDrawableIndices(d), ic,
+                         textures[ti], op, mod);
+        }
+
+        // 5) 回读 → PNG
+        int pitch = 0;
+        if (uint8_t* px = rb->LockTarget(target, pitch))
+        {
+            SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
+                         pitch, w, h, px);
+            rb->UnlockTarget(target);
+            LIVE2D_LOG("Live2DModel.debugRender id=%d saved %dx%d image", self->modelId_, w, h);
+        }
+        for (auto t : textures)
+            if (t)
+                rb->DestroyTexture(t);
+        rb->DestroyTarget(target);
+    }
     static tjs_error paramCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
     {
         SetIntResult(r, s ? s->core_.GetParameterCount() : 0);
@@ -264,7 +451,12 @@ public:
         {
 #if defined(__aarch64__)
             self->core_.Update(); // 每帧按当前参数重算几何（Phase 3 渲染的数据源）
-            if (++self->updateCount_ % 150 == 0)
+            ++self->updateCount_;
+            if (self->updateCount_ == 30 && self->ktxTextures_.size() > 0)
+            {
+                DebugRenderPng(self); // 第 30 帧渲染一次并落盘 PNG（管线验证）
+            }
+            if (self->updateCount_ % 300 == 0)
             {
                 LIVE2D_LOG("Live2DModel.progress id=%d frame=%d", self->modelId_,
                            (int)self->updateCount_);
@@ -339,6 +531,20 @@ public:
                                 LIVE2D_LOG("    tex[%zu] %s -> %s %s", ti,
                                            ms.textures[ti].c_str(), mapped.c_str(),
                                            has ? "OK" : "MISSING");
+                                // 收集按 model3 顺序的 KTX 数据（Phase 3 渲染用）
+#if defined(__aarch64__)
+                                if (has)
+                                {
+                                    if (const auto* e = c.Entry(ToLowerAscii(mapped)))
+                                    {
+                                        self->ktxTextures_.push_back(*e);
+                                    }
+                                }
+                                else
+                                {
+                                    self->ktxTextures_.emplace_back(); // 占位（缺失纹理）
+                                }
+#endif
                             }
                         }
                         else
@@ -369,6 +575,11 @@ public:
                         }
                     }
                 }
+                // Phase 3：加载即渲染一次并落盘 PNG（不依赖游戏的逐帧 progress 调用）
+                if (!self->ktxTextures_.empty() && self->core_.GetDrawableCount() > 0)
+                {
+                    DebugRenderPng(self);
+                }
 #endif
             }
             else
@@ -389,6 +600,7 @@ private:
 #if defined(__aarch64__)
     krkrsdl3::Live2DModelCore core_; // 模型实例（arm64 构建）
     int updateCount_ = 0;            // progress() 驱动帧计数
+    std::vector<std::vector<uint8_t>> ktxTextures_; // model3 纹理顺序的 KTX 原始数据
 #endif
 };
 

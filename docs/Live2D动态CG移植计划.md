@@ -280,8 +280,18 @@ CMake 在 arm64-v8a 时链接并编译封装层（其他 ABI 自动跳过）。
 - `cg_mv003_41.moc3`：Load=1，params=112 / parts=35 / drawables=91，canvas=**1920×1080** ppu=2000；drawable 与参数 id/值/范围均正常（ArtMesh*、ParamAngleX/EyesOpen…）
 - `ev_cg006_01.moc3`：params=35 / parts=49 / drawables=307，canvas=1920×1080 ppu=1080 ✓
 
-**待真机验证（部署 .so 后）**：logcat `krkrsdl3-live2d` 应输出 `Live2DModel.core id=N params=112 parts=35 drawables=91 canvas=1920x1080 ...`。
+**待真机验证（部署 .so 后）**：logcat `krkrsdl3-live2d` 应输出 `Live2DModel.core id=N params=152 parts=98 drawables=282 canvas=1920x1080 ...`（已确认）。
 **后续（Phase 3/4）**：drawable → DrawMesh 渲染、motion3.json 动画、KAG 集成。
+
+### Phase 3a — drawable→DrawMesh 渲染管线（2026-09-09，待真机看 PNG）
+
+**改动**（krkrlive2d.cpp）：
+- `load()` 成功且 model3 纹理收集完成后**立即渲染一次**：ETC2 KTX 上传（`CreateETC2Texture`）→ 1920×1080 离屏 target → 按 `csmGetRenderOrders` 排序逐个 drawable `DrawMesh`（顶点+UV 交错、multiply color→colorModulation、blend: Normal/Add/Mul→LBM_ALPHA/ADD/MUL）→ 包围盒居中 → `LockTarget` 回读 → **RGBA PNG 落盘**至 `savedata/live2d_dbg.png`（自写 zlib PNG 编码，无需额外依赖）
+- `progress()` 每帧 `core_.Update()`（数据源），第 30 帧也触发一次调试渲染（若游戏调 progress）
+
+**设备证据**（上轮日志）：`MemberNotFound: id` 修复后脚本无异常；Core 真机实例化 ev_cg041_01（152 params / 282 drawables）。
+**待用户验证**：进 CG 后看 `savedata/live2d_dbg.png` 是否显示 Live2D 轮廓（含 ETC2 上传与 DrawMesh 是否正确）。
+**备注**：KTX 体(20.9MB) 约为 2 级 ETC2 理论体积(10.5MB)两倍——首段为正确 ETC2 金字塔，上传按公式取首段；若 PNG 异常再迭代。
 
 ---
 
