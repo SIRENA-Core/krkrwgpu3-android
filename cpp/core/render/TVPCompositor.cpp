@@ -1757,31 +1757,32 @@ void TVPRenderOnce(int winWidth, int winHeight)
     if (!backend)
         return;
 
-    // 预 present 钩子：KAG 本帧图层已合成完毕、即将绘制上屏前，
-    // 给 Live2D 等插件一个把内容叠加进 currentSprite 的机会
+    // 预 present 钩子：在 BeginFrame（GL_BaseSet 重置状态）之前调用；KAG 本帧
+    // 图层已合成完毕，插件把内容合成进 currentSprite 纹理
     if (TVPPrePresentHookFn)
         TVPPrePresentHookFn();
 
-    auto drawSprite = [&](TVPSprite* sp) {
-        if (!sp || !sp->texture.gpuTexture || sp->width <= 0 || sp->height <= 0)
-            return;
-        float currScale = std::min(((float)winWidth) / sp->width, ((float)winHeight) / sp->height);
-        sp->scale = currScale;
-        float scaledW = currScale * sp->width;
-        float scaledH = currScale * sp->height;
-        float xPos = (winWidth - scaledW) / 2.0f;
-        float yPos = (winHeight - scaledH) / 2.0f;
-        sp->xPos = (int)xPos;
-        sp->yPos = (int)yPos;
-        if (backend->IsHardware())
-            backend->DrawWindowTexture(sp->texture.swTexture, xPos / winWidth, yPos / winHeight,
-                                       scaledW / winWidth, scaledH / winHeight);
-        else
-            backend->DrawWindowTexture(sp->texture.swTexture, xPos, yPos, scaledW, scaledH);
-    };
-
     backend->BeginFrame(winWidth, winHeight);
     {
+        auto drawSprite = [&](TVPSprite* sp) {
+            if (!sp || !sp->texture.gpuTexture || sp->width <= 0 || sp->height <= 0)
+                return;
+            float currScale = std::min(((float)winWidth) / sp->width,
+                                       ((float)winHeight) / sp->height);
+            sp->scale = currScale;
+            float scaledW = currScale * sp->width;
+            float scaledH = currScale * sp->height;
+            float xPos = (winWidth - scaledW) / 2.0f;
+            float yPos = (winHeight - scaledH) / 2.0f;
+            sp->xPos = (int)xPos;
+            sp->yPos = (int)yPos;
+            if (backend->IsHardware())
+                backend->DrawWindowTexture(sp->texture.swTexture, xPos / winWidth, yPos / winHeight,
+                                           scaledW / winWidth, scaledH / winHeight);
+            else
+                backend->DrawWindowTexture(sp->texture.swTexture, xPos, yPos, scaledW, scaledH);
+        };
+
         // 绘制currentSprite
         TVPSprite* retSpr = KRKR_Get_Current_Sprite();
         if (retSpr)
