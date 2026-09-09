@@ -239,6 +239,7 @@ public:
     {
         if (!self)
             return;
+        self->core_.Update(); // 先按当前参数重算（opacity/顶点）；缺失则不画
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb)
             return;
@@ -299,6 +300,7 @@ public:
         std::stable_sort(order.begin(), order.end(),
                          [&](int a, int b) { return ro[a] < ro[b]; });
         std::vector<float> inter;
+        size_t drew = 0;
         for (int d : order)
         {
             const float op = self->core_.GetDrawableOpacity(d);
@@ -309,6 +311,7 @@ public:
             const int ti = self->core_.GetDrawableTextureIndex(d);
             if (ti < 0 || ti >= (int)textures.size() || !textures[ti])
                 continue;
+            ++drew;
             const float* v = self->core_.GetDrawableVertexPositions(d);
             const float* uv = self->core_.GetDrawableVertexUvs(d);
             inter.clear();
@@ -353,7 +356,8 @@ public:
                         ++lit;
                 }
             }
-            LIVE2D_LOG("  pixels: opaque=%zu lit=%zu maxAlpha=%d", opaque, lit, maxA);
+            LIVE2D_LOG("  pixels: opaque=%zu lit=%zu maxAlpha=%d drew=%zu/%d", opaque, lit,
+                       maxA, drew, dc);
             SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
                          pitch, w, h, px);
             rb->UnlockTarget(target);
