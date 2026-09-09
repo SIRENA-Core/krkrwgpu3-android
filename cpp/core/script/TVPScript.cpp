@@ -1184,6 +1184,60 @@ void TVPDumpScriptEngine()
 
 bool TVPStartupSuccess = false;
 //---------------------------------------------------------------------------
+// TVPAddAllProjectArchivesToAutoPath
+//---------------------------------------------------------------------------
+// 枚举游戏目录下所有 *.xp3（patch.xp3 优先、data.xp3 次之、其余按名排序，
+// 对齐原版 Kirikiri 补丁覆盖语义），一律注册为 auto path。汉化/追加补丁
+// （patch.xp3/patch2.xp3 等）通常不含 startup.tjs，仅覆盖脚本与文本资源；
+// 若只在兜底路径挂载，正常启动时补丁会被整个跳过导致汉化失效。
+static void TVPAddAllProjectArchivesToAutoPath()
+{
+    const ttstr nativeDir = TVPNativeProjectDir.IsEmpty()
+        ? TVPNativeProjectDir : IncludeTrailingBackslash(TVPNativeProjectDir);
+    if (nativeDir.IsEmpty() || !TVPCheckExistentLocalFolder(nativeDir))
+        return;
+
+    // 枚举游戏目录下所有 *.xp3 文件（跳过子目录）
+    std::vector<std::string> xp3s;
+    TVPListDir(nativeDir.AsStdString(),
+               [&](const std::string& name, int mode)
+               {
+                   if (mode & S_IFDIR) return;
+                   std::string lower = name;
+                   std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+                   if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".xp3") == 0)
+                       xp3s.push_back(name);
+               });
+
+    // patch.xp3 优先于 data.xp3，其余按名排序
+    std::sort(xp3s.begin(), xp3s.end(),
+              [](const std::string& a, const std::string& b)
+              {
+                  auto rank = [](const std::string& s) -> int
+                  {
+                      std::string l = s;
+                      std::transform(l.begin(), l.end(), l.begin(), ::tolower);
+                      if (l == "patch.xp3") return 0;
+                      if (l == "data.xp3") return 1;
+                      return 2;
+                  };
+                  int ra = rank(a), rb = rank(b);
+                  if (ra != rb) return ra < rb;
+                  return a < b;
+              });
+
+    for (const std::string& xp3 : xp3s)
+    {
+        try
+        {
+            TVPAddAutoPath(TJS_N("file://") + (nativeDir + ttstr(xp3)) + TVPArchiveDelimiter);
+        }
+        catch (...)
+        {
+        }
+    }
+}
+//---------------------------------------------------------------------------
 // TVPTryStartupFromArchives
 //---------------------------------------------------------------------------
 // 目录模式未解包、且启动脚本不在解包目录时，遍历游戏目录下候选 *.xp3 归档
@@ -1256,6 +1310,10 @@ static bool TVPTryStartupFromArchives()
 //---------------------------------------------------------------------------
 void TVPExecuteStartupScript()
 {
+    // 主启动路径：先挂载游戏目录下全部 *.xp3（含不含 startup.tjs 的补丁归档），
+    // 使汉化补丁（patch.xp3 等）的覆盖脚本/文本在 startup.tjs 执行前即可按名命中。
+    TVPAddAllProjectArchivesToAutoPath();
+
     // execute "patch.tjs"
     ttstr strPatchError;
     try
