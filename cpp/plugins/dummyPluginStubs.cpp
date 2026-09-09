@@ -284,4 +284,33 @@ NCB_REGISTER_CLASS(FlashPlayer) {
     NCB_METHOD(disableLocalSecurity);
 }
 
+// ----------------------------------------------------------------
+// FBFSteamPlugin.dll — Steam 版游戏（如「7days —与你共度的七日间—」）
+// 依赖的 Steam 桥接插件 stub。本环境无 Steam，类成员全部 no-op。
+// 若不注册该类，startup.tjs 的 `new CFBFSteam()` 抛 MemberNotFound，
+// global.FBFSteam 保持 null，随后 MainWindow.tjs 的
+// `if (FBFSteam != void)`（null != void 在 TJS 中为真）会触发
+// FBFSteam.GetUserLanguage() 对 null 解引用 -> 致命弹窗。
+// GetUserLanguage 返回 0（English 分支），解锁与回调安全跳过。
+// ----------------------------------------------------------------
+#undef NCB_MODULE_NAME
+#define NCB_MODULE_NAME TJS_N("FBFSteamPlugin.dll")
+class CFBFSteam {
+public:
+    void InitSteamAPI() {}
+    void RunCallBacks() {}
+    void ShutDownSteamAPI() {}
+    void UnlockAchievement(tjs_int) {}
+    tjs_int GetUserLanguage() const { return 0; }
+};
+
+NCB_REGISTER_CLASS(CFBFSteam) {
+    Constructor();
+    NCB_METHOD(InitSteamAPI);
+    NCB_METHOD(RunCallBacks);
+    NCB_METHOD(ShutDownSteamAPI);
+    NCB_METHOD(UnlockAchievement);
+    NCB_METHOD(GetUserLanguage);
+}
+
 #undef REGISTER_EMPTY_PLUGIN
