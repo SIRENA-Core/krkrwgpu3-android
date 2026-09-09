@@ -420,6 +420,25 @@ public:
         if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
             return;
 
+        auto CountPixels = [](const uint8_t* px, int pw, int ph, size_t& opaque, size_t& lit,
+                              int& maxA) {
+            opaque = 0;
+            lit = 0;
+            maxA = 0;
+            for (size_t i = 0; i < (size_t)pw * ph; ++i)
+            {
+                const uint8_t* c = px + i * 4;
+                if (c[3] > (uint8_t)maxA)
+                    maxA = c[3];
+                if (c[3] > 0)
+                {
+                    ++opaque;
+                    if (c[0] | c[1] | c[2])
+                        ++lit;
+                }
+            }
+        };
+
         // 1) 纹理：ETC2 KTX 软件解码 → RGBA（GL 上下文不支持压缩上传，见 err=0x501）
         std::vector<void*> textures;
         for (const auto& ktx : self->ktxTextures_)
@@ -455,9 +474,9 @@ public:
             return;
         }
         rb->SetTarget(target);
-        rb->ClearTarget(true);
 
-        // 3) 包围盒居中
+        // 3) 包围盒居中 + 等比放大（Cubism 顶点为归一化小坐标，实测 ev_cg041_01 跨度仅
+        //    0.8x0.6，直接当像素会小于 1px 导致无光栅化）
         float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
         const int dc = self->core_.GetDrawableCount();
         for (int d = 0; d < dc; ++d)
@@ -473,8 +492,41 @@ public:
                 maxy = std::max(maxy, y);
             }
         }
-        const float ox = w * 0.5f - (minx + maxx) * 0.5f;
-        const float oy = h * 0.5f - (miny + maxy) * 0.5f;
+        const float cx = (minx + maxx) * 0.5f;
+        const float cy = (miny + maxy) * 0.5f;
+        const float spanx = maxx - minx;
+        const float spany = maxy - miny;
+        const float scale =
+            (spanx > 1e-6f && spany > 1e-6f) ? std::min(w / spanx, h / spany) : 1.0f;
+        LIVE2D_LOG("  bbox raw: x=[%.3f,%.3f] y=[%.3f,%.3f] span=%.3fx%.3f scale=%.1f pxSpan=%.0fx%.0f",
+                   minx, maxx, miny, maxy, spanx, spany, scale, spanx * scale, spany * scale);
+
+        // 3a) 全屏探针：白色 2x2 纹理整幅四边形（NDC[-1,1]），验证离屏 DrawMesh 管线本身
+        {
+            uint8_t white[16];
+            std::memset(white, 255, sizeof(white));
+            void* probeTex = rb->CreateTexture(2, 2);
+            if (probeTex)
+            {
+                rb->UpdateTexture(probeTex, white, 2, 2, 8);
+                const float probeVerts[16] = {-1, -1, 0, 0, 1, -1, 1, 0,
+                                              1,  1,  1, 1, -1, 1,  0, 1};
+                const uint16_t probeIdx[6] = {0, 1, 2, 2, 3, 0};
+                rb->SetBlendMode(0);
+                rb->DrawMesh(probeVerts, 4, probeIdx, 6, probeTex, 1.0f);
+                rb->DestroyTexture(probeTex);
+            }
+            int pitch = 0;
+            if (uint8_t* px = rb->LockTarget(target, pitch))
+            {
+                size_t opaque = 0, lit = 0;
+                int maxA = 0;
+                CountPixels(px, w, h, opaque, lit, maxA);
+                LIVE2D_LOG("  probe: opaque=%zu lit=%zu maxAlpha=%d", opaque, lit, maxA);
+                rb->UnlockTarget(target);
+            }
+        }
+        rb->ClearTarget(true);
 
         // 4) 按 renderOrder 排序绘制
         std::vector<int> order(dc);
@@ -501,8 +553,11 @@ public:
             inter.clear();
             for (int i = 0; i < vc; ++i)
             {
-                inter.push_back(v[i * 2] + ox);
-                inter.push_back(v[i * 2 + 1] + oy);
+                // 模型空间(y 向上)→ 画布像素(y 向下)：中心缩放后翻转 y，再映射 NDC
+                const float px = (v[i * 2] - cx) * scale + w * 0.5f;
+                const float py = (cy - v[i * 2 + 1]) * scale + h * 0.5f;
+                inter.push_back(px / w * 2.f - 1.f);
+                inter.push_back(1.f - py / h * 2.f);
                 inter.push_back(uv[i * 2]);
                 inter.push_back(uv[i * 2 + 1]);
             }
@@ -528,18 +583,7 @@ public:
         {
             size_t opaque = 0, lit = 0;
             int maxA = 0;
-            for (size_t i = 0; i < (size_t)w * h; ++i)
-            {
-                const uint8_t* c = px + i * 4;
-                if (c[3] > (uint8_t)maxA)
-                    maxA = c[3];
-                if (c[3] > 0)
-                {
-                    ++opaque;
-                    if (c[0] | c[1] | c[2])
-                        ++lit;
-                }
-            }
+            CountPixels(px, w, h, opaque, lit, maxA);
             LIVE2D_LOG("  pixels: opaque=%zu lit=%zu maxAlpha=%d drew=%zu/%d", opaque, lit,
                        maxA, drew, dc);
             SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
@@ -555,6 +599,156 @@ public:
     static tjs_error paramCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
     {
         SetIntResult(r, s ? s->core_.GetParameterCount() : 0);
+        return TJS_S_OK;
+    }
+    // ---- fix8：motion 分组真实查询 + 播放状态（让游戏初始化分支拿到真实值） ----
+    static int MotionGroupIndex(Live2DModel* s, const std::string& name)
+    {
+        if (!s)
+            return -1;
+        for (size_t i = 0; i < s->motions_.size(); ++i)
+            if (s->motions_[i].first == name)
+                return (int)i;
+        return -1;
+    }
+    static std::string MotionBaseName(const std::string& ref)
+    {
+        std::string n = ref;
+        const size_t slash = n.find_last_of("/\\");
+        if (slash != std::string::npos)
+            n = n.substr(slash + 1);
+        static const char kExt[] = ".motion3.json";
+        const size_t el = sizeof(kExt) - 1;
+        if (n.size() >= el && n.compare(n.size() - el, el, kExt) == 0)
+            n.resize(n.size() - el);
+        return n;
+    }
+    static void SetStringVariant(tTJSVariant* r, const std::string& s)
+    {
+        if (!r)
+            return;
+        ttstr t(s);
+        *r = t;
+    }
+    static tjs_error motionGroupCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        SetIntResult(r, s ? (tjs_int)s->motions_.size() : 0);
+        return TJS_S_OK;
+    }
+    static tjs_error motionGroupNameCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (!s)
+        {
+            SetStringVariant(r, "");
+            return TJS_S_OK;
+        }
+        const tjs_int idx = (n > 0 && p && p[0]) ? (tjs_int)p[0]->AsInteger() : 0;
+        if (idx >= 0 && idx < (tjs_int)s->motions_.size())
+            SetStringVariant(r, s->motions_[idx].first);
+        else
+            SetStringVariant(r, "");
+        return TJS_S_OK;
+    }
+    static tjs_error motionCountCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (!s)
+        {
+            SetIntResult(r, 0);
+            return TJS_S_OK;
+        }
+        const std::string group = (n > 0 && p && p[0])
+                                      ? ttstr(p[0]->AsStringNoAddRef()).AsStdString()
+                                      : "";
+        const int gi = MotionGroupIndex(s, group);
+        SetIntResult(r, gi >= 0 ? (tjs_int)s->motions_[gi].second.size() : 0);
+        return TJS_S_OK;
+    }
+    static tjs_error motionNameCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (!s)
+        {
+            SetStringVariant(r, "");
+            return TJS_S_OK;
+        }
+        const std::string group = (n > 0 && p && p[0])
+                                      ? ttstr(p[0]->AsStringNoAddRef()).AsStdString()
+                                      : "";
+        const tjs_int idx = (n > 1 && p && p[1]) ? (tjs_int)p[1]->AsInteger() : 0;
+        const int gi = MotionGroupIndex(s, group);
+        if (gi >= 0 && idx >= 0 && idx < (tjs_int)s->motions_[gi].second.size())
+            SetStringVariant(r, MotionBaseName(s->motions_[gi].second[idx]));
+        else
+            SetStringVariant(r, "");
+        return TJS_S_OK;
+    }
+    static tjs_error startMotionCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (s)
+        {
+            LIVE2D_LOG("Live2DModel.startMotion id=%d n=%d", s->modelId_, (int)n);
+            for (tjs_int i = 0; i < n && i < 6; ++i)
+                if (p && p[i] && p[i]->Type() != tvtVoid)
+                    LIVE2D_LOG("   p[%d] type=%d", (int)i, p[i]->Type());
+            int gi = -1, mi = -1;
+            if (n > 0 && p && p[0])
+            {
+                if (p[0]->Type() == tvtString)
+                {
+                    gi = MotionGroupIndex(s, ttstr(p[0]->AsStringNoAddRef()).AsStdString());
+                    mi = (n > 1 && p[1]) ? (tjs_int)p[1]->AsInteger() : 0;
+                }
+                else if (p[0]->Type() == tvtInteger && !s->motions_.empty())
+                {
+                    gi = 0;
+                    mi = (tjs_int)p[0]->AsInteger();
+                }
+            }
+            if (gi >= 0 && gi < (tjs_int)s->motions_.size() && mi >= 0 &&
+                mi < (tjs_int)s->motions_[gi].second.size())
+            {
+                s->playingGroup_ = gi;
+                s->playingMotion_ = mi;
+                LIVE2D_LOG("  -> playing group=%d motion=%d name=%s", gi, mi,
+                           MotionBaseName(s->motions_[gi].second[mi]).c_str());
+            }
+            else
+            {
+                s->playingGroup_ = -1;
+                s->playingMotion_ = -1;
+                LIVE2D_LOG("  -> (unresolved, arg0 must be group name or int index)");
+            }
+        }
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+    static tjs_error stopMotionCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        if (s)
+        {
+            s->playingGroup_ = -1;
+            s->playingMotion_ = -1;
+            LIVE2D_LOG("Live2DModel.stopMotion id=%d", s->modelId_);
+        }
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+    static tjs_error isPlayingCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        SetBoolResult(r, s && s->playingGroup_ >= 0 && s->playingMotion_ >= 0);
+        return TJS_S_OK;
+    }
+    static tjs_error currentMotionsCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
+    {
+        SetArrayResult(r);
+        if (s && s->playingGroup_ >= 0 && s->playingMotion_ >= 0 &&
+            s->playingGroup_ < (tjs_int)s->motions_.size() &&
+            s->playingMotion_ < (tjs_int)s->motions_[s->playingGroup_].second.size())
+        {
+            LIVE2D_LOG("Live2DModel.getCurrentMotions id=%d motion=%s", s->modelId_,
+                       MotionBaseName(s->motions_[s->playingGroup_].second[s->playingMotion_]).c_str());
+        }
         return TJS_S_OK;
     }
     static tjs_error partCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
@@ -749,6 +943,15 @@ public:
                                 }
 #endif
                             }
+#if defined(__aarch64__)
+                            // 缓存 model3 动作分组（fix8：真实查询值，避免游戏初始化因计数为 0 放弃 Live2D 分支）
+                            self->motions_ = ms.motions;
+                            LIVE2D_LOG("  motionGroups=%zu", self->motions_.size());
+                            for (size_t mi = 0; mi < self->motions_.size(); ++mi)
+                                LIVE2D_LOG("    group[%zu]=\"%s\" count=%zu", mi,
+                                           self->motions_[mi].first.c_str(),
+                                           self->motions_[mi].second.size());
+#endif
                         }
                         else
                         {
@@ -804,6 +1007,10 @@ private:
     krkrsdl3::Live2DModelCore core_; // 模型实例（arm64 构建）
     int updateCount_ = 0;            // progress() 驱动帧计数
     std::vector<std::vector<uint8_t>> ktxTextures_; // model3 纹理顺序的 KTX 原始数据
+    // fix8：model3.json 动作分组（分组名 → 文件引用列表）+ 当前播放状态
+    std::vector<std::pair<std::string, std::vector<std::string>>> motions_;
+    int playingGroup_ = -1; // 当前播放 group 索引（-1=无）
+    int playingMotion_ = -1; // 当前播放 motion 索引
 #endif
 };
 
@@ -848,6 +1055,16 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(setExpression, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getExpression, &Live2DModel::emptyStringCb, 0);
     NCB_METHOD_RAW_CALLBACK(fixExpression, &Live2DModel::okCb, 0);
+#if defined(__aarch64__)
+    NCB_METHOD_RAW_CALLBACK(getMotionGroupCount, &Live2DModel::motionGroupCountCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getMotionGroupName, &Live2DModel::motionGroupNameCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getMotionCount, &Live2DModel::motionCountCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getMotionName, &Live2DModel::motionNameCb, 0);
+    NCB_METHOD_RAW_CALLBACK(startMotion, &Live2DModel::startMotionCb, 0);
+    NCB_METHOD_RAW_CALLBACK(stopMotion, &Live2DModel::stopMotionCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getCurrentMotions, &Live2DModel::currentMotionsCb, 0);
+    NCB_METHOD_RAW_CALLBACK(isPlaying, &Live2DModel::isPlayingCb, 0);
+#else
     NCB_METHOD_RAW_CALLBACK(getMotionGroupCount, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(getMotionGroupName, &Live2DModel::emptyStringCb, 0);
     NCB_METHOD_RAW_CALLBACK(getMotionCount, &Live2DModel::zeroCb, 0);
@@ -856,6 +1073,7 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(stopMotion, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getCurrentMotions, &Live2DModel::emptyArrayCb, 0);
     NCB_METHOD_RAW_CALLBACK(isPlaying, &Live2DModel::falseCb, 0);
+#endif
     #if defined(__aarch64__)
     NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::paramCountCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::paramInfoCb, 0);

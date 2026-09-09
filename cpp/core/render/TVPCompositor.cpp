@@ -1040,6 +1040,9 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         GLuint prog = glCreateProgram();
         glAttachShader(prog, vs);
         glAttachShader(prog, fs);
+        // GLSL ES 1.00 链接期 attribute location 不由声明顺序保证，必须显式绑定
+        glBindAttribLocation(prog, 0, "aPos");
+        glBindAttribLocation(prog, 1, "aTexCoord");
         glLinkProgram(prog);
         GLint success;
         glGetProgramiv(prog, GL_LINK_STATUS, &success);
@@ -1074,6 +1077,8 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         GLuint prog = glCreateProgram();
         glAttachShader(prog, vs);
         glAttachShader(prog, fs);
+        glBindAttribLocation(prog, 0, "aPos");
+        glBindAttribLocation(prog, 1, "aTexCoord");
         glLinkProgram(prog);
         GLint success;
         glGetProgramiv(prog, GL_LINK_STATUS, &success);
