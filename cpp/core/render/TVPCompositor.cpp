@@ -1151,11 +1151,15 @@ public:
     }
     void DrawWindowTexture(void* handle, float posX, float posY, float width, float height) override
     {
-        Texture* texture = FindTexture(handle);
-        if (!texture)
+        GLuint texId = 0;
+        if (Texture* texture = FindTexture(handle))
+            texId = texture->id;
+        else if (Target* t = FindTarget(handle))
+            texId = t->colorTex; // 支持离屏 target 句柄直接上屏（Live2D 合成目标）
+        if (!texId)
             return;
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture->id);
+        glBindTexture(GL_TEXTURE_2D, texId);
         glUniform1i(glGetUniformLocation(krkrsdl3_program, "texture1"), 0);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Position"), posX, posY);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), width, height);
