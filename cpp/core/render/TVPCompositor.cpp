@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
+#include <zlib.h>
 #include "TVPDebug.h"
 #include "Platform.h"
 #include "TVPSettings.h"
@@ -34,6 +35,22 @@ static TVPPrePresentHook TVPPrePresentHookFn = nullptr;
 void TVPSetPrePresentHook(TVPPrePresentHook hook)
 {
     TVPPrePresentHookFn = hook;
+}
+static TVPOverlayPresentHook TVPOverlayPresentHookFn = nullptr;
+void TVPSetOverlayPresentHook(TVPOverlayPresentHook hook)
+{
+    TVPOverlayPresentHookFn = hook;
+}
+static TVPUnderlayPresentHook TVPUnderlayPresentHookFn = nullptr;
+void TVPSetUnderlayPresentHook(TVPUnderlayPresentHook hook)
+{
+    TVPUnderlayPresentHookFn = hook;
+}
+// 本帧下层钩子是否真的绘制了内容（每帧由钩子重置/置位）
+static bool TVPUnderlayPresented = false;
+void TVPSetUnderlayPresented(bool presented)
+{
+    TVPUnderlayPresented = presented;
 }
 int g_l2dCompositeCount = 0; // Live2D 插件合成帧计数（诊断门控）
 
@@ -109,10 +126,18 @@ const char* fragmentShaderSrc = R"(
 out vec4 FragColor;
 in vec2 TexCoord;
 uniform sampler2D texture1;
+uniform int dialogAlpha; // 1 = 场景叠在模型上：alpha 取 max(rgb) 反推对话框不透明度
 
 void main()
 {
-    FragColor = texture(texture1, TexCoord);
+    vec4 c = texture(texture1, TexCoord);
+    if (dialogAlpha == 1) {
+        // 游戏提交的场景是「对话框 × alpha 压在纯黑占位区上」：c.rgb = a * color。
+        // 对话框接近白色，故用 a ≈ max(rgb) 反推，得到正确的 alpha 合成
+        // out = a*color + model*(1-a)，避免用 c.rgb 当不透明度导致的整体偏透。
+        c.a = max(c.r, max(c.g, c.b));
+    }
+    FragColor = c;
 }
 )";
 #else
@@ -139,10 +164,18 @@ precision mediump float;
 out vec4 FragColor;
 in vec2 TexCoord;
 uniform sampler2D texture1;
+uniform int dialogAlpha; // 1 = 场景叠在模型上：alpha 取 max(rgb) 反推对话框不透明度
 
 void main()
 {
-    FragColor = texture(texture1, TexCoord);
+    vec4 c = texture(texture1, TexCoord);
+    if (dialogAlpha == 1) {
+        // 游戏提交的场景是「对话框 × alpha 压在纯黑占位区上」：c.rgb = a * color。
+        // 对话框接近白色，故用 a ≈ max(rgb) 反推，得到正确的 alpha 合成
+        // out = a*color + model*(1-a)，避免用 c.rgb 当不透明度导致的整体偏透。
+        c.a = max(c.r, max(c.g, c.b));
+    }
+    FragColor = c;
 }
 )";
 #endif
@@ -305,6 +338,7 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
 
     Target* CurrentTarget = nullptr;
     Target* MaskTarget = nullptr;
+    bool MaskInverted = false;
     int BlendMode = 0;
     bool SkipDraw = false;
     float UniformColor[4] = {0, 0, 0, 0};
@@ -344,6 +378,13 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
         }
         float sr = src.r / 255.0f, sg = src.g / 255.0f, sb = src.b / 255.0f;
         float dr = dst.r / 255.0f, dg = dst.g / 255.0f, db = dst.b / 255.0f;
+        // Live2D PMA 混合码：源色需预乘自身 alpha（纹理存直通色）
+        if (mode == 30 || mode == 31 || mode == 32)
+        {
+            sr *= sa;
+            sg *= sa;
+            sb *= sa;
+        }
         float outR = 0, outG = 0, outB = 0, outA = 0;
 
         switch (mode)
@@ -353,6 +394,25 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
                 outR = sr * dr + dr;
                 outG = sg * dg + dg;
                 outB = sb * db + db;
+                outA = da;
+                break;
+            // ---- Live2D 预乘语义（src 为预乘色；dst 亦为预乘存储）----
+            case 30: // PMA normal: dst = src + dst*(1-src.a)
+                outR = sr + dr * (1.0f - sa);
+                outG = sg + dg * (1.0f - sa);
+                outB = sb + db * (1.0f - sa);
+                outA = sa + da * (1.0f - sa);
+                break;
+            case 31: // PMA add: dst += src（alpha 不累积，官方 SRC_ALPHA=0/DST_ALPHA=1）
+                outR = sr + dr;
+                outG = sg + dg;
+                outB = sb + db;
+                outA = da;
+                break;
+            case 32: // PMA multiply: dst.rgb = dst.rgb*src.rgb + dst.rgb*(1-src.a)
+                outR = dr * sr + dr * (1.0f - sa);
+                outG = dg * sg + dg * (1.0f - sa);
+                outB = db * sb + db * (1.0f - sa);
                 outA = da;
                 break;
             case 3:
@@ -517,6 +577,88 @@ public:
         sp.texture.swTexture = handle;
         TVPRenderTextureBackend(&sp, (int)posX, (int)posY, (int)width, (int)height);
     }
+    // 软件后端：直接扫像素判断场景是否含大面积纯黑占位（Live2D CG 层标记）。
+    bool WindowTextureHasBlackPlaceholder(void* handle) override
+    {
+        // handle 可能是 window texture（SDL_Texture）或 Target；此处只处理 Target
+        Target* t = FindTarget(handle);
+        if (!t)
+            return false;
+        const int w = t->width, h = t->height;
+        if (w <= 0 || h <= 0)
+            return false;
+        const uint32_t* px = (const uint32_t*)t->pixels.data();
+        // 稀疏采样：每 16 行取一行，每 16 列取一列
+        size_t black = 0, total = 0;
+        for (int y = 0; y < h; y += 16)
+        {
+            const uint32_t* row = px + (size_t)y * w;
+            for (int x = 0; x < w; x += 16)
+            {
+                const uint32_t p = row[x];
+                if ((p & 0xffffffu) <= 0x00060606u)
+                    ++black;
+                ++total;
+            }
+        }
+        return total > 0 && (double)black / (double)total > 0.35;
+    }
+    // 软件后端：把场景贴图以「纯黑视为透明」的方式叠加到当前缓冲。
+    // target 句柄（Live2D 模型层也是 target）在 SW 下按像素缓冲直接混合。
+    // 软件后端：场景贴图以「滤色(screen)」叠加到当前缓冲：
+    //   dst = src + dst*(1-src)
+    // 游戏给我们的场景已把半透明对话框压在纯黑背景上（纯黑=CG 占位区），
+    // screen 合成下纯黑处完全露出模型，半透明对话框按自身亮度保留底下的 CG。
+    void DrawWindowTextureScreen(void* handle, float posX, float posY, float width,
+                                     float height) override
+    {
+        Target* src = FindTarget(handle);
+        if (!src || !CurrentTarget || width <= 0 || height <= 0)
+            return;
+        const int sw = src->width, sh = src->height;
+        const int dw = CurrentTarget->width, dh = CurrentTarget->height;
+        uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
+        const uint32_t* s = (const uint32_t*)src->pixels.data();
+        const int x0 = (int)posX, y0 = (int)posY;
+        for (int y = 0; y < (int)height; ++y)
+        {
+            const int dy = y0 + y;
+            if (dy < 0 || dy >= dh)
+                continue;
+            const int sy = (int)((float)y * sh / height);
+            if (sy < 0 || sy >= sh)
+                continue;
+            for (int x = 0; x < (int)width; ++x)
+            {
+                const int dx = x0 + x;
+                if (dx < 0 || dx >= dw)
+                    continue;
+                const int sx = (int)((float)x * sw / width);
+                if (sx < 0 || sx >= sw)
+                    continue;
+                const uint32_t p = s[(size_t)sy * sw + sx];
+                const int sr = (int)(p & 0xff), sg = (int)((p >> 8) & 0xff),
+                          sb = (int)((p >> 16) & 0xff);
+                // 场景是「元素 × alpha 压在纯黑占位区上」：rgb = a*color。
+                // 取 a ≈ max(rgb) 反推不透明度，再做标准 alpha 合成
+                // out = src.rgb + dst*(1-a)：纯黑占位区露出模型，对话框与原始设计一致。
+                int a = sr;
+                if (sg > a) a = sg;
+                if (sb > a) a = sb;
+                uint32_t& d = dst[(size_t)dy * dw + dx];
+                const int dr = (int)(d & 0xff), dg = (int)((d >> 8) & 0xff),
+                          db = (int)((d >> 16) & 0xff);
+                int nr = sr + dr * (255 - a) / 255;
+                int ng = sg + dg * (255 - a) / 255;
+                int nb = sb + db * (255 - a) / 255;
+                if (nr > 255) nr = 255;
+                if (ng > 255) ng = 255;
+                if (nb > 255) nb = 255;
+                d = (uint32_t)nr | ((uint32_t)ng << 8) | ((uint32_t)nb << 16) |
+                    (d & 0xff000000u);
+            }
+        }
+    }
     void* CreateTarget(int width, int height) override
     {
         if (width <= 0 || height <= 0)
@@ -614,6 +756,10 @@ public:
     void SetMask(void* handle) override
     {
         MaskTarget = FindTarget(handle);
+    }
+    void SetMaskInverted(bool inverted) override
+    {
+        MaskInverted = inverted;
     }
     void SetBlendMode(int mode, const float* uniformColor = nullptr) override
     {
@@ -727,7 +873,9 @@ public:
                         int ty = (int)(tv_row * texH_1 + 0.5f);
                         tx = std::max(0, std::min(tx, texW_1));
                         ty = std::max(0, std::min(ty, texH_1));
-                        if (!maskRow || ((maskRow[px] >> 24) & 0xFF) >= 128)
+                        const bool maskPass =
+                            !maskRow || ((((maskRow[px] >> 24) & 0xFF) >= 128) != MaskInverted);
+                        if (maskPass)
                         {
                             ColorRGBA src = texData[(size_t)ty * texW + tx];
                             src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
@@ -852,7 +1000,7 @@ void main()
     }
 
     vec4 color = texture(texture1, texCoord);
-    if (enableMask && maskColor.a < 0.5) {
+    if (enableMask && ((maskColor.a < 0.5) != maskInverted)) {
         discard;
     } else {
         if(enableColor)
@@ -861,6 +1009,9 @@ void main()
         }
         color *= colorModulation;
         color.a = color.a * opa;
+        if (premultiply) {
+            color.rgb *= color.a;
+        }
         FragColor = vec4(color.rgba);
     }
 }
@@ -882,6 +1033,8 @@ precision mediump float;
 varying vec2 texCoord;
 uniform sampler2D texture1;
 uniform bool enableMask;
+uniform bool maskInverted;
+uniform bool premultiply;
 uniform vec2 viewportSize;
 uniform sampler2D maskTexture;
 uniform float opa;
@@ -897,7 +1050,7 @@ void main()
     }
 
     vec4 color = texture2D(texture1, texCoord);
-    if (enableMask && maskColor.a < 0.5) {
+    if (enableMask && ((maskColor.a < 0.5) != maskInverted)) {
         discard;
     } else {
         if(enableColor)
@@ -906,6 +1059,9 @@ void main()
         }
         color *= colorModulation;
         color.a = color.a * opa;
+        if (premultiply) {
+            color.rgb *= color.a;
+        }
         gl_FragColor = color;
     }
 }
@@ -990,6 +1146,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     };
 
     GLuint CopyFramebuffer = 0;
+    GLuint ProbeFBO = 0; // 场景纯黑占位探测用临时 FBO
     GLuint MeshProgram = 0;
     GLuint MeshVAO = 0;
     GLuint MeshVBO = 0;
@@ -1000,6 +1157,8 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     GLint MeshLocTexture = -1;
     GLint MeshLocMask = -1;
     GLint MeshLocEnableMask = -1;
+    GLint MeshLocMaskInverted = -1;
+    GLint MeshLocPremultiply = -1;
     GLint MeshLocEnableColor = -1;
     GLint MeshLocOpa = -1;
     GLint MeshLocUniformColor = -1;
@@ -1011,12 +1170,18 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     GLint LayerLocUniformColor = -1;
     Target* CurrentTarget = nullptr;
     Target* MaskTarget = nullptr;
+    bool MaskInverted = false;
+    bool Premultiply = false;
     bool SkipDraw = false;
     bool EnableColor = false;
     float UniformColor[4] = {0, 0, 0, 0};
     int LayerMethod = 0;
     float LayerOpa = 1.0f;
     float LayerUniformColor[4] = {0, 0, 0, 0};
+    // 当前帧窗口尺寸（DrawWindowTextureEx 在插件绘制之后恢复 GL 状态需要）
+    int WinWidth = 0, WinHeight = 0;
+    bool KeyBlack = false;
+    bool DialogAlpha = false;
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
 
@@ -1067,6 +1232,8 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         MeshLocTexture = glGetUniformLocation(prog, "texture1");
         MeshLocMask = glGetUniformLocation(prog, "maskTexture");
         MeshLocEnableMask = glGetUniformLocation(prog, "enableMask");
+        MeshLocMaskInverted = glGetUniformLocation(prog, "maskInverted");
+        MeshLocPremultiply = glGetUniformLocation(prog, "premultiply");
         MeshLocEnableColor = glGetUniformLocation(prog, "enableColor");
         MeshLocOpa = glGetUniformLocation(prog, "opa");
         MeshLocUniformColor = glGetUniformLocation(prog, "uniformColor");
@@ -1117,6 +1284,8 @@ public:
     bool IsHardware() const override { return true; }
     void BeginFrame(int winWidth, int winHeight) override
     {
+        WinWidth = winWidth;
+        WinHeight = winHeight;
         GL_BaseSet(winWidth, winHeight);
     }
     void EndFrame() override {}
@@ -1151,6 +1320,104 @@ public:
     }
     void DrawWindowTexture(void* handle, float posX, float posY, float width, float height) override
     {
+        DrawWindowTextureEx(handle, posX, posY, width, height, false);
+    }
+    void DrawWindowTexturePremultiplied(void* handle,
+                                        float posX,
+                                        float posY,
+                                        float width,
+                                        float height) override
+    {
+        DrawWindowTextureEx(handle, posX, posY, width, height, true);
+    }
+    void DrawWindowTextureStraightAlpha(void* handle,
+                                        float posX,
+                                        float posY,
+                                        float width,
+                                        float height) override
+    {
+        DrawWindowTextureEx(handle, posX, posY, width, height, false);
+    }
+    // GPU 后端：把场景贴图挂到临时 FBO，按行稀疏回读，判断纯黑占比。
+    // 结果缓存并每 15 帧才重新探测（回读 1920×1080 太贵，且场景切换不需要毫秒级响应）。
+    bool WindowTextureHasBlackPlaceholder(void* handle) override
+    {
+        GLuint texId = 0;
+        int w = 0, h = 0;
+        if (Texture* texture = FindTexture(handle))
+        {
+            texId = texture->id;
+            w = texture->width;
+            h = texture->height;
+        }
+        else if (Target* t = FindTarget(handle))
+        {
+            texId = t->colorTex;
+            w = t->width;
+            h = t->height;
+        }
+        if (!texId || w <= 0 || h <= 0)
+            return false;
+
+        static int frameCounter = 0;
+        static bool cached = false;
+        if (++frameCounter % 15 != 0)
+            return cached;
+
+        if (!ProbeFBO)
+            glGenFramebuffers(1, &ProbeFBO);
+        GLint prevFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, ProbeFBO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
+        bool result = false;
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        {
+            // 取 16 行（整行宽，读到中间再跨列采样），统计「纯黑」像素占比
+            std::vector<uint8_t> row((size_t)w * 4);
+            size_t black = 0, total = 0;
+            const int rows = 16;
+            for (int r = 0; r < rows; ++r)
+            {
+                const int y = (int)((int64_t)h * r / rows) + 1;
+                if (y >= h)
+                    break;
+                glReadPixels(0, y, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
+                for (int x = 0; x < w; x += 16)
+                {
+                    const uint8_t* c = &row[(size_t)x * 4];
+                    if (c[0] <= 6 && c[1] <= 6 && c[2] <= 6)
+                        ++black;
+                    ++total;
+                }
+            }
+            result = total > 0 && (double)black / (double)total > 0.35;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        cached = result;
+        static int logCount = 0;
+        if (++logCount <= 10 || logCount % 60 == 0)
+            TVPAddLog(TJS_N("Live2D scene probe: placeholder=") +
+                      ttstr(cached ? TJS_N("yes") : TJS_N("no")));
+        return cached;
+    }
+    void DrawWindowTextureScreen(void* handle,
+                                     float posX,
+                                     float posY,
+                                     float width,
+                                     float height) override
+    {
+        DialogAlpha = true;
+        DrawWindowTextureEx(handle, posX, posY, width, height, false);
+        DialogAlpha = false;
+    }
+    void DrawWindowTextureEx(void* handle,
+                             float posX,
+                             float posY,
+                             float width,
+                             float height,
+                             bool premultiplied)
+    {
         GLuint texId = 0;
         if (Texture* texture = FindTexture(handle))
             texId = texture->id;
@@ -1158,9 +1425,44 @@ public:
             texId = t->colorTex; // 支持离屏 target 句柄直接上屏（Live2D 合成目标）
         if (!texId)
             return;
+        // 该调用可能发生在插件的网格绘制（MeshProgram/MeshVAO）之后，GL 状态已被改变。
+        // 这里显式恢复窗口四边形所需的全部状态，不能假定 BeginFrame 的 GL_BaseSet 仍然有效。
+        glDisable(GL_DEPTH_TEST);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (WinWidth > 0 && WinHeight > 0)
+            glViewport(0, 0, WinWidth, WinHeight);
+        glUseProgram(krkrsdl3_program);
+        glBindVertexArray(krkrsdl3_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, krkrsdl3_vbo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, krkrsdl3_ebo);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        if (premultiplied)
+        {
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glBlendEquation(GL_FUNC_ADD);
+        }
+        else if (DialogAlpha)
+        {
+            // 场景叠在模型之上：片元把 alpha 改写为 max(rgb)（对话框不透明度的估计），
+            // out = src.rgb + dst*(1-a)。纯黑占位区 a=0 → 完全露出模型；
+            // 半透明对话框 a≈自身不透明度 → 与游戏原始 alpha 合成一致（文字清晰）。
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glBlendEquation(GL_FUNC_ADD);
+        }
+        else
+        {
+            // 直通 alpha：场景贴图（含对话框）盖在已绘内容（Live2D）之上
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glBlendEquation(GL_FUNC_ADD);
+        }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texId);
         glUniform1i(glGetUniformLocation(krkrsdl3_program, "texture1"), 0);
+        glUniform1i(glGetUniformLocation(krkrsdl3_program, "dialogAlpha"), DialogAlpha ? 1 : 0);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Position"), posX, posY);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), width, height);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
@@ -1232,6 +1534,8 @@ public:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
         glGenFramebuffers(1, &target->fbo);
+        GLint prevFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                                target->colorTex, 0);
@@ -1239,6 +1543,10 @@ public:
                                target->depthTex, 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             TVPConsoleLog("Framebuffer incomplete!");
+        // 创建 target 不应改变当前绘制目标：若把新 FBO 留在绑定状态，调用方接着调
+        // SetTarget(A) 后再 CreateTarget(B) 时，下一次 DrawMesh 会画进 B 而不是 A
+        // （曾导致 Live2D 首个 drawable 被画进遮罩缓冲、背景板整片丢失）。
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
 
         Targets.push_back(target);
         return target;
@@ -1398,10 +1706,15 @@ public:
     {
         MaskTarget = FindTarget(handle);
     }
+    void SetMaskInverted(bool inverted) override
+    {
+        MaskInverted = inverted;
+    }
     void SetBlendMode(int mode, const float* uniformColor = nullptr) override
     {
         SkipDraw = (mode == 6);
         EnableColor = false;
+        Premultiply = (mode == 30 || mode == 31 || mode == 32);
         if (mode == 21 && uniformColor)
         {
             EnableColor = true;
@@ -1419,6 +1732,20 @@ public:
                 break;
             case 21:
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glBlendEquation(GL_FUNC_ADD);
+                break;
+            // ---- Live2D 预乘语义（片元已按 premultiply 乘过 alpha）----
+            case 30: // normal
+                glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                                    GL_ONE_MINUS_SRC_ALPHA);
+                glBlendEquation(GL_FUNC_ADD);
+                break;
+            case 31: // additive
+                glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+                glBlendEquation(GL_FUNC_ADD);
+                break;
+            case 32: // multiplicative
+                glBlendFuncSeparate(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
                 glBlendEquation(GL_FUNC_ADD);
                 break;
             case 0:
@@ -1486,6 +1813,8 @@ public:
         glBindTexture(GL_TEXTURE_2D, sourceTexture);
         glUniform1i(MeshLocTexture, 0);
         glUniform1i(MeshLocEnableMask, MaskTarget ? GL_TRUE : GL_FALSE);
+        glUniform1i(MeshLocMaskInverted, MaskInverted ? GL_TRUE : GL_FALSE);
+        glUniform1i(MeshLocPremultiply, Premultiply ? GL_TRUE : GL_FALSE);
         glUniform1i(MeshLocEnableColor, EnableColor ? GL_TRUE : GL_FALSE);
         glUniform4f(MeshLocUniformColor, UniformColor[0], UniformColor[1], UniformColor[2],
                     UniformColor[3]);
@@ -1755,6 +2084,71 @@ void TVPDepartTexture(TVPSprite* sp)
     }
 }
 
+static void PngWriteChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data,
+                          size_t size)
+{
+    const uint32_t len = (uint32_t)size;
+    out.push_back((uint8_t)(len >> 24));
+    out.push_back((uint8_t)(len >> 16));
+    out.push_back((uint8_t)(len >> 8));
+    out.push_back((uint8_t)len);
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), data, data + size);
+    uint32_t crc = crc32(0, (const Bytef*)type, 4);
+    if (data && size)
+        crc = crc32(crc, (const Bytef*)data, (uInt)size);
+    out.push_back((uint8_t)(crc >> 24));
+    out.push_back((uint8_t)(crc >> 16));
+    out.push_back((uint8_t)(crc >> 8));
+    out.push_back((uint8_t)crc);
+}
+
+// 保存 RGBA 像素为 PNG；glReadPixels 的输入行序需要垂直翻转。
+static void SaveRGBA_Png(const char* path, int width, int height, const uint8_t* rgba)
+{
+    std::vector<uint8_t> raw((size_t)width * height * 4 + height);
+    size_t o = 0;
+    for (int y = 0; y < height; ++y)
+    {
+        raw[o++] = 0;
+        const uint8_t* src = rgba + (size_t)(height - 1 - y) * width * 4;
+        std::memcpy(&raw[o], src, (size_t)width * 4);
+        o += (size_t)width * 4;
+    }
+    uLongf compLen = compressBound((uLong)raw.size());
+    std::vector<uint8_t> comp(compLen);
+    if (compress2(comp.data(), &compLen, raw.data(), (uLong)raw.size(), Z_BEST_SPEED) != Z_OK)
+        return;
+    comp.resize(compLen);
+
+    std::vector<uint8_t> png;
+    static const uint8_t sig[8] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+    png.insert(png.end(), sig, sig + 8);
+    uint8_t ihdr[13];
+    ihdr[0] = (uint8_t)(width >> 24);
+    ihdr[1] = (uint8_t)(width >> 16);
+    ihdr[2] = (uint8_t)(width >> 8);
+    ihdr[3] = (uint8_t)width;
+    ihdr[4] = (uint8_t)(height >> 24);
+    ihdr[5] = (uint8_t)(height >> 16);
+    ihdr[6] = (uint8_t)(height >> 8);
+    ihdr[7] = (uint8_t)height;
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    PngWriteChunk(png, "IHDR", ihdr, 13);
+    PngWriteChunk(png, "IDAT", comp.data(), comp.size());
+    PngWriteChunk(png, "IEND", nullptr, 0);
+    FILE* f = std::fopen(path, "wb");
+    if (f)
+    {
+        std::fwrite(png.data(), 1, png.size(), f);
+        std::fclose(f);
+    }
+}
+
 void TVPRenderOnce(int winWidth, int winHeight)
 {
     TVPInitializeRenderBackend();
@@ -1791,6 +2185,46 @@ void TVPRenderOnce(int winWidth, int winHeight)
         // 绘制currentSprite
         TVPSprite* retSpr = KRKR_Get_Current_Sprite();
         if (retSpr)
+            retSpr->scale = std::min(((float)winWidth) / retSpr->width,
+                                     ((float)winHeight) / retSpr->height);
+        // 下层钩子：在场景之前画 Live2D 等"CG 层"内容。游戏在场景里用纯黑占位
+        // 标记该层区域，因此随后场景按「对话框 α」合成：对话框等 UI 正常覆盖，
+        // 黑色占位区露出模型。
+        // 关键：只有当前场景确实含纯黑占位（= 正处于动态 CG 场景）时才叠加模型；
+        // 切回静态 CG / 普通对话后必须完全不画，否则会出现动态与静态 CG 重叠、
+        // 以及切换后残留叠层（游戏除 load 外不通知我们任何状态）。
+        TVPUnderlayPresented = false;
+        const bool dynCgScene =
+            retSpr && retSpr->texture.gpuTexture &&
+            backend->WindowTextureHasBlackPlaceholder(retSpr->texture.swTexture);
+        if (TVPUnderlayPresentHookFn && dynCgScene && retSpr->width > 0 && retSpr->height > 0)
+        {
+            const float sw = retSpr->scale * retSpr->width;
+            const float sh = retSpr->scale * retSpr->height;
+            TVPUnderlayPresentHookFn(winWidth, winHeight, (winWidth - sw) / 2.0f,
+                                     (winHeight - sh) / 2.0f, sw, sh);
+        }
+        if (retSpr && TVPUnderlayPresentHookFn && TVPUnderlayPresented)
+        {
+            if (retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0)
+            {
+                const float currScale = retSpr->scale;
+                const float scaledW = currScale * retSpr->width;
+                const float scaledH = currScale * retSpr->height;
+                const float xPos = (winWidth - scaledW) / 2.0f;
+                const float yPos = (winHeight - scaledH) / 2.0f;
+                retSpr->xPos = (int)xPos;
+                retSpr->yPos = (int)yPos;
+                if (backend->IsHardware())
+                    backend->DrawWindowTextureScreen(retSpr->texture.swTexture,
+                                                        xPos / winWidth, yPos / winHeight,
+                                                        scaledW / winWidth, scaledH / winHeight);
+                else
+                    backend->DrawWindowTextureScreen(retSpr->texture.swTexture, xPos, yPos,
+                                                         scaledW, scaledH);
+            }
+        }
+        else if (retSpr)
             drawSprite(retSpr);
 
         // 绘制overlay
@@ -1800,6 +2234,19 @@ void TVPRenderOnce(int winWidth, int winHeight)
             {
                 drawSprite(texture);
             }
+        }
+
+        // 叠加钩子：场景（含对话框）已画完，插件在此叠加额外内容（Live2D 模型）。
+        // 与 pre-present 钩子的区别：不改写 currentSprite 的纹理句柄，游戏后续
+        // 每帧对对话框/背景的更新不会被丢弃。
+        if (TVPOverlayPresentHookFn && retSpr && retSpr->width > 0 && retSpr->height > 0)
+        {
+            const float currScale =
+                std::min(((float)winWidth) / retSpr->width, ((float)winHeight) / retSpr->height);
+            const float sw = currScale * retSpr->width;
+            const float sh = currScale * retSpr->height;
+            TVPOverlayPresentHookFn(winWidth, winHeight, (winWidth - sw) / 2.0f,
+                                    (winHeight - sh) / 2.0f, sw, sh);
         }
 
         // 诊断（一次性）：Live2D 合成 60 帧（CG 淡入完成后）截取即将 swap 的 FBO0，
@@ -1812,33 +2259,11 @@ void TVPRenderOnce(int winWidth, int winHeight)
                 fboShot = true;
                 std::vector<uint8_t> px((size_t)winWidth * winHeight * 4);
                 glReadPixels(0, 0, winWidth, winHeight, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-                // 写 24bit BMP（BGR，y 翻转）
-                const int w = winWidth, h = winHeight;
-                const size_t rowSize = ((size_t)w * 3 + 3) & ~3u;
-                std::vector<uint8_t> bmp(54 + rowSize * h);
-                bmp[0] = 'B'; bmp[1] = 'M';
-                const uint32_t fsz = (uint32_t)bmp.size();
-                bmp[2] = fsz & 0xff; bmp[3] = (fsz >> 8) & 0xff; bmp[4] = (fsz >> 16) & 0xff;
-                bmp[10] = 54;
-                bmp[14] = 40; bmp[18] = w & 0xff; bmp[19] = (w >> 8) & 0xff;
-                bmp[22] = h & 0xff; bmp[23] = (h >> 8) & 0xff;
-                bmp[26] = 1; bmp[28] = 24;
-                for (int y = 0; y < h; ++y)
-                    for (int x = 0; x < w; ++x)
-                    {
-                        const uint8_t* c = px.data() + ((size_t)(h - 1 - y) * w + x) * 4;
-                        uint8_t* o = bmp.data() + 54 + (size_t)y * rowSize + (size_t)x * 3;
-                        o[0] = c[2]; o[1] = c[1]; o[2] = c[0];
-                    }
-                FILE* fp = fopen("/storage/emulated/0/galgame/yanyun6krkr/savedata/present_fbo0.bmp",
-                                 "wb");
-                if (fp)
-                {
-                    fwrite(bmp.data(), 1, bmp.size(), fp);
-                    fclose(fp);
-                    TVPAddImportantLog(TJS_N("present_fbo0.bmp saved ") + ttstr(w) + TJS_N("x") +
-                                       ttstr(h));
-                }
+                SaveRGBA_Png(
+                    "/storage/emulated/0/galgame/yanyun6krkr/savedata/present_fbo0.png",
+                    winWidth, winHeight, px.data());
+                TVPAddImportantLog(TJS_N("present_fbo0.png saved ") + ttstr(winWidth) +
+                                   TJS_N("x") + ttstr(winHeight));
             }
         }
     }

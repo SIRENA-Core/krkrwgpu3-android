@@ -80,6 +80,8 @@ bool Live2DModelCore::Load(const uint8_t* mocBytes, size_t size)
     csmReadCanvasInfo(ToModel(model_), &sizePx, &originPx, &ppu_);
     canvasW_ = sizePx.X;
     canvasH_ = sizePx.Y;
+    canvasOriginX_ = originPx.X;
+    canvasOriginY_ = originPx.Y;
     return true;
 }
 
@@ -148,9 +150,27 @@ const char* Live2DModelCore::GetPartId(int index) const
     return csmGetPartIds(ToModel(model_))[index];
 }
 
+float Live2DModelCore::GetPartOpacity(int index) const
+{
+    if (!model_ || index < 0 || index >= partCount_)
+        return 0.0f;
+    return csmGetPartOpacities(ToModel(model_))[index];
+}
+
+void Live2DModelCore::SetPartOpacity(int index, float value)
+{
+    if (!model_ || index < 0 || index >= partCount_)
+        return;
+    csmGetPartOpacities(ToModel(model_))[index] = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+}
+
 int Live2DModelCore::GetDrawableCount() const
 {
     return model_ ? csmGetDrawableCount(ToModel(model_)) : 0;
+}
+int Live2DModelCore::GetOffscreenCount() const
+{
+    return model_ ? csmGetOffscreenCount(ToModel(model_)) : 0;
 }
 const char* Live2DModelCore::GetDrawableId(int d) const
 {
@@ -188,6 +208,36 @@ const unsigned short* Live2DModelCore::GetDrawableIndices(int d) const
         return nullptr;
     return csmGetDrawableIndices(ToModel(model_))[d];
 }
+int Live2DModelCore::GetDrawableMaskCount(int d) const
+{
+    if (!model_ || d < 0 || d >= drawableCount_)
+        return 0;
+    return csmGetDrawableMaskCounts(ToModel(model_))[d];
+}
+const int* Live2DModelCore::GetDrawableMasks(int d) const
+{
+    if (!model_ || d < 0 || d >= drawableCount_)
+        return nullptr;
+    return csmGetDrawableMasks(ToModel(model_))[d];
+}
+bool Live2DModelCore::IsDrawableInvertedMask(int d) const
+{
+    if (!model_ || d < 0 || d >= drawableCount_)
+        return false;
+    return (csmGetDrawableConstantFlags(ToModel(model_))[d] & csmIsInvertedMask) != 0;
+}
+bool Live2DModelCore::IsDrawableVisible(int d) const
+{
+    if (!model_ || d < 0 || d >= drawableCount_)
+        return false;
+    return (csmGetDrawableDynamicFlags(ToModel(model_))[d] & csmIsVisible) != 0;
+}
+bool Live2DModelCore::IsDrawableCulling(int d) const
+{
+    if (!model_ || d < 0 || d >= drawableCount_)
+        return false;
+    return (csmGetDrawableConstantFlags(ToModel(model_))[d] & csmIsDoubleSided) == 0;
+}
 float Live2DModelCore::GetDrawableOpacity(int d) const
 {
     if (!model_ || d < 0 || d >= drawableCount_)
@@ -198,7 +248,8 @@ const float* Live2DModelCore::GetDrawableMultiplyColors(int d) const
 {
     if (!model_ || d < 0 || d >= drawableCount_)
         return nullptr;
-    return (const float*)&csmGetDrawableMultiplyColors(ToModel(model_))[d];
+    // csmGetDrawableMultiplyColors 返回 csmVector4*，[d] 即第 d 个元素的指针
+    return (const float*)&csmGetDrawableMultiplyColors(ToModel(model_))[d].X;
 }
 int Live2DModelCore::GetDrawableTextureIndex(int d) const
 {
@@ -221,6 +272,8 @@ const int* Live2DModelCore::GetDrawableRenderOrders() const
 float Live2DModelCore::GetCanvasWidth() const { return canvasW_; }
 float Live2DModelCore::GetCanvasHeight() const { return canvasH_; }
 float Live2DModelCore::GetPixelsPerUnit() const { return ppu_; }
+float Live2DModelCore::GetCanvasOriginX() const { return canvasOriginX_; }
+float Live2DModelCore::GetCanvasOriginY() const { return canvasOriginY_; }
 
 void Live2DModelCore::Update()
 {

@@ -30,15 +30,25 @@ public:
     // Part
     int GetPartCount() const;
     const char* GetPartId(int index) const;
+    // 部件不透明度（0..1）：Live2D 用它显示/隐藏部件（如舌/性器）。
+    // 注意 Core 在 Update() 中会用部件父链重算，需在 Update 前设置。
+    float GetPartOpacity(int index) const;
+    void SetPartOpacity(int index, float value);
 
     // Drawable（每帧 Update 后取用）
     int GetDrawableCount() const;
+    int GetOffscreenCount() const;
     const char* GetDrawableId(int drawable) const;
     int GetDrawableVertexCount(int drawable) const;
     const float* GetDrawableVertexPositions(int drawable) const; // 每顶点 2 float (x,y)
     const float* GetDrawableVertexUvs(int drawable) const;       // 每顶点 2 float (u,v)
     int GetDrawableIndexCount(int drawable) const;
     const unsigned short* GetDrawableIndices(int drawable) const;
+    int GetDrawableMaskCount(int drawable) const;
+    const int* GetDrawableMasks(int drawable) const;
+    bool IsDrawableInvertedMask(int drawable) const; // 反向遮罩（csmIsInvertedMask）
+    bool IsDrawableVisible(int drawable) const;
+    bool IsDrawableCulling(int drawable) const;
     float GetDrawableOpacity(int drawable) const;
     const float* GetDrawableMultiplyColors(int drawable) const;  // 4 float (R,G,B,A)
     int GetDrawableTextureIndex(int drawable) const;
@@ -49,6 +59,9 @@ public:
     float GetCanvasWidth() const;
     float GetCanvasHeight() const;
     float GetPixelsPerUnit() const;
+    // 画布原点：模型单位坐标 (0,0) 在画布像素中的位置（通常为画布中心）
+    float GetCanvasOriginX() const;
+    float GetCanvasOriginY() const;
 
     // 每帧：按当前参数重算几何（参数设置后必须先 Update 再取 drawable）
     void Update();
@@ -70,5 +83,7 @@ private:
     float canvasW_ = 0;
     float canvasH_ = 0;
     float ppu_ = 0;
+    float canvasOriginX_ = 0;
+    float canvasOriginY_ = 0;
 };
 } // namespace krkrsdl3

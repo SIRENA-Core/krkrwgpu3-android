@@ -11,10 +11,12 @@
 #include "TVPStorage.h" // TVPCreateStream
 #include "TVPCompositor.h" // krkrsdl3::iTVPRenderBackend / TVPGetRenderBackend
 #include "PlatformView.h"  // TVPSprite（窗口贴图，Phase 5 合成目标）
+#include "Platform.h"      // TVPGetRoughTickCount
 #include "live2d/l2d_container.h"
 #include "live2d/live2d_core.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -37,6 +39,103 @@ static int NextLive2DModelId()
     return ++nextId;
 }
 
+static float EvalMotionCurve(const krkrsdl3::Live2DContainer::MotionCurve& curve, float time)
+{
+    const std::vector<float>& s = curve.segments;
+    if (s.size() < 2)
+        return 0.0f;
+    float lastTime = s[0], lastValue = s[1];
+    if (time <= lastTime)
+        return lastValue;
+    size_t p = 2;
+    while (p < s.size())
+    {
+        const int type = (int)s[p++];
+        if (type == 0 || type == 2 || type == 3)
+        {
+            if (p + 1 >= s.size())
+                break;
+            const float nextTime = s[p++], nextValue = s[p++];
+            if (time <= nextTime)
+            {
+                if (type == 2)
+                    return lastValue;
+                if (type == 3)
+                    return nextValue;
+                const float span = nextTime - lastTime;
+                return span > 1e-6f
+                           ? lastValue + (nextValue - lastValue) * (time - lastTime) / span
+                           : nextValue;
+            }
+            lastTime = nextTime;
+            lastValue = nextValue;
+            continue;
+        }
+        if (type == 1)
+        {
+            if (p + 5 >= s.size())
+                break;
+            const float x1 = s[p++], y1 = s[p++];
+            const float x2 = s[p++], y2 = s[p++];
+            const float nextTime = s[p++], nextValue = s[p++];
+            if (time <= nextTime)
+            {
+                // 三次贝塞尔：P0=(lastTime,lastValue)、控制点 (x1,y1)/(x2,y2)、P3=(nextTime,nextValue)。
+                // x 与 y 必须用同一个 u（对 x 求 u 后代入 y），且 x 的 P0 项不能漏。
+                float lo = 0.0f, hi = 1.0f;
+                for (int i = 0; i < 16; ++i)
+                {
+                    const float u = (lo + hi) * 0.5f;
+                    const float inv = 1.0f - u;
+                    const float x = inv * inv * inv * lastTime +
+                                    3.0f * inv * inv * u * x1 +
+                                    3.0f * inv * u * u * x2 + u * u * u * nextTime;
+                    if (x < time)
+                        lo = u;
+                    else
+                        hi = u;
+                }
+                const float u = (lo + hi) * 0.5f;
+                const float inv = 1.0f - u;
+                return inv * inv * inv * lastValue +
+                       3.0f * inv * inv * u * y1 +
+                       3.0f * inv * u * u * y2 + u * u * u * nextValue;
+            }
+            lastTime = nextTime;
+            lastValue = nextValue;
+            continue;
+        }
+        break;
+    }
+    return lastValue;
+}
+
+static void ApplyMotion(krkrsdl3::Live2DModelCore& core,
+                        const krkrsdl3::Live2DContainer::MotionData& motion,
+                        float time)
+{
+    if (motion.duration > 0.0f)
+    {
+        if (motion.loop)
+            time = std::fmod(std::max(0.0f, time), motion.duration);
+        else
+            time = std::max(0.0f, std::min(time, motion.duration));
+    }
+    const int parameterCount = core.GetParameterCount();
+    for (const auto& curve : motion.curves)
+    {
+        for (int i = 0; i < parameterCount; ++i)
+        {
+            if (curve.id == core.GetParameterId(i))
+            {
+                core.SetParameterValue(i, EvalMotionCurve(curve, time));
+                break;
+            }
+        }
+    }
+    core.Update();
+}
+
 static std::string ToLowerAscii(std::string s)
 {
     for (auto& c : s)
@@ -49,176 +148,593 @@ static std::string ToLowerAscii(std::string s)
 // （先绕开 KAG 图层集成验证渲染管线；Phase 5 再对接图层显示）
 namespace
 {
-// ---- ETC2 RGB（GL_COMPRESSED_RGB8_ETC2, 0x8e8c）软件解码 ----
-static inline int ETC2Extend4(int v) { return (v << 4) | v; }
-static inline int ETC2Extend5(int v) { return (v << 3) | (v >> 2); }
-static inline int ETC2Extend6(int v) { return (v << 2) | (v >> 4); }
-static inline int ETC2Extend7(int v) { return (v << 1) | (v >> 6); }
-static inline int ETC2Clamp(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
-static const int ETC2StssTables[8][4] = {
-    {-8, -2, 2, 8},   {-17, -5, 5, 17}, {-29, -9, 9, 29},  {-42, -13, 13, 42},
-    {-60, -24, 24, 60}, {-80, -34, 34, 80}, {-106, -47, 47, 106}, {-183, -81, 81, 183}};
-static const int ETC2DistanceTable[8] = {3, 6, 11, 16, 23, 32, 41, 64};
-
-static void ETC2DecodeBlock(const uint8_t* blk, uint8_t* px)
+// ---- BC7/BPTC RGBA8 软件解码（GL_COMPRESSED_RGBA_BPTC_UNORM_EXT, 0x8e8c）----
+// 该游戏的 KTX 头部明确声明 0x8e8c；它是 BC7 的 16 字节块，不是 ETC2/EAC。
+struct BC7ModeInfo
 {
-    const uint64_t v = ((uint64_t)blk[0] << 56) | ((uint64_t)blk[1] << 48) |
-                       ((uint64_t)blk[2] << 40) | ((uint64_t)blk[3] << 32) |
-                       ((uint64_t)blk[4] << 24) | ((uint64_t)blk[5] << 16) |
-                       ((uint64_t)blk[6] << 8) | (uint64_t)blk[7];
-    const auto pixIndex = [&](int pix) {
-        return (int)((((v >> (16 + pix)) & 1) << 1) | ((v >> pix) & 1));
+    uint8_t ns, pb, rb, isb, cb, ab, epb, spb, ib, ib2;
+};
+static const BC7ModeInfo kBC7Mode[8] = {
+    {3, 4, 0, 0, 4, 0, 1, 0, 3, 0}, {2, 6, 0, 0, 6, 0, 0, 1, 3, 0},
+    {3, 6, 0, 0, 5, 0, 0, 0, 2, 0}, {2, 6, 0, 0, 7, 0, 1, 0, 2, 0},
+    {1, 0, 2, 1, 5, 6, 0, 0, 2, 3}, {1, 0, 2, 0, 7, 8, 0, 0, 2, 2},
+    {1, 0, 0, 0, 7, 7, 1, 0, 4, 0}, {2, 6, 0, 0, 5, 5, 1, 0, 2, 0},
+};
+static const uint16_t kBC7P2[64] = {
+    0xCCCC, 0x8888, 0xEEEE, 0xECC8, 0xC880, 0xFEEC, 0xFEC8, 0xEC80,
+    0xC800, 0xFFEC, 0xFE80, 0xE800, 0xFFE8, 0xFF00, 0xFFF0, 0xF000,
+    0xF710, 0x008E, 0x7100, 0x08CE, 0x008C, 0x7310, 0x3100, 0x8CCE,
+    0x088C, 0x3110, 0x6666, 0x366C, 0x17E8, 0x0FF0, 0x718E, 0x399C,
+    0xAAAA, 0xF0F0, 0x5A5A, 0x33CC, 0x3C3C, 0x55AA, 0x9696, 0xA55A,
+    0x73CE, 0x13C8, 0x324C, 0x3BDC, 0x6996, 0xC33C, 0x9966, 0x0660,
+    0x0272, 0x04E4, 0x4E40, 0x2720, 0xC936, 0x936C, 0x39C6, 0x639C,
+    0x9336, 0x9CC6, 0x817E, 0xE718, 0xCCF0, 0x0FCC, 0x7744, 0xEE22,
+};
+static const uint32_t kBC7P3[64] = {
+    0xAA685050, 0x6A5A5040, 0x5A5A4200, 0x5450A0A8, 0xA5A50000, 0xA0A05050,
+    0x5555A0A0, 0x5A5A5050, 0xAA550000, 0xAA555500, 0xAAAA5500, 0x90909090,
+    0x94949494, 0xA4A4A4A4, 0xA9A59450, 0x2A0A4250, 0xA5945040, 0x0A425054,
+    0xA5A5A500, 0x55A0A0A0, 0xA8A85454, 0x6A6A4040, 0xA4A45000, 0x1A1A0500,
+    0x0050A4A4, 0xAAA59090, 0x14696914, 0x69691400, 0xA08585A0, 0xAA821414,
+    0x50A4A450, 0x6A5A0200, 0xA9A58000, 0x5090A0A8, 0xA8A09050, 0x24242424,
+    0x00AA5500, 0x24924924, 0x24499224, 0x50A50A50, 0x500AA550, 0xAAAA4444,
+    0x66660000, 0xA5A0A5A0, 0x50A050A0, 0x69286928, 0x44AAAA44, 0x66666600,
+    0xAA444444, 0x54A854A8, 0x95809580, 0x96969600, 0xA85454A8, 0x80959580,
+    0xAA141414, 0x96960000, 0xAAAA1414, 0xA05050A0, 0xA0A5A5A0, 0x96000000,
+    0x40804080, 0xA9A8A9A8, 0xAAAAAA44, 0x2A4A5254,
+};
+static const uint8_t kBC7A2[64] = {
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6,
+    6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
+};
+static const uint8_t kBC7A3a[64] = {
+    3, 3, 15, 15, 8, 3, 15, 15, 8, 8, 6, 6, 6, 5, 3, 3,
+    3, 3, 8, 15, 3, 3, 6, 10, 5, 8, 8, 6, 8, 5, 15, 15,
+    8, 15, 3, 5, 6, 10, 8, 15, 15, 3, 15, 5, 15, 15, 15, 15,
+    3, 15, 5, 5, 5, 8, 5, 10, 5, 10, 8, 13, 15, 12, 3, 3,
+};
+static const uint8_t kBC7A3b[64] = {
+    15, 8, 8, 3, 15, 15, 3, 8, 15, 15, 15, 15, 15, 15, 15, 8,
+    15, 8, 15, 3, 15, 8, 15, 8, 3, 15, 6, 10, 15, 15, 10, 8,
+    15, 3, 15, 10, 10, 8, 9, 10, 6, 15, 8, 15, 3, 6, 6, 8,
+    15, 3, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 3, 15, 15, 8,
+};
+static const uint8_t kBC7W2[4] = {0, 21, 43, 64};
+static const uint8_t kBC7W3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
+static const uint8_t kBC7W4[16] = {0, 4, 9, 13, 17, 21, 26, 30,
+                                   34, 38, 43, 47, 51, 55, 60, 64};
+
+static inline uint8_t BC7Lerp(int e0, int e1, int w)
+{
+    return (uint8_t)(((64 - w) * e0 + w * e1 + 32) >> 6);
+}
+
+static void BC7DecodeBlock(const uint8_t* src, uint8_t out[4][4][4])
+{
+    uint64_t lo = 0, hi = 0;
+    std::memcpy(&lo, src, 8);
+    std::memcpy(&hi, src + 8, 8);
+
+    const uint32_t modeBits = (uint32_t)lo & 0xff;
+    if (!modeBits)
+    {
+        std::memset(out, 0, 64);
+        return;
+    }
+    const int mode = __builtin_ctz(modeBits);
+    int bitPos = mode + 1;
+    auto ReadBits = [&](int n) -> uint32_t {
+        if (!n)
+            return 0;
+        uint32_t value;
+        if (bitPos < 64)
+        {
+            value = (uint32_t)(lo >> bitPos);
+            if (bitPos + n > 64)
+                value |= (uint32_t)(hi << (64 - bitPos));
+        }
+        else
+        {
+            value = (uint32_t)(hi >> (bitPos - 64));
+        }
+        bitPos += n;
+        return value & ((1u << n) - 1);
     };
-    const int diff = (int)((v >> 63) & 1);
-    if (!diff)
-    {
-        // individual 模式：两个 4bit 基色 + 2 张表 + flip
-        const int R = ETC2Extend4((int)((v >> 60) & 15));
-        const int G = ETC2Extend4((int)((v >> 52) & 15));
-        const int B = ETC2Extend4((int)((v >> 44) & 15));
-        const int R2 = ETC2Extend4((int)((v >> 56) & 15));
-        const int G2 = ETC2Extend4((int)((v >> 48) & 15));
-        const int B2 = ETC2Extend4((int)((v >> 40) & 15));
-        const int t1 = (int)((v >> 37) & 7);
-        const int t2 = (int)((v >> 34) & 7);
-        const int flip = (int)((v >> 32) & 1);
-        const int* m1 = ETC2StssTables[t1];
-        const int* m2 = ETC2StssTables[t2];
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
+
+    const BC7ModeInfo& m = kBC7Mode[mode];
+    const int part = (int)ReadBits(m.pb);
+    const int rotation = (int)ReadBits(m.rb);
+    const int indexSelection = (int)ReadBits(m.isb);
+    int ep[3][2][4] = {};
+    for (int c = 0; c < 3; ++c)
+        for (int s = 0; s < m.ns; ++s)
+        {
+            ep[s][0][c] = (int)ReadBits(m.cb);
+            ep[s][1][c] = (int)ReadBits(m.cb);
+        }
+    if (m.ab)
+        for (int s = 0; s < m.ns; ++s)
+        {
+            ep[s][0][3] = (int)ReadBits(m.ab);
+            ep[s][1][3] = (int)ReadBits(m.ab);
+        }
+
+    const int channelCount = m.ab ? 4 : 3;
+    if (m.epb)
+        for (int s = 0; s < m.ns; ++s)
+            for (int e = 0; e < 2; ++e)
             {
-                const int pix = y * 4 + x;
-                const int idx = pixIndex(pix);
-                const int sub = flip ? (y > 1) : (x > 1);
-                const int* m = sub ? m2 : m1;
-                const int r = sub ? R2 : R, g = sub ? G2 : G, b = sub ? B2 : B;
-                uint8_t* o = px + pix * 4;
-                o[0] = (uint8_t)ETC2Clamp(r + m[idx]);
-                o[1] = (uint8_t)ETC2Clamp(g + m[idx]);
-                o[2] = (uint8_t)ETC2Clamp(b + m[idx]);
-                o[3] = 255;
+                const int pbit = (int)ReadBits(1);
+                for (int c = 0; c < channelCount; ++c)
+                    ep[s][e][c] = (ep[s][e][c] << 1) | pbit;
             }
-        return;
-    }
-    const int R5 = (int)((v >> 58) & 31);
-    int Rd = (int)((v >> 55) & 7);
-    if (Rd > 3) Rd -= 8;
-    const int G5 = (int)((v >> 50) & 31);
-    int Gd = (int)((v >> 47) & 7);
-    if (Gd > 3) Gd -= 8;
-    const int B5 = (int)((v >> 42) & 31);
-    int Bd = (int)((v >> 39) & 7);
-    if (Bd > 3) Bd -= 8;
-    const int R1 = R5 + Rd, G1 = G5 + Gd, B1 = B5 + Bd;
-    const bool okR = (R1 >= 0 && R1 <= 31);
-    const bool okG = (G1 >= 0 && G1 <= 31);
-    const bool okB = (B1 >= 0 && B1 <= 31);
-    if (okR && okG && okB)
+    else if (m.spb)
+        for (int s = 0; s < m.ns; ++s)
+        {
+            const int pbit = (int)ReadBits(1);
+            for (int e = 0; e < 2; ++e)
+                for (int c = 0; c < channelCount; ++c)
+                    ep[s][e][c] = (ep[s][e][c] << 1) | pbit;
+        }
+
+    const int colorBits = m.cb + ((m.epb || m.spb) ? 1 : 0);
+    const int alphaBits = m.ab ? m.ab + ((m.epb || m.spb) ? 1 : 0) : 0;
+    for (int s = 0; s < m.ns; ++s)
+        for (int e = 0; e < 2; ++e)
+        {
+            for (int c = 0; c < 3; ++c)
+                ep[s][e][c] = (ep[s][e][c] << (8 - colorBits)) |
+                               (ep[s][e][c] >> (2 * colorBits - 8));
+            if (m.ab)
+                ep[s][e][3] = (ep[s][e][3] << (8 - alphaBits)) |
+                               (ep[s][e][3] >> (2 * alphaBits - 8));
+            else
+                ep[s][e][3] = 255;
+        }
+
+    int anchors[3] = {0, 0, 0};
+    if (m.ns >= 2)
+        anchors[1] = kBC7A2[part];
+    if (m.ns >= 3)
     {
-        // differential 模式：5bit 基色 + 3bit 差分
-        const int R = ETC2Extend5(R5), G = ETC2Extend5(G5), B = ETC2Extend5(B5);
-        const int R2 = ETC2Extend5(R1), G2 = ETC2Extend5(G1), B2 = ETC2Extend5(B1);
-        const int t1 = (int)((v >> 36) & 7);
-        const int t2 = (int)((v >> 33) & 7);
-        const int flip = (int)((v >> 32) & 1);
-        const int* m1 = ETC2StssTables[t1];
-        const int* m2 = ETC2StssTables[t2];
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
-            {
-                const int pix = y * 4 + x;
-                const int idx = pixIndex(pix);
-                const int sub = flip ? (y > 1) : (x > 1);
-                const int* m = sub ? m2 : m1;
-                const int r = sub ? R2 : R, g = sub ? G2 : G, b = sub ? B2 : B;
-                uint8_t* o = px + pix * 4;
-                o[0] = (uint8_t)ETC2Clamp(r + m[idx]);
-                o[1] = (uint8_t)ETC2Clamp(g + m[idx]);
-                o[2] = (uint8_t)ETC2Clamp(b + m[idx]);
-                o[3] = 255;
-            }
-        return;
+        anchors[1] = kBC7A3a[part];
+        anchors[2] = kBC7A3b[part];
     }
-    if (!okR)
+
+    const uint8_t* weights1 = (m.ib == 2) ? kBC7W2 : (m.ib == 3) ? kBC7W3 : kBC7W4;
+    int indices1[16];
+    for (int i = 0; i < 16; ++i)
     {
-        // T 模式
-        const int R = ETC2Extend4(((int)((v >> 60) & 3) << 2) | (int)((v >> 56) & 3));
-        const int G = ETC2Extend4((int)((v >> 52) & 15));
-        const int B = ETC2Extend4((int)((v >> 48) & 15));
-        const int R2 = ETC2Extend4((int)((v >> 44) & 15));
-        const int G2 = ETC2Extend4((int)((v >> 40) & 15));
-        const int B2 = ETC2Extend4((int)((v >> 36) & 15));
-        const int d = ETC2DistanceTable[(int)(((v >> 34) & 3) << 1 | ((v >> 32) & 1))];
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
-            {
-                const int pix = y * 4 + x;
-                const int idx = pixIndex(pix);
-                uint8_t* o = px + pix * 4;
-                if (idx == 0)
-                {
-                    o[0] = (uint8_t)R; o[1] = (uint8_t)G; o[2] = (uint8_t)B;
-                }
-                else
-                {
-                    o[0] = (uint8_t)ETC2Clamp(R2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
-                    o[1] = (uint8_t)ETC2Clamp(G2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
-                    o[2] = (uint8_t)ETC2Clamp(B2 + (idx == 1 ? d : (idx == 2 ? 0 : -d)));
-                }
-                o[3] = 255;
-            }
-        return;
+        int sub = 0;
+        if (m.ns == 2)
+            sub = (kBC7P2[part] >> i) & 1;
+        else if (m.ns == 3)
+            sub = (int)((kBC7P3[part] >> (2 * i)) & 3);
+        indices1[i] = (int)ReadBits(m.ib - (i == anchors[sub] ? 1 : 0));
     }
-    if (!okG)
+
+    int indices2[16] = {};
+    const uint8_t* weights2 = nullptr;
+    if (m.ib2)
     {
-        // H 模式
-        const int R = ETC2Extend4((int)((v >> 59) & 15));
-        const int G = ETC2Extend4(((int)((v >> 55) & 7) << 1) | (int)((v >> 53) & 1));
-        const int B = ETC2Extend4(((int)((v >> 52) & 1) << 3) | (int)((v >> 46) & 7));
-        const int R2 = ETC2Extend4((int)((v >> 42) & 15));
-        const int G2 = ETC2Extend4((int)((v >> 38) & 15));
-        const int B2 = ETC2Extend4((int)((v >> 34) & 15));
-        const int c1 = (R << 16) | (G << 8) | B;
-        const int c2 = (R2 << 16) | (G2 << 8) | B2;
-        const int d = ETC2DistanceTable[(int)(((v >> 33) & 1) << 2 | ((v >> 32) & 1) << 1 |
-                                             ((c1 >= c2) ? 1 : 0))];
-        for (int y = 0; y < 4; ++y)
-            for (int x = 0; x < 4; ++x)
-            {
-                const int pix = y * 4 + x;
-                const int idx = pixIndex(pix);
-                const int baseR = (idx < 2) ? R : R2;
-                const int baseG = (idx < 2) ? G : G2;
-                const int baseB = (idx < 2) ? B : B2;
-                const int s = ((idx & 1) == 0) ? d : -d;
-                uint8_t* o = px + pix * 4;
-                o[0] = (uint8_t)ETC2Clamp(baseR + s);
-                o[1] = (uint8_t)ETC2Clamp(baseG + s);
-                o[2] = (uint8_t)ETC2Clamp(baseB + s);
-                o[3] = 255;
-            }
-        return;
+        weights2 = (m.ib2 == 2) ? kBC7W2 : (m.ib2 == 3) ? kBC7W3 : kBC7W4;
+        for (int i = 0; i < 16; ++i)
+            indices2[i] = (int)ReadBits(m.ib2 - (i == 0 ? 1 : 0));
     }
-    // planar 模式（6-7-6 三基色，双线性插值）
-    const int R = ETC2Extend6((int)((v >> 57) & 63));
-    const int G = ETC2Extend7(((int)((v >> 56) & 1) << 6) | (int)((v >> 49) & 63));
-    const int B = ETC2Extend6(((int)((v >> 48) & 1) << 6) | (int)((v >> 43) & 3) << 4 |
-                              (int)((v >> 37) & 7));
-    const int Rh = ETC2Extend6((int)((v >> 31) & 63));
-    const int Gh = ETC2Extend7((int)((v >> 24) & 127));
-    const int Bh = ETC2Extend6((int)((v >> 18) & 63));
-    const int Rv = ETC2Extend6((int)((v >> 12) & 63));
-    const int Gv = ETC2Extend7((int)((v >> 5) & 127));
-    const int Bv = ETC2Extend6((int)(v & 63));
+
+    for (int i = 0; i < 16; ++i)
+    {
+        const int x = i & 3, y = i >> 2;
+        int sub = 0;
+        if (m.ns == 2)
+            sub = (kBC7P2[part] >> i) & 1;
+        else if (m.ns == 3)
+            sub = (int)((kBC7P3[part] >> (2 * i)) & 3);
+
+        const int w1 = weights1[indices1[i]];
+        uint8_t r = BC7Lerp(ep[sub][0][0], ep[sub][1][0], w1);
+        uint8_t g = BC7Lerp(ep[sub][0][1], ep[sub][1][1], w1);
+        uint8_t b = BC7Lerp(ep[sub][0][2], ep[sub][1][2], w1);
+        uint8_t a = BC7Lerp(ep[sub][0][3], ep[sub][1][3], w1);
+        if (m.ib2)
+        {
+            const int w2 = weights2[indices2[i]];
+            if (indexSelection == 0)
+                a = BC7Lerp(ep[sub][0][3], ep[sub][1][3], w2);
+            else
+            {
+                r = BC7Lerp(ep[sub][0][0], ep[sub][1][0], w2);
+                g = BC7Lerp(ep[sub][0][1], ep[sub][1][1], w2);
+                b = BC7Lerp(ep[sub][0][2], ep[sub][1][2], w2);
+            }
+        }
+        if (rotation == 1)
+        {
+            const uint8_t t = a;
+            a = r;
+            r = t;
+        }
+        else if (rotation == 2)
+        {
+            const uint8_t t = a;
+            a = g;
+            g = t;
+        }
+        else if (rotation == 3)
+        {
+            const uint8_t t = a;
+            a = b;
+            b = t;
+        }
+        out[y][x][0] = r;
+        out[y][x][1] = g;
+        out[y][x][2] = b;
+        out[y][x][3] = a;
+    }
+}
+
+static void BC7DecodeBlockToTexture(const uint8_t* blk, uint8_t* px, int stridePx)
+{
+    uint8_t rgba[4][4][4];
+    BC7DecodeBlock(blk, rgba);
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x)
         {
-            uint8_t* o = px + (y * 4 + x) * 4;
-            o[0] = (uint8_t)ETC2Clamp((x * (Rh - R) + y * (Rv - R) + 4 * R + 2) >> 2);
-            o[1] = (uint8_t)ETC2Clamp((x * (Gh - G) + y * (Gv - G) + 4 * G + 2) >> 2);
-            o[2] = (uint8_t)ETC2Clamp((x * (Bh - B) + y * (Bv - B) + 4 * B + 2) >> 2);
-            o[3] = 255;
+            uint8_t* o = px + ((size_t)y * stridePx + x) * 4;
+            std::memcpy(o, rgba[y][x], 4);
         }
+}
+
+// ---- ETC2/EAC 软件解码（整体采用 AetherKiri krkrgles.cpp 的真机验证实现）----
+// 像素索引行主序 pixelIdx=x*4+y、索引位 lo>>(31-idx)/lo>>(15-idx)、
+// EAC alpha 写入转置 (x=i/4,y=i%4)、modifier 表正负交替序——与该引擎实际
+// 播放这些 CG 的行为一致。
+const int kETC2ModifierTable[8][4] = {
+    {  2,   8,  -2,   -8}, {  5,  17,  -5,  -17}, {  9,  29,  -9,  -29}, { 13,  42, -13,  -42},
+    { 18,  60, -18,  -60}, { 24,  80, -24,  -80}, { 33, 106, -33, -106}, { 47, 183, -47, -183}
+};
+const int kEACModifierTable[16][8] = {
+    { -3, -6,  -9, -15,  2,  5,  8, 14}, { -3, -7, -10, -13,  2,  6,  9, 12},
+    { -2, -5,  -8, -13,  1,  4,  7, 12}, { -2, -4,  -6, -13,  1,  3,  5, 12},
+    { -3, -6,  -8, -12,  2,  5,  7, 11}, { -3, -7,  -9, -11,  2,  6,  8, 10},
+    { -4, -7,  -8, -11,  3,  6,  7, 10}, { -3, -5,  -8, -11,  2,  4,  7, 10},
+    { -2, -6,  -8, -10,  1,  5,  7,  9}, { -2, -5,  -8, -10,  1,  4,  7,  9},
+    { -2, -4,  -8, -10,  1,  3,  7,  9}, { -2, -5,  -7, -10,  1,  4,  6,  9},
+    { -3, -4,  -7, -10,  2,  3,  6,  9}, { -1, -2,  -3, -10,  0,  1,  2,  9},
+    { -4, -6,  -8,  -9,  3,  5,  7,  8}, { -3, -5,  -7,  -9,  2,  4,  6,  8}
+};
+
+inline uint8_t clamp255(int v) { return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
+
+inline int extend4to8(int v) { return (v << 4) | v; }
+inline int extend5to8(int v) { return (v << 3) | (v >> 2); }
+inline int extend6to8(int v) { return (v << 2) | (v >> 4); }
+inline int extend7to8(int v) { return (v << 1) | (v >> 6); }
+
+const int kETC2DistTable[8] = { 3, 6, 11, 16, 23, 32, 47, 64 };
+
+void DecodeETC2Block(const uint8_t *src, uint8_t rgba[4][4][4]) {
+    uint32_t hi = (static_cast<uint32_t>(src[0]) << 24) |
+                  (static_cast<uint32_t>(src[1]) << 16) |
+                  (static_cast<uint32_t>(src[2]) << 8)  |
+                  static_cast<uint32_t>(src[3]);
+    uint32_t lo = (static_cast<uint32_t>(src[4]) << 24) |
+                  (static_cast<uint32_t>(src[5]) << 16) |
+                  (static_cast<uint32_t>(src[6]) << 8)  |
+                  static_cast<uint32_t>(src[7]);
+
+    bool diffBit = (hi >> 1) & 1;
+    bool flipBit = hi & 1;
+
+    if (!diffBit) {
+        // Individual mode
+        int r1 = extend4to8((hi >> 28) & 0xF);
+        int r2 = extend4to8((hi >> 24) & 0xF);
+        int g1 = extend4to8((hi >> 20) & 0xF);
+        int g2 = extend4to8((hi >> 16) & 0xF);
+        int b1 = extend4to8((hi >> 12) & 0xF);
+        int b2 = extend4to8((hi >>  8) & 0xF);
+        int tbl1 = (hi >> 5) & 0x7;
+        int tbl2 = (hi >> 2) & 0x7;
+
+        for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+            int pixelIdx = x * 4 + y;
+            int msb = (lo >> (31 - pixelIdx)) & 1;
+            int lsb = (lo >> (15 - pixelIdx)) & 1;
+            int idx = (msb << 1) | lsb;
+            bool sb2 = flipBit ? (y >= 2) : (x >= 2);
+            int mod = kETC2ModifierTable[sb2 ? tbl2 : tbl1][idx];
+            rgba[y][x][0] = clamp255((sb2 ? r2 : r1) + mod);
+            rgba[y][x][1] = clamp255((sb2 ? g2 : g1) + mod);
+            rgba[y][x][2] = clamp255((sb2 ? b2 : b1) + mod);
+            rgba[y][x][3] = 255;
+        }
+        return;
+    }
+
+    // Differential mode: check for overflow → T, H, or Planar
+    int R = (hi >> 27) & 0x1F;
+    int dR = static_cast<int>((hi >> 24) & 0x7); if (dR >= 4) dR -= 8;
+    int G = (hi >> 19) & 0x1F;
+    int dG = static_cast<int>((hi >> 16) & 0x7); if (dG >= 4) dG -= 8;
+    int B = (hi >> 11) & 0x1F;
+    int dB = static_cast<int>((hi >>  8) & 0x7); if (dB >= 4) dB -= 8;
+
+    int R2c = R + dR, G2c = G + dG, B2c = B + dB;
+
+    if (R2c < 0 || R2c > 31) {
+        // --- T mode (etcpack: THUMB59T) ---
+        // R1 = bits[58:57,56:55], G1 = bits[54:51], B1 = bits[50:47]
+        // R2 = bits[46:43], G2 = bits[42:39], B2 = bits[38:35], d = bits[34:32]
+        int r1 = extend4to8((((src[0] >> 1) & 0x3) << 2) | ((src[0] & 0x1) << 1) | ((src[1] >> 7) & 0x1));
+        int g1 = extend4to8((src[1] >> 3) & 0xF);
+        int b1 = extend4to8(((src[1] & 0x7) << 1) | ((src[2] >> 7) & 0x1));
+        int r2 = extend4to8((src[2] >> 3) & 0xF);
+        int g2 = extend4to8(((src[2] & 0x7) << 1) | ((src[3] >> 7) & 0x1));
+        int b2 = extend4to8((src[3] >> 3) & 0xF);
+        int distIdx = src[3] & 0x7;
+        int dist = kETC2DistTable[distIdx];
+        int paint[4][3] = {
+            { r1, g1, b1 },
+            { clamp255(r2 + dist), clamp255(g2 + dist), clamp255(b2 + dist) },
+            { r2, g2, b2 },
+            { clamp255(r2 - dist), clamp255(g2 - dist), clamp255(b2 - dist) }
+        };
+        for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+            int pixelIdx = x * 4 + y;
+            int msb = (lo >> (31 - pixelIdx)) & 1;
+            int lsb = (lo >> (15 - pixelIdx)) & 1;
+            int idx = (msb << 1) | lsb;
+            rgba[y][x][0] = clamp255(paint[idx][0]);
+            rgba[y][x][1] = clamp255(paint[idx][1]);
+            rgba[y][x][2] = clamp255(paint[idx][2]);
+            rgba[y][x][3] = 255;
+        }
+        return;
+    }
+
+    if (G2c < 0 || G2c > 31) {
+        // --- H mode (etcpack: THUMB58H) ---
+        // Color0 = bits[57:46], Color1 = bits[45:34], d = bits[34:33]
+        int r1_4 = ((src[0] & 0x3) << 2) | ((src[1] >> 6) & 0x3);
+        int g1_4 = (src[1] >> 2) & 0xF;
+        int b1_4 = ((src[1] & 0x3) << 2) | ((src[2] >> 6) & 0x3);
+        int r2_4 = (src[2] >> 2) & 0xF;
+        int g2_4 = ((src[2] & 0x3) << 2) | ((src[3] >> 6) & 0x3);
+        int b2_4 = (src[3] >> 2) & 0xF;
+        int r1 = extend4to8(r1_4), g1 = extend4to8(g1_4), b1 = extend4to8(b1_4);
+        int r2 = extend4to8(r2_4), g2 = extend4to8(g2_4), b2 = extend4to8(b2_4);
+        int distIdx = (src[3] >> 1) & 0x3;
+        int packed0 = (r1_4 << 8) | (g1_4 << 4) | b1_4;
+        int packed1 = (r2_4 << 8) | (g2_4 << 4) | b2_4;
+        if (packed0 >= packed1) distIdx = (distIdx << 1) | 1;
+        else                    distIdx = distIdx << 1;
+        int dist = kETC2DistTable[distIdx];
+        int paint[4][3] = {
+            { clamp255(r1 + dist), clamp255(g1 + dist), clamp255(b1 + dist) },
+            { clamp255(r1 - dist), clamp255(g1 - dist), clamp255(b1 - dist) },
+            { clamp255(r2 + dist), clamp255(g2 + dist), clamp255(b2 + dist) },
+            { clamp255(r2 - dist), clamp255(g2 - dist), clamp255(b2 - dist) }
+        };
+        for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+            int pixelIdx = x * 4 + y;
+            int msb = (lo >> (31 - pixelIdx)) & 1;
+            int lsb = (lo >> (15 - pixelIdx)) & 1;
+            int idx = (msb << 1) | lsb;
+            rgba[y][x][0] = clamp255(paint[idx][0]);
+            rgba[y][x][1] = clamp255(paint[idx][1]);
+            rgba[y][x][2] = clamp255(paint[idx][2]);
+            rgba[y][x][3] = 255;
+        }
+        return;
+    }
+
+    if (B2c < 0 || B2c > 31) {
+        // --- Planar mode (etcpack: Planar57) ---
+        // RO=bits[62:57], GO=bits[54:48], BO=bits[44:39]
+        // RH=bits[38:33], GH=bits[32:26], BH=bits[25:20]
+        // RV=bits[19:14], GV=bits[13:7],  BV=bits[6:1]
+        int RO = extend6to8((src[0] >> 1) & 0x3F);
+        int GO = extend7to8(((src[0] & 0x1) << 6) | ((src[1] >> 2) & 0x3F));
+        int BO = extend6to8(((src[2] & 0x1F) << 1) | ((src[3] >> 7) & 0x1));
+        int RH = extend6to8((src[3] >> 1) & 0x3F);
+        int GH = extend7to8(((src[3] & 0x1) << 6) | ((src[4] >> 2) & 0x3F));
+        int BH = extend6to8(((src[4] & 0x3) << 4) | ((src[5] >> 4) & 0xF));
+        int RV = extend6to8(((src[5] & 0xF) << 2) | ((src[6] >> 6) & 0x3));
+        int GV = extend7to8(((src[6] & 0x3F) << 1) | ((src[7] >> 7) & 0x1));
+        int BV = extend6to8((src[7] >> 1) & 0x3F);
+        for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+            rgba[y][x][0] = clamp255((x * (RH - RO) + y * (RV - RO) + 4 * RO + 2) >> 2);
+            rgba[y][x][1] = clamp255((x * (GH - GO) + y * (GV - GO) + 4 * GO + 2) >> 2);
+            rgba[y][x][2] = clamp255((x * (BH - BO) + y * (BV - BO) + 4 * BO + 2) >> 2);
+            rgba[y][x][3] = 255;
+        }
+        return;
+    }
+
+    // --- Standard differential mode ---
+    int r1 = extend5to8(R), g1 = extend5to8(G), b1 = extend5to8(B);
+    int r2 = extend5to8(R2c), g2 = extend5to8(G2c), b2 = extend5to8(B2c);
+    int tbl1 = (hi >> 5) & 0x7;
+    int tbl2 = (hi >> 2) & 0x7;
+
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+        int pixelIdx = x * 4 + y;
+        int msb = (lo >> (31 - pixelIdx)) & 1;
+        int lsb = (lo >> (15 - pixelIdx)) & 1;
+        int idx = (msb << 1) | lsb;
+        bool sb2 = flipBit ? (y >= 2) : (x >= 2);
+        int mod = kETC2ModifierTable[sb2 ? tbl2 : tbl1][idx];
+        rgba[y][x][0] = clamp255((sb2 ? r2 : r1) + mod);
+        rgba[y][x][1] = clamp255((sb2 ? g2 : g1) + mod);
+        rgba[y][x][2] = clamp255((sb2 ? b2 : b1) + mod);
+        rgba[y][x][3] = 255;
+    }
+}
+
+void DecodeEACBlock(const uint8_t *src, uint8_t alpha[4][4]) {
+    int base = src[0];
+    int multiplier = (src[1] >> 4) & 0xF;
+    int tableIdx = src[1] & 0xF;
+    if (multiplier == 0) multiplier = 1;
+
+    uint64_t bits = 0;
+    for (int i = 2; i < 8; ++i) bits = (bits << 8) | src[i];
+
+    for (int i = 0; i < 16; ++i) {
+        int shift = 45 - i * 3;
+        int pixIdx = (bits >> shift) & 0x7;
+        int val = base + kEACModifierTable[tableIdx][pixIdx] * multiplier;
+        int x = i / 4, y = i % 4;
+        alpha[y][x] = clamp255(val);
+    }
+}
+
+
+// ---- krkrsdl3 适配接口（像素输出到 RGBA 缓冲）----
+static void ETC2DecodeBlock(const uint8_t* blk, uint8_t* px, int stridePx)
+{
+    uint8_t rgba[4][4][4];
+    DecodeETC2Block(blk, rgba);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+        {
+            uint8_t* o = px + ((size_t)y * stridePx + x) * 4;
+            o[0] = rgba[y][x][0];
+            o[1] = rgba[y][x][1];
+            o[2] = rgba[y][x][2];
+            o[3] = rgba[y][x][3];
+        }
+}
+
+static void EACAlphaDecodeBlock(const uint8_t* blk, uint8_t* alpha16)
+{
+    uint8_t alpha[4][4];
+    DecodeEACBlock(blk, alpha);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            alpha16[y * 4 + x] = alpha[y][x];
+}
+
+// KTX1 mip0 软件解码 → RGBA。
+// 0x8e8c 是 GL_COMPRESSED_RGBA_BPTC_UNORM_EXT（BC7，16B/块）；
+// 0x9274/0x9275 是 ETC2 RGB（8B/块）；0x9278/0x9279 是 ETC2 RGBA/EAC
+//（16B/块，alpha 半块在前、color 半块在后）。素材每级 mip 前还带 4B imageSize。
+static bool DecodeKtxMip0(const std::vector<uint8_t>& ktx,
+                          std::vector<uint8_t>& rgba,
+                          int& tw,
+                          int& th)
+{
+    krkrsdl3::Live2DContainer::KTXInfo ki;
+    if (!krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+        return false;
+    tw = (int)ki.pixelWidth;
+    th = (int)ki.pixelHeight;
+    if (tw <= 0 || th <= 0)
+        return false;
+
+    // KTX1 体布局（Khronos）：对每个 mip，先 4 字节 imageSize（LE），随后该 mip
+    // 数据（压缩格式按 4 字节对齐）。ETC2 RGB 每块 8B；BC7/ETC2 RGBA 每块 16B。
+    // mip 级数取头部声明值（本素材 mips=2）。
+    const int mipLevels = (int)ki.mipLevels;
+    auto mipChainSize = [tw, th, mipLevels](size_t blockBytes, bool withPrefix) -> size_t {
+        size_t total = 0;
+        int mw = tw, mh = th;
+        for (int m = 0; m < mipLevels; ++m)
+        {
+            total += (size_t)((mw + 3) / 4) * ((mh + 3) / 4) * blockBytes;
+            if (withPrefix)
+                total += 4;
+            mw = std::max(1, mw / 2);
+            mh = std::max(1, mh / 2);
+        }
+        return total;
+    };
+
+    enum class BlockFormat
+    {
+        Etc2Rgb,
+        Etc2Rgba,
+        Bc7Rgba,
+    };
+    const size_t body = ki.texBodySize;
+    const bool declaredBptc = (ki.internalFormat == 0x8e8cu);
+    const bool declaredRGBA = (ki.internalFormat == 0x9278u || ki.internalFormat == 0x9279u);
+    BlockFormat format = declaredBptc ? BlockFormat::Bc7Rgba
+                                      : (declaredRGBA ? BlockFormat::Etc2Rgba
+                                                      : BlockFormat::Etc2Rgb);
+    bool hasAlpha = format != BlockFormat::Etc2Rgb;
+    size_t blockBytes = format == BlockFormat::Etc2Rgb ? 8 : 16;
+    bool withPrefix = false;
+    bool dualRgb8 = false;
+    if (body == mipChainSize(blockBytes, false))
+    {
+        withPrefix = false; // 纯 mip 链（多数 KTX 写法）
+    }
+    else if (body == mipChainSize(blockBytes, true))
+    {
+        withPrefix = true; // 每 mip 带 imageSize 前缀
+    }
+    else if (!declaredBptc && !declaredRGBA && body == mipChainSize(16, true))
+    {
+        // 仅对未知/错误头部允许按体积回退为 ETC2 RGBA；0x8e8c 已由头部确定为 BC7。
+        format = BlockFormat::Etc2Rgba;
+        hasAlpha = true;
+        blockBytes = 16;
+        withPrefix = true;
+    }
+    else if (!declaredBptc && !declaredRGBA && body == mipChainSize(16, false))
+    {
+        format = BlockFormat::Etc2Rgba;
+        hasAlpha = true;
+        blockBytes = 16;
+        withPrefix = false;
+    }
+    else if (!declaredBptc && !declaredRGBA &&
+             body == 4 + mipChainSize(8, false) + 4 + mipChainSize(8, false))
+    {
+        // 双 RGB8 链：按第一条链解码（mip0 数据从 +4 开始，8B/块）
+        hasAlpha = false;
+        blockBytes = 8;
+        withPrefix = true;
+        dualRgb8 = true;
+    }
+    const char* formatName = format == BlockFormat::Bc7Rgba
+                                 ? "bc7"
+                                 : (format == BlockFormat::Etc2Rgba ? "etc2-rgba" : "etc2-rgb");
+    LIVE2D_LOG("  ktx mip0 decode fmt=0x%x type=%s %dx%d alpha=%d blockBytes=%zu prefix=%d "
+               "dualRgb8=%d body=%zu",
+               ki.internalFormat, formatName, tw, th, (int)hasAlpha, blockBytes, (int)withPrefix,
+               (int)dualRgb8, body);
+
+    rgba.assign((size_t)tw * th * 4, 0);
+    const uint8_t* base = ktx.data() + ki.texBodyOffset;
+    const uint8_t* p = base + (withPrefix ? 4 : 0); // mip0 数据起点
+    for (int by = 0; by < th / 4; ++by)
+        for (int bx = 0; bx < tw / 4; ++bx)
+        {
+            uint8_t* o = rgba.data() + ((size_t)by * 4 * tw + bx * 4) * 4;
+            if (format == BlockFormat::Bc7Rgba)
+            {
+                BC7DecodeBlockToTexture(p, o, tw);
+            }
+            else if (format == BlockFormat::Etc2Rgba)
+            {
+                uint8_t alpha[16];
+                EACAlphaDecodeBlock(p, alpha);
+                ETC2DecodeBlock(p + 8, o, tw);
+                for (int i = 0; i < 16; ++i)
+                    o[i * 4 + 3] = alpha[i];
+            }
+            else
+            {
+                ETC2DecodeBlock(p, o, tw); // RGB8：无 alpha 半块
+            }
+            p += blockBytes;
+        }
+    return true;
 }
 
 void PngChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t size)
@@ -231,7 +747,7 @@ void PngChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data
     out.insert(out.end(), type, type + 4);
     out.insert(out.end(), data, data + size);
     const uint32_t crc = crc32(0, (const Bytef*)type, 4);
-    const uint32_t crc2 = crc32(crc, (const Bytef*)data, (uInt)size);
+    const uint32_t crc2 = (data && size) ? crc32(crc, (const Bytef*)data, (uInt)size) : crc;
     out.push_back((uint8_t)(crc2 >> 24));
     out.push_back((uint8_t)(crc2 >> 16));
     out.push_back((uint8_t)(crc2 >> 8));
@@ -398,6 +914,11 @@ static void* g_cachedTex = nullptr; // g_lastFrame 的 GPU 纹理（缓存帧路
 static TVPSprite* g_hookedSprite = nullptr;         // 被我们交换过贴图句柄的 sprite
 static void* g_originalSpriteTexture = nullptr;     // 交换前 sprite 的原始贴图句柄
 static int g_originalSpriteW = 0, g_originalSpriteH = 0; // 交换前 sprite 尺寸（恢复用）
+// 窗口尺寸（overlay 钩子传入；硬件后端的 DrawWindowTexture 需要归一化坐标）
+static int g_winW = 0, g_winH = 0;
+// 软件后端的叠加贴图（target 内容回读上传；GPU 路径直接用 target 纹理）
+static void* g_overlayTex = nullptr;
+static int g_overlayTexW = 0, g_overlayTexH = 0;
 
 class Live2DModel
 {
@@ -430,12 +951,144 @@ public:
         return TJS_S_OK;
     }
 #if defined(__aarch64__)
+    // 画布映射：模型单位 → 目标像素。以 csmReadCanvasInfo 的画布像素尺寸与原点为准
+    // （origin 通常为画布中心），按目标/画布 的像素比缩放；不能按顶点包围盒铺满
+    // （该模型顶点包围盒比画布大 24%/49%，会导致比例与位置双错）。
+    struct CanvasMap
+    {
+        float originX = 0, originY = 0; // 画布原点在目标像素中的位置
+        float scaleX = 1, scaleY = 1;   // 单位 → 目标像素
+        int w = 0, h = 0;               // 目标尺寸
+
+        void Vertex(const float* v, float& px, float& py) const
+        {
+            px = originX + v[0] * scaleX;
+            py = originY - v[1] * scaleY; // 模型 y 向上，画布 y 向下
+        }
+    };
+
+    static CanvasMap MakeCanvasMap(const krkrsdl3::Live2DModelCore& core, int w, int h)
+    {
+        CanvasMap m;
+        m.w = w;
+        m.h = h;
+        const float canvasW = core.GetCanvasWidth();
+        const float canvasH = core.GetCanvasHeight();
+        const float ppu = core.GetPixelsPerUnit();
+        if (canvasW > 0.0f && canvasH > 0.0f && ppu > 0.0f)
+        {
+            const float sx = (float)w / canvasW; // 目标像素 / 画布像素
+            const float sy = (float)h / canvasH;
+            m.scaleX = ppu * sx;
+            m.scaleY = ppu * sy;
+            m.originX = core.GetCanvasOriginX() * sx;
+            m.originY = core.GetCanvasOriginY() * sy;
+        }
+        return m;
+    }
+
+    static bool DrawDrawableMesh(krkrsdl3::iTVPRenderBackend* rb,
+                                 const krkrsdl3::Live2DModelCore& core,
+                                 const std::vector<void*>& textures,
+                                 int d,
+                                 const CanvasMap& cm,
+                                 std::vector<float>& inter,
+                                 float opacityOverride = -1.0f,
+                                 int blendOverride = -1,
+                                 bool useMultiplyColor = true,
+                                 bool allowInvisible = false)
+    {
+        const int vc = core.GetDrawableVertexCount(d);
+        const int ic = core.GetDrawableIndexCount(d);
+        const int ti = core.GetDrawableTextureIndex(d);
+        if (!rb || (!allowInvisible && !core.IsDrawableVisible(d)) || vc < 3 || ic < 3 ||
+            ti < 0 || ti >= (int)textures.size() || !textures[ti])
+            return false;
+        const float* v = core.GetDrawableVertexPositions(d);
+        const float* uv = core.GetDrawableVertexUvs(d);
+        const unsigned short* indices = core.GetDrawableIndices(d);
+        if (!v || !uv || !indices)
+            return false;
+        const int w = cm.w, h = cm.h;
+        inter.clear();
+        inter.reserve((size_t)vc * 4);
+        for (int i = 0; i < vc; ++i)
+        {
+            float px = 0, py = 0;
+            cm.Vertex(v + i * 2, px, py);
+            inter.push_back(px / w * 2.0f - 1.0f);
+            inter.push_back(1.0f - py / h * 2.0f);
+            inter.push_back(uv[i * 2]);
+            inter.push_back(1.0f - uv[i * 2 + 1]);
+        }
+        const int bm = blendOverride >= 0 ? blendOverride : core.GetDrawableBlendMode(d);
+        // Cubism blend mode: 0=Normal 1=Additive 2=Multiplicative → 预乘混合码
+        int gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_NORMAL;
+        if (bm == 1)
+            gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_ADD;
+        else if (bm == 2)
+            gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_MUL;
+        rb->SetBlendMode(gm);
+        float mod[4] = {1, 1, 1, 1};
+        if (useMultiplyColor)
+            if (const float* mc = core.GetDrawableMultiplyColors(d))
+                std::memcpy(mod, mc, sizeof(mod));
+        rb->DrawMesh(inter.data(), vc, indices, ic, textures[ti],
+                     opacityOverride >= 0.0f ? opacityOverride : core.GetDrawableOpacity(d), mod);
+        return true;
+    }
+
+    // 遮罩缓冲（alpha）：清 0 → 画遮罩 drawable（alpha over）。
+    // maskTarget 由调用方按帧复用（避免每个 drawable 都建 1920×1080 target）；
+    // 完成后把绘制目标切回 drawTarget 并绑定遮罩。
+    static bool BuildDrawableMask(krkrsdl3::iTVPRenderBackend* rb,
+                                  const krkrsdl3::Live2DModelCore& core,
+                                  const std::vector<void*>& textures,
+                                  int d,
+                                  void* drawTarget,
+                                  void* maskTarget,
+                                  const CanvasMap& cm,
+                                  std::vector<float>& inter)
+    {
+        const int maskCount = core.GetDrawableMaskCount(d);
+        const int* masks = core.GetDrawableMasks(d);
+        if (!rb || !drawTarget || !maskTarget || maskCount <= 0 || !masks)
+            return false;
+        rb->SetTarget(maskTarget);
+        rb->SetMask(nullptr);
+        rb->SetMaskInverted(false);
+        rb->ClearTarget(true);
+        for (int i = 0; i < maskCount; ++i)
+        {
+            const int maskDrawable = masks[i];
+            if (maskDrawable >= 0 && maskDrawable < core.GetDrawableCount())
+                DrawDrawableMesh(rb, core, textures, maskDrawable, cm, inter, 1.0f, 0, false,
+                                 true);
+        }
+        rb->SetTarget(drawTarget);
+        rb->SetMask(maskTarget);
+        return true;
+    }
+
     // Phase 3：把模型 drawable 渲染到离屏 target 并存 PNG（验证渲染管线）
     static void DebugRenderPng(Live2DModel* self)
     {
         if (!self)
             return;
-        self->core_.Update(); // 先按当前参数重算（opacity/顶点）；缺失则不画
+        if (!self->motionData_.empty())
+        {
+            // 当前动态 CG 未收到 startMotion；先固定采样长动作中点验证参数动画。
+            const size_t debugMotionIndex = self->motionData_.size() > 2 ? 2 : 0;
+            const auto& motion = self->motionData_[debugMotionIndex];
+            ApplyMotion(self->core_, motion, motion.duration * 0.5f);
+            LIVE2D_LOG("  debug motion=%zu t=%.3f curves=%zu", debugMotionIndex,
+                       motion.duration * 0.5f,
+                       motion.curves.size());
+        }
+        else
+        {
+            self->core_.Update(); // 先按当前参数重算（opacity/顶点）；缺失则不画
+        }
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb)
             return;
@@ -465,27 +1118,54 @@ public:
 
         // 1) 纹理：ETC2 KTX 软件解码 → RGBA（GL 上下文不支持压缩上传，见 err=0x501）
         std::vector<void*> textures;
+        int dbgTexIdx = 0;
         for (const auto& ktx : self->ktxTextures_)
         {
-            krkrsdl3::Live2DContainer::KTXInfo ki;
             void* t = nullptr;
-            if (krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+            std::vector<uint8_t> rgba;
+            int tw = 0, th = 0;
+            if (DecodeKtxMip0(ktx, rgba, tw, th))
             {
-                const int tw = (int)ki.pixelWidth, th = (int)ki.pixelHeight;
-                std::vector<uint8_t> rgba((size_t)tw * th * 4, 0);
-                const uint8_t* body = ktx.data() + ki.texBodyOffset;
-                const uint8_t* p = body;
-                for (int by = 0; by < th / 4; ++by)
-                    for (int bx = 0; bx < tw / 4; ++bx)
+                // 一次性诊断：缩采样落盘纹理解码结果（确认纹理内容后移除）
+                {
+                    if (tw > 0 && dbgTexIdx < 4)
                     {
-                        ETC2DecodeBlock(p, rgba.data() + ((size_t)by * 4 * tw + bx * 4) * 4);
-                        p += 8;
+                        const int dw = 512, dh = 512;
+                        std::vector<uint8_t> small((size_t)dw * dh * 4);
+                        for (int y = 0; y < dh; ++y)
+                            for (int x = 0; x < dw; ++x)
+                            {
+                                const int sx = x * tw / dw, sy = y * th / dh;
+                                memcpy(&small[(size_t)(y * dw + x) * 4],
+                                       &rgba[((size_t)sy * tw + sx) * 4], 4);
+                            }
+                        char path[160];
+                        snprintf(path, sizeof(path),
+                                 "/storage/emulated/0/galgame/yanyun6krkr/savedata/l2dtex_%d.png",
+                                 dbgTexIdx);
+                        SaveRGBA_Png(path, dw * 4, dw, dh, small.data());
+                        LIVE2D_LOG("  texture dump idx=%d -> %s", dbgTexIdx, path);
+                        // 原始分辨率区域 dump（分析块内像素序）：texture_00 左上 512²
+                        if (dbgTexIdx == 0 && tw >= 512 && th >= 512)
+                        {
+                            std::vector<uint8_t> region((size_t)512 * 512 * 4);
+                            for (int y = 0; y < 512; ++y)
+                                memcpy(&region[(size_t)y * 512 * 4],
+                                       &rgba[(size_t)y * tw * 4], 512 * 4);
+                            SaveRGBA_Png(
+                                "/storage/emulated/0/galgame/yanyun6krkr/savedata/"
+                                "l2draw_0.png",
+                                512 * 4, 512, 512, region.data());
+                            LIVE2D_LOG("  raw region dump -> l2draw_0.png");
+                        }
                     }
+                }
                 t = rb->CreateTexture(tw, th);
                 if (t)
                     rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
             }
             textures.push_back(t);
+            ++dbgTexIdx;
         }
 
         // 2) 离屏目标
@@ -499,31 +1179,11 @@ public:
         }
         rb->SetTarget(target);
 
-        // 3) 包围盒居中 + 等比放大（Cubism 顶点为归一化小坐标，实测 ev_cg041_01 跨度仅
-        //    0.8x0.6，直接当像素会小于 1px 导致无光栅化）
-        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+        // 3) 画布映射（与实机渲染一致；不再用顶点包围盒铺满）
         const int dc = self->core_.GetDrawableCount();
-        for (int d = 0; d < dc; ++d)
-        {
-            const float* v = self->core_.GetDrawableVertexPositions(d);
-            const int vc = self->core_.GetDrawableVertexCount(d);
-            for (int i = 0; i < vc; ++i)
-            {
-                const float x = v[i * 2], y = v[i * 2 + 1];
-                minx = std::min(minx, x);
-                miny = std::min(miny, y);
-                maxx = std::max(maxx, x);
-                maxy = std::max(maxy, y);
-            }
-        }
-        const float cx = (minx + maxx) * 0.5f;
-        const float cy = (miny + maxy) * 0.5f;
-        const float spanx = maxx - minx;
-        const float spany = maxy - miny;
-        const float scale =
-            (spanx > 1e-6f && spany > 1e-6f) ? std::min(w / spanx, h / spany) : 1.0f;
-        LIVE2D_LOG("  bbox raw: x=[%.3f,%.3f] y=[%.3f,%.3f] span=%.3fx%.3f scale=%.1f pxSpan=%.0fx%.0f",
-                   minx, maxx, miny, maxy, spanx, spany, scale, spanx * scale, spany * scale);
+        const CanvasMap cm = MakeCanvasMap(self->core_, w, h);
+        LIVE2D_LOG("  canvas map origin=(%.0f,%.0f) scale=(%.1f,%.1f) target=%dx%d", cm.originX,
+                   cm.originY, cm.scaleX, cm.scaleY, w, h);
 
         // 3a) 全屏探针：白色 2x2 纹理整幅四边形（NDC[-1,1]），验证离屏 DrawMesh 管线本身
         {
@@ -561,45 +1221,39 @@ public:
                          [&](int a, int b) { return ro[a] < ro[b]; });
         std::vector<float> inter;
         size_t drew = 0;
+        size_t masked = 0;
+        rb->SetMask(nullptr);
+        // 遮罩缓冲按帧复用一个 target（避免每个带遮罩 drawable 都新建 1920×1080 target）
+        void* maskTarget = rb->CreateTarget(w, h);
         for (int d : order)
         {
             const float op = self->core_.GetDrawableOpacity(d);
             const int vc = self->core_.GetDrawableVertexCount(d);
             const int ic = self->core_.GetDrawableIndexCount(d);
-            if (op <= 0.001f || vc < 3 || ic < 3)
+            if (!self->core_.IsDrawableVisible(d) || op <= 0.001f || vc < 3 || ic < 3)
                 continue;
             const int ti = self->core_.GetDrawableTextureIndex(d);
             if (ti < 0 || ti >= (int)textures.size() || !textures[ti])
                 continue;
             ++drew;
-            const float* v = self->core_.GetDrawableVertexPositions(d);
-            const float* uv = self->core_.GetDrawableVertexUvs(d);
-            inter.clear();
-            for (int i = 0; i < vc; ++i)
-            {
-                // 模型空间(y 向上)→ 画布像素(y 向下)：中心缩放后翻转 y，再映射 NDC
-                const float px = (v[i * 2] - cx) * scale + w * 0.5f;
-                const float py = (cy - v[i * 2 + 1]) * scale + h * 0.5f;
-                inter.push_back(px / w * 2.f - 1.f);
-                inter.push_back(1.f - py / h * 2.f);
-                inter.push_back(uv[i * 2]);
-                inter.push_back(uv[i * 2 + 1]);
-            }
-            // Core blend: 0=Normal 1=Add 2=Mul 3=Screen
-            // DrawMesh 路径混合码（GL 后端约定）：0/3=alpha，1/4=乘性，21=uniform color
-            const int bm = self->core_.GetDrawableBlendMode(d);
-            const int gm = (bm == 2) ? 1   // Mul → 乘性
-                                     : 0;  // Normal/Add/Screen 先用 alpha（Add/Screen 后续细化）
-            rb->SetBlendMode(gm);
-            float mod[4] = {1, 1, 1, 1};
-            if (const float* mc = self->core_.GetDrawableMultiplyColors(d))
-            {
-                memcpy(mod, mc, sizeof(mod));
-            }
-            rb->DrawMesh(inter.data(), vc,
-                         (const uint16_t*)self->core_.GetDrawableIndices(d), ic,
-                         textures[ti], op, mod);
+            const bool hasMask =
+                BuildDrawableMask(rb, self->core_, textures, d, target, maskTarget, cm, inter);
+            if (hasMask)
+                ++masked;
+            // 注：inverted 遮罩（csmIsInvertedMask）暂按普通遮罩处理——本模型里
+            // 反向语义会把 atlas 中的绿色占位区暴露出来（离线与真机截图均无此色），
+            // 待有 PC 版逐帧对照后再启用。后端已具备 SetMaskInverted 能力。
+            rb->SetMaskInverted(false);
+            DrawDrawableMesh(rb, self->core_, textures, d, cm, inter, op);
+            rb->SetMaskInverted(false);
+            if (hasMask)
+                rb->SetMask(nullptr);
         }
+        rb->SetMask(nullptr);
+        rb->SetMaskInverted(false);
+        if (maskTarget)
+            rb->DestroyTarget(maskTarget);
+        LIVE2D_LOG("  masks: drawables=%zu masked=%zu", drew, masked);
 
         // 5) 回读 → PNG
         int pitch = 0;
@@ -736,7 +1390,13 @@ public:
             {
                 s->playingGroup_ = gi;
                 s->playingMotion_ = mi;
-                LIVE2D_LOG("  -> playing group=%d motion=%d name=%s", gi, mi,
+                // 切到对应 motionData_ 条目并从头播放（motionData_ 按 motions 顺序展开）
+                int idx = 0;
+                for (int g = 0; g < gi; ++g)
+                    idx += (int)s->motions_[g].second.size();
+                idx += mi;
+                s->PlayMotionAt(idx);
+                LIVE2D_LOG("  -> playing group=%d motion=%d idx=%d name=%s", gi, mi, idx,
                            MotionBaseName(s->motions_[gi].second[mi]).c_str());
             }
             else
@@ -794,11 +1454,60 @@ public:
     static tjs_error setParamValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         if (s && n > 1 && p && p[0] && p[1])
-            s->core_.SetParameterValue((tjs_int)p[0]->AsInteger(), (float)p[1]->AsReal());
+        {
+            const int idx = (tjs_int)p[0]->AsInteger();
+            const float val = (float)p[1]->AsReal();
+            s->core_.SetParameterValue(idx, val);
+            // 节流诊断：游戏是否通过参数驱动画面（舌/性器等由参数控制）
+            static int c = 0;
+            if (++c <= 20 || c % 200 == 0)
+                LIVE2D_LOG("Live2DModel.setParameterValue idx=%d (%s) = %.3f (#%d)", idx,
+                           s->core_.GetParameterId(idx), val, c);
+        }
         if (r)
             *r = true;
         return TJS_S_OK;
     }
+    // 按参数 id 名称设置（PC 版脚本可能用名字而非下标）
+    static tjs_error setParamByNameCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (s && n > 1 && p && p[0] && p[1] && p[0]->Type() == tvtString)
+        {
+            const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
+            const float val = (float)p[1]->AsReal();
+            const int pc = s->core_.GetParameterCount();
+            for (int i = 0; i < pc; ++i)
+            {
+                const char* pid = s->core_.GetParameterId(i);
+                if (pid && name == pid)
+                {
+                    s->core_.SetParameterValue(i, val);
+                    static int c = 0;
+                    if (++c <= 20 || c % 200 == 0)
+                        LIVE2D_LOG("Live2DModel.setParameterValue(name) %s = %.3f (#%d)",
+                                   name.c_str(), val, c);
+                    break;
+                }
+            }
+        }
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+    // 参数既可能按下标也可能按 id 名称传入，统一分发
+    static tjs_error setParamDispatchCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (s && n > 1 && p && p[0] && p[1])
+        {
+            if (p[0]->Type() == tvtString)
+                return setParamByNameCb(r, n, p, s);
+            return setParamValueCb(r, n, p, s);
+        }
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+
     static tjs_error paramInfoCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         // PC 版 getParameterInfo 返回 {id:..., name:...} 字典（游戏脚本访问 .id/.name）
@@ -836,6 +1545,51 @@ public:
         obj->Release();
         return TJS_S_OK;
     }
+    // setPart(name, value) / setPartValue(name, value)：部件不透明度。
+    // Live2D 用它显示/隐藏部件（舌、性器等），是这类 CG 构图的必要手段。
+    static tjs_error setPartValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        if (s && n > 1 && p && p[0] && p[1] && p[0]->Type() == tvtString)
+        {
+            const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
+            const float v = (float)p[1]->AsReal();
+            const int pc = s->core_.GetPartCount();
+            for (int i = 0; i < pc; ++i)
+            {
+                const char* pid = s->core_.GetPartId(i);
+                if (pid && name == pid)
+                {
+                    s->core_.SetPartOpacity(i, v);
+                    break;
+                }
+            }
+        }
+        if (r)
+            *r = true;
+        return TJS_S_OK;
+    }
+    // getPartValue(name) → 当前部件不透明度
+    static tjs_error getPartValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
+    {
+        float out = 0.0f;
+        if (s && n > 0 && p && p[0] && p[0]->Type() == tvtString)
+        {
+            const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
+            const int pc = s->core_.GetPartCount();
+            for (int i = 0; i < pc; ++i)
+            {
+                const char* pid = s->core_.GetPartId(i);
+                if (pid && name == pid)
+                {
+                    out = s->core_.GetPartOpacity(i);
+                    break;
+                }
+            }
+        }
+        if (r)
+            *r = (tjs_real)out;
+        return TJS_S_OK;
+    }
 #endif
     static tjs_error cloneCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DModel*)
     {
@@ -860,13 +1614,22 @@ public:
     {
         if (self)
             LIVE2D_LOG("Live2DModel.show id=%d", self->modelId_);
+        // 游戏显示模型时置为当前活动模型；由插件侧常驻（AddRef），
+        // 避免脚本变量被 GC 后模型对象析构 → 每帧只能推静态缓存帧。
+        if (self)
+            self->RetainAsActive();
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
     static tjs_error hideCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DModel* self)
     {
         if (self)
+        {
             LIVE2D_LOG("Live2DModel.hide id=%d", self->modelId_);
+            // 隐藏后不再参与每帧合成（活动指针清空，缓存帧兜底）
+            if (g_activeLive2D == self)
+                g_activeLive2D = nullptr;
+        }
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
@@ -893,6 +1656,28 @@ public:
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
+    // 带 objthis 的 load：把 native 实例标记为 sticky（GC 不销毁），再走原逻辑。
+    // 游戏从不调用模型的 render/progress/show，只靠每帧 makeCurrent 驱动渲染；
+    // 若脚本变量被 GC，模型对象随之析构（每帧只能推 load 时缓存的静态帧，画面不动）。
+    static tjs_error loadRetainCb(tTJSVariant* result, tjs_int numparams, tTJSVariant** param,
+                                  iTJSDispatch2* objthis)
+    {
+        Live2DModel* self = nullptr;
+        if (objthis)
+        {
+            if (auto* adp = ncbInstanceAdaptor<Live2DModel>::GetAdaptor(objthis))
+            {
+                adp->setSticky(); // 由插件托管生命周期，GC 不销毁本实例
+                self = ncbInstanceAdaptor<Live2DModel>::GetNativeInstance(objthis);
+            }
+        }
+        // sticky 实例不会被 GC 释放：换场景加载新模型时回收上一个（其 TJS 对象已不可达，
+        // 不会再有引用），避免 GPU 纹理/离屏目标随每次切换累积泄漏。
+        if (self && g_activeLive2D && g_activeLive2D != self)
+            delete g_activeLive2D;
+        return loadCb(result, numparams, param, self);
+    }
+
     static tjs_error loadCb(tTJSVariant* result, tjs_int numparams, tTJSVariant** param, Live2DModel* self)
     {
         ttstr storage = TJS_N("(unknown)");
@@ -920,6 +1705,35 @@ public:
                 }
                 LIVE2D_LOG("Live2DModel.container id=%d entries=%zu moc3=%d ktx=%d motion3=%d",
                            self->modelId_, c.entries.size(), moc, ktx, mtn);
+                // 一次性导出 motion3.json，确认动态 CG 是否依赖参数动画组装画面。
+                {
+                    static bool motionDumped = false;
+                    if (!motionDumped)
+                    {
+                        motionDumped = true;
+                        int motionIndex = 0;
+                        for (const auto& entry : c.entries)
+                        {
+                            const std::string& name = entry.first;
+                            if (name.size() < 13 ||
+                                name.compare(name.size() - 13, 13, ".motion3.json") != 0)
+                                continue;
+                            char path[160];
+                            std::snprintf(path, sizeof(path),
+                                          "/storage/emulated/0/galgame/yanyun6krkr/"
+                                          "savedata/l2d_motion_%d.json",
+                                          motionIndex++);
+                            FILE* mf = std::fopen(path, "wb");
+                            if (mf)
+                            {
+                                std::fwrite(entry.second.data(), 1, entry.second.size(), mf);
+                                std::fclose(mf);
+                                LIVE2D_LOG("  motion dump idx=%d name=%s bytes=%zu", motionIndex - 1,
+                                           name.c_str(), entry.second.size());
+                            }
+                        }
+                    }
+                }
                 // 第一个 KTX 的格式
                 for (const auto& kv : c.entries)
                 {
@@ -963,6 +1777,27 @@ public:
                                     if (const auto* e = c.Entry(ToLowerAscii(mapped)))
                                     {
                                         self->ktxTextures_.push_back(*e);
+                                        // 一次性诊断：把 KTX 原始字节落盘供离线分析（texture_00 前 4MB）
+                                        {
+                                            static bool rawDumped = false;
+                                            if (!rawDumped)
+                                            {
+                                                rawDumped = true;
+                                                const size_t dumpLen =
+                                                    std::min<size_t>(e->size(), 4u * 1024 * 1024);
+                                                FILE* rf = std::fopen(
+                                                    "/storage/emulated/0/galgame/yanyun6krkr/"
+                                                    "savedata/ktx_raw.bin",
+                                                    "wb");
+                                                if (rf)
+                                                {
+                                                    std::fwrite(e->data(), 1, dumpLen, rf);
+                                                    std::fclose(rf);
+                                                    LIVE2D_LOG("  ktx raw dump %zu/%zu bytes",
+                                                               dumpLen, e->size());
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 else
@@ -974,7 +1809,22 @@ public:
 #if defined(__aarch64__)
                             // 缓存 model3 动作分组（fix8：真实查询值，避免游戏初始化因计数为 0 放弃 Live2D 分支）
                             self->motions_ = ms.motions;
+                            self->motionData_.clear();
+                            for (const auto& group : ms.motions)
+                                for (const std::string& ref : group.second)
+                                {
+                                    const auto* motion = c.Entry(ToLowerAscii(ref));
+                                    if (!motion)
+                                        continue;
+                                    krkrsdl3::Live2DContainer::MotionData parsed;
+                                    if (krkrsdl3::Live2DContainer::ParseMotion3Json(
+                                            (const char*)motion->data(), motion->size(), parsed))
+                                    {
+                                        self->motionData_.push_back(std::move(parsed));
+                                    }
+                                }
                             LIVE2D_LOG("  motionGroups=%zu", self->motions_.size());
+                            LIVE2D_LOG("  parsedMotions=%zu", self->motionData_.size());
                             for (size_t mi = 0; mi < self->motions_.size(); ++mi)
                                 LIVE2D_LOG("    group[%zu]=\"%s\" count=%zu", mi,
                                            self->motions_[mi].first.c_str(),
@@ -996,9 +1846,10 @@ public:
                     {
                         if (self->core_.Load(moc->data(), moc->size()))
                         {
-                            LIVE2D_LOG("Live2DModel.core id=%d params=%d parts=%d drawables=%d canvas=%.0fx%.0f ppu=%g",
-                                       self->modelId_, self->core_.GetParameterCount(),
-                                       self->core_.GetPartCount(), self->core_.GetDrawableCount(),
+                             LIVE2D_LOG("Live2DModel.core id=%d params=%d parts=%d drawables=%d offscreen=%d canvas=%.0fx%.0f ppu=%g",
+                                        self->modelId_, self->core_.GetParameterCount(),
+                                        self->core_.GetPartCount(), self->core_.GetDrawableCount(),
+                                        self->core_.GetOffscreenCount(),
                                        (double)self->core_.GetCanvasWidth(),
                                        (double)self->core_.GetCanvasHeight(),
                                        (double)self->core_.GetPixelsPerUnit());
@@ -1038,19 +1889,52 @@ private:
     std::vector<std::vector<uint8_t>> ktxTextures_; // model3 纹理顺序的 KTX 原始数据
     // fix8：model3.json 动作分组（分组名 → 文件引用列表）+ 当前播放状态
     std::vector<std::pair<std::string, std::vector<std::string>>> motions_;
+    std::vector<krkrsdl3::Live2DContainer::MotionData> motionData_;
     int playingGroup_ = -1; // 当前播放 group 索引（-1=无）
     int playingMotion_ = -1; // 当前播放 motion 索引
+    float motionTime_ = 0.0f; // 当前动作已播放时间（秒）
+    int motionIndex_ = -1;    // motionData_ 中的播放索引（-1=未开始）
 
     // Phase 5：缓存 GPU 纹理与屏幕合成目标（避免每帧重复解码 4096² ETC2）
     std::vector<void*> gpuTextures_;
     void* screenTarget_ = nullptr;
     int screenTargetW_ = 0, screenTargetH_ = 0;
+    // 插件侧对 TJS 对象的持有引用（retain），使模型在脚本变量被回收后仍存活
+    iTJSDispatch2* retainedObj_ = nullptr;
+#endif
+
+public:
+#if defined(__aarch64__)
+    // 由 show() 调用：登记为当前活动模型并 AddRef 住 TJS 对象。
+    // 游戏只用 makeCurrent 驱动画面、从不调用模型的 render/progress，
+    // 若模型随脚本变量一起被 GC，则每帧只能推静态缓存帧（画面不动）。
+    void RetainAsActive()
+    {
+        g_activeLive2D = this;
+    }
+
+    // 持有 TJS 对象引用（幂等）
+    void RetainObject(iTJSDispatch2* obj)
+    {
+        if (retainedObj_ == obj)
+            return;
+        if (retainedObj_)
+            retainedObj_->Release();
+        retainedObj_ = obj;
+        if (retainedObj_)
+            retainedObj_->AddRef();
+    }
 #endif
 
 public:
     ~Live2DModel()
     {
 #if defined(__aarch64__)
+        if (retainedObj_)
+        {
+            retainedObj_->Release();
+            retainedObj_ = nullptr;
+        }
         if (g_activeLive2D == this)
             g_activeLive2D = nullptr;
         // 恢复被交换的 sprite 贴图句柄（避免引擎误销毁我们的合成目标纹理）
@@ -1084,27 +1968,91 @@ public:
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb || !gpuTextures_.empty())
             return;
+        int texIdx = 0;
         for (const auto& ktx : ktxTextures_)
         {
             void* t = nullptr;
-            krkrsdl3::Live2DContainer::KTXInfo ki;
-            if (krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+            std::vector<uint8_t> rgba;
+            int tw = 0, th = 0;
+            if (DecodeKtxMip0(ktx, rgba, tw, th))
             {
-                const int tw = (int)ki.pixelWidth, th = (int)ki.pixelHeight;
-                std::vector<uint8_t> rgba((size_t)tw * th * 4, 0);
-                const uint8_t* p = ktx.data() + ki.texBodyOffset;
-                for (int by = 0; by < th / 4; ++by)
-                    for (int bx = 0; bx < tw / 4; ++bx)
+                // 一次性诊断：缩采样落盘纹理解码结果（确认纹理内容后移除）
+                {
+                    static bool dumped = false;
+                    if (!dumped && tw > 0)
                     {
-                        ETC2DecodeBlock(p, rgba.data() + ((size_t)by * 4 * tw + bx * 4) * 4);
-                        p += 8;
+                        dumped = true;
+                        const int dw = 512, dh = 512;
+                        std::vector<uint8_t> small((size_t)dw * dh * 4);
+                        for (int y = 0; y < dh; ++y)
+                            for (int x = 0; x < dw; ++x)
+                            {
+                                const int sx = x * tw / dw, sy = y * th / dh;
+                                memcpy(&small[(size_t)(y * dw + x) * 4],
+                                       &rgba[((size_t)sy * tw + sx) * 4], 4);
+                            }
+                        char path[160];
+                        snprintf(path, sizeof(path),
+                                 "/storage/emulated/0/galgame/yanyun6krkr/savedata/l2dtex_%d.png",
+                                 texIdx);
+                        SaveRGBA_Png(path, dw * 4, dw, dh, small.data());
+                        LIVE2D_LOG("  texture dump idx=%d -> %s", texIdx, path);
                     }
+                }
                 t = rb->CreateTexture(tw, th);
                 if (t)
                     rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
             }
             gpuTextures_.push_back(t);
+            ++texIdx;
         }
+    }
+
+    // 切换到指定 motionData_ 条目并从头播放
+    void PlayMotionAt(int idx)
+    {
+        if (idx < 0 || idx >= (int)motionData_.size())
+            return;
+        motionIndex_ = idx;
+        motionTime_ = 0.0f;
+    }
+
+    // 每帧推进动作：时间累加 → 采样曲线写参数 → Update 重算几何。
+    // 游戏侧未调用 startMotion 时默认播放第 0 条（动态 CG 的待机动作），
+    // 保证画面是动的；收到 startMotion 后切换到指定动作。
+    void AdvanceMotion()
+    {
+        if (motionData_.empty())
+        {
+            core_.Update();
+            return;
+        }
+        if (motionIndex_ < 0 || motionIndex_ >= (int)motionData_.size())
+        {
+            // 游戏只调用 makeCurrent、从不调用 startMotion，因此由插件选择默认动作。
+            // 场景脚本登记的是完整段落动作（本作 041 场景为 mv041_01r2s，11.98s），
+            // 而组内第 0 条往往只是短循环待机（2.98s）；取时长最长的一条作为默认，
+            // 否则会一直播待机、完整段落（含舌/性器等分镜）永远不出现。
+            size_t best = 0;
+            for (size_t i = 1; i < motionData_.size(); ++i)
+                if (motionData_[i].duration > motionData_[best].duration)
+                    best = i;
+            motionIndex_ = (int)best;
+            LIVE2D_LOG("Live2DModel.defaultMotion idx=%d duration=%.3f", motionIndex_,
+                       motionData_[best].duration);
+        }
+
+        static tjs_uint64 lastTick = 0;
+        const tjs_uint64 now = TVPGetRoughTickCount();
+        if (lastTick == 0)
+            lastTick = now;
+        float dt = (float)(now - lastTick) / 1000.0f;
+        lastTick = now;
+        if (dt < 0.0f || dt > 0.25f)
+            dt = 1.0f / 60.0f; // 首帧或长停顿时按一帧推进
+
+        motionTime_ += dt;
+        ApplyMotion(core_, motionData_[motionIndex_], motionTime_);
     }
 
     // 把模型 drawable 画进给定 target；返回实际绘制数
@@ -1119,26 +2067,7 @@ public:
         if (dc <= 0)
             return 0;
 
-        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
-        for (int d = 0; d < dc; ++d)
-        {
-            const float* v = core_.GetDrawableVertexPositions(d);
-            const int vc = core_.GetDrawableVertexCount(d);
-            for (int i = 0; i < vc; ++i)
-            {
-                const float x = v[i * 2], y = v[i * 2 + 1];
-                minx = std::min(minx, x);
-                miny = std::min(miny, y);
-                maxx = std::max(maxx, x);
-                maxy = std::max(maxy, y);
-            }
-        }
-        const float cx = (minx + maxx) * 0.5f;
-        const float cy = (miny + maxy) * 0.5f;
-        const float spanx = maxx - minx;
-        const float spany = maxy - miny;
-        const float scale =
-            (spanx > 1e-6f && spany > 1e-6f) ? std::min(w / spanx, h / spany) : 1.0f;
+        const CanvasMap cm = MakeCanvasMap(core_, w, h);
 
         std::vector<int> order(dc);
         for (int i = 0; i < dc; ++i)
@@ -1149,40 +2078,41 @@ public:
 
         std::vector<float> inter;
         size_t drew = 0;
+        size_t masked = 0;
         rb->SetTarget(target);
+        rb->SetMask(nullptr);
+        // 遮罩缓冲按帧复用一个 target
+        void* maskTarget = rb->CreateTarget(w, h);
         for (int d : order)
         {
             const float op = core_.GetDrawableOpacity(d);
             const int vc = core_.GetDrawableVertexCount(d);
             const int ic = core_.GetDrawableIndexCount(d);
-            if (op <= 0.001f || vc < 3 || ic < 3)
+            if (!core_.IsDrawableVisible(d) || op <= 0.001f || vc < 3 || ic < 3)
                 continue;
             const int ti = core_.GetDrawableTextureIndex(d);
             if (ti < 0 || ti >= (int)gpuTextures_.size() || !gpuTextures_[ti])
                 continue;
             ++drew;
-            const float* v = core_.GetDrawableVertexPositions(d);
-            const float* uv = core_.GetDrawableVertexUvs(d);
-            inter.clear();
-            for (int i = 0; i < vc; ++i)
-            {
-                const float px = (v[i * 2] - cx) * scale + w * 0.5f;
-                const float py = (cy - v[i * 2 + 1]) * scale + h * 0.5f;
-                inter.push_back(px / w * 2.f - 1.f);
-                inter.push_back(1.f - py / h * 2.f);
-                inter.push_back(uv[i * 2]);
-                inter.push_back(uv[i * 2 + 1]);
-            }
-            const int bm = core_.GetDrawableBlendMode(d);
-            const int gm = (bm == 2) ? 1 : 0; // Mul→乘性(1)，其余→alpha(0)（DrawMesh 混合码约定）
-            rb->SetBlendMode(gm);
-            float mod[4] = {1, 1, 1, 1};
-            if (const float* mc = core_.GetDrawableMultiplyColors(d))
-                memcpy(mod, mc, sizeof(mod));
-            rb->DrawMesh(inter.data(), vc,
-                         (const uint16_t*)core_.GetDrawableIndices(d), ic,
-                         gpuTextures_[ti], op, mod);
+            const bool hasMask =
+                BuildDrawableMask(rb, core_, gpuTextures_, d, target, maskTarget, cm, inter);
+            if (hasMask)
+                ++masked;
+            rb->SetMaskInverted(false); // 见 DebugRenderPng 中说明：暂不启用反向遮罩
+            DrawDrawableMesh(rb, core_, gpuTextures_, d, cm, inter, op);
+            rb->SetMaskInverted(false);
+            if (hasMask)
+                rb->SetMask(nullptr);
         }
+        rb->SetMask(nullptr);
+        rb->SetMaskInverted(false);
+        if (maskTarget)
+            rb->DestroyTarget(maskTarget);
+        // 日志节流：每帧都绘制，避免刷屏（首 3 次 + 每 300 次）
+        static int drawLog = 0;
+        if (++drawLog <= 3 || drawLog % 300 == 0)
+            LIVE2D_LOG("Live2DModel.draw masks: drawables=%zu masked=%zu (#%d)", drew, masked,
+                       drawLog);
         return (int)drew;
     }
 
@@ -1201,7 +2131,10 @@ public:
         return g_cachedTex;
     }
 
-    // Phase 5：把模型/缓存帧合成进当前窗口 sprite（零拷贝：句柄指向合成目标纹理）
+    // 把模型/缓存帧渲染进独立的离屏 target（每帧重画，透明背景）。
+    // 不再改写 currentSprite 的纹理句柄：那会让合成器后续对窗口贴图的更新
+    // （对话框/背景）被丢弃（GL 的 UpdateWindowTexture 只认 Texture 句柄）。
+    // 上屏由 Live2DOverlayPresentHook 在场景绘制完成后叠加。
     static void CompositeToScreen(Live2DModel* self)
     {
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
@@ -1218,7 +2151,7 @@ public:
             h = (int)self->core_.GetCanvasHeight();
             if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
                 return;
-            self->core_.Update();
+            self->AdvanceMotion(); // 推进动作时间并采样曲线（无动作时仅 Update）
         }
         else if (!g_lastFrame.empty())
         {
@@ -1241,32 +2174,8 @@ public:
         if (!g_screenTarget)
             return;
 
-        // 合成器每帧把场景写进 spr->texture.swTexture。让它的目标就是我们的
-        // target 颜色纹理：场景天然在 target 里，我们只需在其上叠加模型
-        // （ClearTarget(false)=只清深度保留颜色，避免反馈/回读/二次绘制）。
-        void* ourTex = rb->GetTargetTexture(g_screenTarget);
-        if (!ourTex)
-            return;
-        if (spr->texture.swTexture != ourTex)
-        {
-            // 首次（或合成器重建贴图后）：此刻场景还在原纹理里，先画进我们的
-            // target 再挂钩，避免首帧背景丢失；旧 target 交由合成器接管不销毁
-            rb->SetTarget(g_screenTarget);
-            rb->ClearTarget(true);
-            if (spr->texture.swTexture)
-            {
-                const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
-                const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
-                rb->SetBlendMode(0);
-                rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
-            }
-            spr->texture.swTexture = ourTex;
-            spr->width = w;
-            spr->height = h;
-            spr->isVisible = true;
-        }
         rb->SetTarget(g_screenTarget);
-        rb->ClearTarget(false); // 保留合成器已写入的场景，只重置深度
+        rb->ClearTarget(true);
         if (self)
         {
             self->DrawMeshesInto(rb, g_screenTarget, w, h);
@@ -1305,8 +2214,105 @@ public:
                 rb->UnlockTarget(g_screenTarget);
             }
         }
-        LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (hooked=%d)", self ? "model" : "cached", w,
-                   h, (int)(spr->texture.swTexture == ourTex));
+        // 日志节流：合成每帧都跑，避免刷屏（首 3 次 + 每 300 次）
+        static int compositeLog = 0;
+        if (++compositeLog <= 3 || compositeLog % 300 == 0)
+            LIVE2D_LOG("Live2DModel.composite %s -> %dx%d (#%d)", self ? "model" : "cached", w, h,
+                       compositeLog);
+    }
+
+    // 叠加到窗口：场景（背景+对话框）已绘制完毕后，把模型 target 贴到 sprite 矩形上。
+    // 用预乘混合（target 内容为预乘色），矩形由合成器给出（含 letterbox/缩放）。
+    // DrawWindowTexture 在硬件后端接收归一化坐标，软件后端接收像素坐标。
+    static void SetWindowSize(int w, int h)
+    {
+        g_winW = w;
+        g_winH = h;
+    }
+    // 一次性诊断：把「游戏自己的场景贴图」（未叠加模型）渲染到离屏 target 并落盘，
+    // 用于确认场景在 CG 区域是否透明（决定模型应画在其下还是其上）。
+    static void DumpSceneOnce()
+    {
+        static bool done = false;
+        if (done)
+            return;
+        done = true;
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
+        if (!rb || !spr || !spr->texture.swTexture || spr->width <= 0 || spr->height <= 0)
+            return;
+        void* tmp = rb->CreateTarget(spr->width, spr->height);
+        if (!tmp)
+            return;
+        rb->SetTarget(tmp);
+        rb->ClearTarget(true);
+        rb->SetMask(nullptr);
+        rb->SetMaskInverted(false);
+        const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
+        const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
+        rb->SetBlendMode(0);
+        rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
+        int pitch = 0;
+        if (uint8_t* px = rb->LockTarget(tmp, pitch))
+        {
+            size_t a0 = 0, a255 = 0;
+            for (size_t i = 0; i < (size_t)spr->width * spr->height; ++i)
+            {
+                const uint8_t a = px[i * 4 + 3];
+                if (a == 0)
+                    ++a0;
+                else if (a == 255)
+                    ++a255;
+            }
+            LIVE2D_LOG("scene dump: %dx%d alpha==0 %.1f%% alpha==255 %.1f%%",
+                       spr->width, spr->height,
+                       100.0 * a0 / ((size_t)spr->width * spr->height),
+                       100.0 * a255 / ((size_t)spr->width * spr->height));
+            SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_only.png", pitch,
+                         spr->width, spr->height, px);
+            rb->UnlockTarget(tmp);
+        }
+        rb->DestroyTarget(tmp);
+    }
+
+    // 返回是否真的把模型画到了窗口上（供合成器决定场景是否按「纯黑透明」绘制）
+    static bool OverlayToScreen(float x, float y, float w, float h)
+    {
+        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        if (!rb || !g_screenTarget || w <= 0 || h <= 0)
+            return false;
+        if (rb->IsHardware())
+        {
+            void* tex = rb->GetTargetTexture(g_screenTarget);
+            if (!tex || g_winW <= 0 || g_winH <= 0)
+                return false;
+            rb->SetMask(nullptr);
+            rb->SetMaskInverted(false);
+            rb->DrawWindowTexturePremultiplied(tex, x / (float)g_winW, y / (float)g_winH,
+                                               w / (float)g_winW, h / (float)g_winH);
+            return true;
+        }
+        // 软件后端：DrawWindowTexture 只接受其自有贴图句柄，需把 target 回读上传
+        if (!g_overlayTex || g_overlayTexW != g_screenTargetW || g_overlayTexH != g_screenTargetH)
+        {
+            if (g_overlayTex)
+                rb->DestroyTexture(g_overlayTex);
+            g_overlayTex = rb->CreateTexture(g_screenTargetW, g_screenTargetH);
+            g_overlayTexW = g_screenTargetW;
+            g_overlayTexH = g_screenTargetH;
+        }
+        if (!g_overlayTex)
+            return false;
+        int pitch = 0;
+        if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
+        {
+            rb->UpdateTexture(g_overlayTex, px, g_screenTargetW, g_screenTargetH, pitch);
+            rb->UnlockTarget(g_screenTarget);
+        }
+        rb->SetMask(nullptr);
+        rb->SetMaskInverted(false);
+        rb->DrawWindowTexturePremultiplied(g_overlayTex, x, y, w, h);
+        return true;
     }
 #endif
 };
@@ -1314,7 +2320,7 @@ public:
 // ---- Phase 5：跨插件显示入口（krkrgles 的 makeCurrent / Live2DDevice.render 调用）----
 namespace
 {
-// pre-present 钩子：KAG 本帧合成完毕（背景+对话框已就绪）后、上屏前叠加 Live2D
+// pre-present 钩子：在 BeginFrame 之前把模型渲染进独立 target（不碰窗口贴图）
 void Live2DPrePresentHook()
 {
     ++krkrsdl3::g_l2dCompositeCount; // 诊断：门控 FBO0 截屏在 CG 场景触发
@@ -1324,19 +2330,33 @@ void Live2DPrePresentHook()
     else if (!g_lastFrame.empty())
         Live2DModel::CompositeToScreen(nullptr);
 }
+
+// 下层钩子：在场景绘制之前把模型画到窗口上（模型位于 KAG 场景之下，
+// 场景在模型区域透明 → 模型透出；场景上的对话框等 UI 覆盖模型之上）
+// 下层钩子：在场景绘制之前把模型画到窗口上；场景随后按「纯黑视为透明」覆盖，
+// 于是对话框等 UI 位于模型之上，而黑色占位区露出模型。
+void Live2DUnderlayPresentHook(int winWidth, int winHeight, float x, float y, float w, float h)
+{
+    Live2DModel::SetWindowSize(winWidth, winHeight);
+    Live2DModel::DumpSceneOnce(); // 一次性：确认场景在 CG 区域是否透明
+    const bool drew = Live2DModel::OverlayToScreen(x, y, w, h);
+    krkrsdl3::TVPSetUnderlayPresented(drew);
+}
 } // namespace
 
 namespace krkrsdl3
 {
 bool Live2DCompositeToScreen()
 {
-    // 注册 pre-present 钩子（幂等）；实际合成由 TVPRenderOnce 在 present 前调用
+    // 注册钩子（幂等）：pre-present 渲染模型到离屏 target，
+    // underlay 在场景之前上屏（模型是 CG 层，对话框等 UI 应在它之上）
     static bool registered = false;
     if (!registered)
     {
         registered = true;
         TVPSetPrePresentHook(&Live2DPrePresentHook);
-        LIVE2D_LOG("Live2D pre-present hook registered");
+        TVPSetUnderlayPresentHook(&Live2DUnderlayPresentHook);
+        LIVE2D_LOG("Live2D hooks registered (pre-present + underlay)");
     }
     return true;
 }
@@ -1366,7 +2386,7 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(show, &Live2DModel::showCb, 0);
     NCB_METHOD_RAW_CALLBACK(hide, &Live2DModel::hideCb, 0);
     NCB_METHOD_RAW_CALLBACK(progress, &Live2DModel::progressCb, 0);
-    NCB_METHOD_RAW_CALLBACK(load, &Live2DModel::loadCb, 0);
+    NCB_METHOD_RAW_CALLBACK(load, &Live2DModel::loadRetainCb, 0);
     NCB_METHOD_RAW_CALLBACK(clone, &Live2DModel::cloneCb, 0);
     NCB_METHOD_RAW_CALLBACK(setScale, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getScale, &Live2DModel::zeroCb, 0);
@@ -1406,7 +2426,9 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::paramCountCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::paramInfoCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::paramValueCb, 0);
-    NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::setParamValueCb, 0);
+    // 参数既可能按下标也可能按 id 名称传入，统一分发
+    NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::setParamDispatchCb, 0);
+    NCB_METHOD_RAW_CALLBACK(setDiffParameterValue, &Live2DModel::setParamDispatchCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartCount, &Live2DModel::partCountCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartInfo, &Live2DModel::partInfoCb, 0);
 #else
@@ -1423,9 +2445,15 @@ NCB_REGISTER_CLASS(Live2DModel)
     NCB_METHOD_RAW_CALLBACK(addLipSyncId, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(canSync, &Live2DModel::falseCb, 0);
     NCB_METHOD_RAW_CALLBACK(sync, &Live2DModel::okCb, 0);
+#if defined(__aarch64__)
+    NCB_METHOD_RAW_CALLBACK(setPart, &Live2DModel::setPartValueCb, 0);
+    NCB_METHOD_RAW_CALLBACK(getPartValue, &Live2DModel::getPartValueCb, 0);
+    NCB_METHOD_RAW_CALLBACK(setPartValue, &Live2DModel::setPartValueCb, 0);
+#else
     NCB_METHOD_RAW_CALLBACK(setPart, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getPartValue, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(setPartValue, &Live2DModel::okCb, 0);
+#endif
     NCB_METHOD_RAW_CALLBACK(setPartFadeTime, &Live2DModel::okCb, 0);
     NCB_METHOD_RAW_CALLBACK(getEventCount, &Live2DModel::zeroCb, 0);
     NCB_METHOD_RAW_CALLBACK(getEventName, &Live2DModel::emptyStringCb, 0);

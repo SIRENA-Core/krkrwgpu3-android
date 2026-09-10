@@ -34,6 +34,47 @@ public:
                                    float posY,
                                    float width,
                                    float height) = 0;
+    // 以「预乘 alpha」合成方式把纹理叠加到当前帧缓冲（用于叠加已预乘的离屏内容，
+    // 如 Live2D 模型 target）。GL 用 ONE / ONE_MINUS_SRC_ALPHA。
+    virtual void DrawWindowTexturePremultiplied(void* handle,
+                                                float posX,
+                                                float posY,
+                                                float width,
+                                                float height)
+    {
+        DrawWindowTexture(handle, posX, posY, width, height);
+    }
+    // 以「直通 alpha」合成方式叠加（dst = src*src.a + dst*(1-src.a)），
+    // 用于把含透明区的场景贴图盖在已绘内容之上（underlay 路径）。
+    virtual void DrawWindowTextureStraightAlpha(void* handle,
+                                                float posX,
+                                                float posY,
+                                                float width,
+                                                float height)
+    {
+        DrawWindowTexture(handle, posX, posY, width, height);
+    }
+    // 以「滤色(screen)：dst = src + dst*(1-src)」把场景贴图叠到已绘内容上。
+    // 游戏提交的场景已把半透明对话框压在纯黑背景上（纯黑=Live2D CG 层占位区）：
+    // screen 下纯黑处完全露出模型，半透明对话框按自身亮度保留底下的 CG。
+    virtual void DrawWindowTextureScreen(void* handle,
+                                         float posX,
+                                         float posY,
+                                         float width,
+                                         float height)
+    {
+        DrawWindowTextureStraightAlpha(handle, posX, posY, width, height);
+    }
+    // 场景贴图是否含大面积「纯黑占位」——游戏用它标记 Live2D CG 层所占区域。
+    // 用于判定当前是否处于动态 CG 场景：只有是时才把模型叠加进画面，
+    // 否则（已切回静态 CG / 普通对话）必须完全不画模型，否则会出现
+    // 动态 CG 与静态 CG 重叠、以及切换后残留叠层。
+    // 实现可自行节流（无需每帧精确）。
+    virtual bool WindowTextureHasBlackPlaceholder(void* handle)
+    {
+        (void)handle;
+        return false;
+    }
     virtual bool CopyTexture(TVPSprite* sp,
                              uintptr_t sourceTexture,
                              int sourceWidth,
@@ -90,7 +131,19 @@ public:
 
     // 蒙版：绑定蒙版目标（alpha >= 128 为有效像素）；nullptr 关闭蒙版
     virtual void SetMask(void* maskTarget) = 0;
+    // 蒙版反转（Live2D 反向遮罩：遮罩 alpha 低处才绘制）。默认不支持则忽略。
+    virtual void SetMaskInverted(bool inverted) { (void)inverted; }
     virtual void SetBlendMode(int mode, const float* uniformColor = nullptr) = 0;
+    // 网格混合码（SetBlendMode 用；emoteplayer 与 Live2D 共用）：
+    //   0/3 = alpha（非预乘）        1/4 = 乘性（旧约定）
+    //   21  = uniform color          6   = 跳过绘制
+    //   L2D_* = Live2D 预乘语义（源颜色须预乘 alpha，片元阶段乘 alpha）
+    enum MeshBlendCode
+    {
+        MBC_PMA_NORMAL = 30, // GL_ONE, GL_ONE_MINUS_SRC_ALPHA
+        MBC_PMA_ADD = 31,    // GL_ONE, GL_ONE
+        MBC_PMA_MUL = 32,    // GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA
+    };
     virtual void DrawMesh(const float* vertices,
                           int vertexCount,
                           const uint16_t* indices,
@@ -154,6 +207,23 @@ void TVPRenderOnce(int winWidth, int winHeight);
 // （如 Live2D）把内容合成进当前画面（此时 KAG 合成器已完成本帧图层绘制）
 typedef void (*TVPPrePresentHook)();
 void TVPSetPrePresentHook(TVPPrePresentHook hook);
+// 叠加钩子：在 TVPRenderOnce 画完 currentSprite 与 overlay 之后、swap 之前调用。
+// rect 为 currentSprite 在窗口中的实际绘制矩形（已含 letterbox 与缩放），
+// 插件（如 Live2D）据此把模型画面叠加到场景之上，且不干扰游戏自身图层更新。
+typedef void (*TVPOverlayPresentHook)(int winWidth, int winHeight, float x, float y, float w,
+                                      float h);
+void TVPSetOverlayPresentHook(TVPOverlayPresentHook hook);
+// 下层钩子：在 TVPRenderOnce 画 currentSprite **之前**调用（rect 同 overlay 语义）。
+// 供 Live2D 这类"CG 层"插件把模型画在场景之下：KAG 场景在模型区域是透明的
+// （游戏把该区域留给 Live2D 层），随后场景（含对话框）以 alpha 混合覆盖其上，
+// 因此对话框等 UI 天然位于模型之上。注册后场景贴图改为带 alpha 混合绘制。
+typedef void (*TVPUnderlayPresentHook)(int winWidth, int winHeight, float x, float y, float w,
+                                       float h);
+void TVPSetUnderlayPresentHook(TVPUnderlayPresentHook hook);
+// 由下层钩子每帧调用：本帧是否真的画了 CG 层内容。
+// 仅当为 true 时，场景贴图才按「纯黑视为透明」绘制（露出下方模型）；
+// 否则场景按不透明绘制，避免普通场景的黑色区域被误当透明。
+void TVPSetUnderlayPresented(bool presented);
 // Live2D 插件合成帧计数（诊断用：门控 FBO0 截屏在 CG 场景触发）
 extern int g_l2dCompositeCount;
 // The SDL software presenter is driven by a high-frequency application loop.

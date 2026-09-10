@@ -293,6 +293,138 @@ CMake 在 arm64-v8a 时链接并编译封装层（其他 ABI 自动跳过）。
 **待用户验证**：进 CG 后看 `savedata/live2d_dbg.png` 是否显示 Live2D 轮廓（含 ETC2 上传与 DrawMesh 是否正确）。
 **备注**：KTX 体(20.9MB) 约为 2 级 ETC2 理论体积(10.5MB)两倍——首段为正确 ETC2 金字塔，上传按公式取首段；若 PNG 异常再迭代。
 
+### Phase 3b — 满屏"像素点"修复：ETC2 RGBA8/EAC 解码（2026-09-10）
+
+**现象**：FBO 交换上屏后不再黑屏，但整屏为彩色像素噪声（"全是像素点"）。
+
+**根因（已用 Khronos ETC2 规范核实）**：
+- KTX 贴图实际为 `GL_COMPRESSED_RGBA8_ETC2_EAC`（0x9274），每块 **16 字节 = alpha 半块(q0..q7)在前 + color 半块(q8..q15)在后**；
+- 旧解码按 RGB8（8 字节/块）顺序读取：把 alpha 半块当颜色解码 + 步长错位 → 满屏噪声。
+- 旧逻辑"ETC2 RGB 上传"假设（0x8e8c）对部分模型成立，对带 alpha 的模型不成立（logcat `internalFormat=0x%x` 可区分）。
+
+**改动**（`cpp/plugins/krkrlive2d.cpp`）：
+- 新增 `EACAlphaDecodeBlock`：alpha 半块解码（bits 63..56=base、55..52=multiplier、51..48=表索引、47..0=16×3bit 像素索引；`alpha=clamp255(base+modifier[表][idx]*mult)`），修饰符表取自 Khronos `Table-etc2eac-modifiers`（16×8）；
+- 新增 `DecodeKtxMip0`：按 internalFormat 分流——0x8e8c/0x9275 → 8B/块 RGB8；0x9274/0x9276 → 16B/块（alpha 半块+color 半块）；两处解码（`DebugRenderPng` / `EnsureGpuTextures`）统一改用它，并日志输出 `fmt=0x%x %dx%d alpha=%d`；
+- RGB 半块解码沿用已验证的 `ETC2DecodeBlock`（individual/differential/T/H/planar + 像素索引位序均与规范一致，已核对）。
+
+**构建与部署**：ninja 编译通过；`.so` 部署至 RinneMobile `engine/src/main/jniLibs/arm64-v8a/`。
+
+**待用户验证**：进 CG 场景确认画面恢复正常；同时比对 `savedata/live2d_cg60.png`（合成结果）与 `present_fbo0.png`（上屏内容）是否一致且无噪声；logcat 应出现 `ktx mip0 decode ... type=bc7`。
+**已知残留**：贴图交换后 KAG 场景经 `UpdateWindowTexture`/`CopyTexture` 无法再写入 FBO（handle 为 Target 指针，`FindTexture` 查不到）→ 背景停留在交换首帧（CG 场景静态可接受），需后续把场景上传改走 `UpdateTargetTexture` 才能每帧刷新。
+
+### Phase 3c — 解码器逐位重写：对照官方 ETCPACK 修复噪点（2026-09-10）
+
+**现象**：部署 EAC 修复后仍满屏像素噪声。新 logcat 显示 `internalFormat=0x8e8c`（该模型确为 RGB8 ETC2），排除 RGBA 误判。
+
+**根因（对照官方 Ericsson ETCPACK `etcdec.cxx` 逐位核实，共 3 层叠加错误）**：
+1. **diffbit 读错**：模式位在 bit33，旧代码读 bit63（individual 基色 R 高位）→ 约半数块被误判为 differential；
+2. **位域大面积错位**：differential 基色/差分全部右移 1 位；T/H/planar 各字段偏移；modifier 表第 4~8 行数值抄错（-24/-34/-47/-81 应为 -18/-24/-33/-47）；缺 `unscramble{2,3,1,0}` 表项重排；像素索引为**列主序** bit(16+y+x*4)/bit(y+x*4)（旧按行主序）；
+3. **块内行 stride 写死 4**：`px + (y*4+x)*4` 只在图宽=4 时正确；真实 4096 宽纹理块内 4 行错位踩踏（此错误导致本机对比测试 128px 全块失败、亦是真机噪点主因之一）；
+4. H 模式（58H）原始位域经 `unstuff58bits` 反推：R0=62..59、G0={58,57,56,52}、B0={51,49,48,47}、R1=46..43、G1=42..39、B1=38..35、dist2b={34,32}，距离=`table[(dist2b<<1)|lsb]`（lsb=col0_444>=col1_444）。
+
+**改动**（`cpp/plugins/krkrlive2d.cpp`）：
+- `ETC2DecodeBlock` 按官方位域整体重写（5 模式 + unscramble + 列主序索引），新增 `stridePx` 参数（块内行跨距=纹理宽）；
+- `DecodeKtxMip0` 两处调用补 `stridePx=tw`；EAC alpha 半块维持上轮实现。
+
+**验证（macOS host harness，金标准=官方 etcdec.cxx 编译参考解码器）**：
+- 构造覆盖 5 模式的 1024 随机块合成 KTX：修复前 70.4% 字节不一致 → 修复后 **0/49152（逐字节一致，maxdiff=0）**；
+- EAC alpha：32 随机块与官方 `alphaTable` 算法输出逐字节一致；
+- 调试残留：测试过程注入的 `[H]` printf 未进正式构建（在 /tmp harness 中）。
+
+**构建与部署**：ninja 通过；`.so` 已部署至 TyranorNext 与 RinneMobile 两处 jniLibs（2026-09-10 03:38）。
+
+**待用户验证**：重装 APK 进 CG 场景确认画面正常。
+
+### Phase 3d — 乘色指针越界修复（2026-09-10）
+
+**现象**：解码修复后画面出现大面积 (255,255,0) 纯黄色块与规则横/竖条纹（结构轮廓已可见）。
+
+**根因**：`Live2DModelCore::GetDrawableMultiplyColors` 写成 `&csmGetDrawableMultiplyColors(model)[d]`——该 API 返回 `const csmVector4*`，`[d]` 已是元素指针，再取 `&` 变成按 `d*16` 字节越界偏移。乘色读到相邻内存垃圾 → shader `colorModulation` 乘出黄色/错色伪影（垃圾 mod 的 B 分量≈0 时输出黄色）。
+
+**改动**：`live2d_core.cpp` 改为 `&...[d].X`（取第 d 个 csmVector4 的首 float 地址）。
+
+**构建与部署**：ninja 通过；`.so` 部署至 TyranorNext / RinneMobile（03:47）。
+
+**待用户验证**：CG 场景色彩是否恢复正常（黄色块与条纹应消失）。
+
+### Phase 3e — KTX 头部格式谎报：按体大小自动判别真实格式（2026-09-10）
+
+**现象**：三轮日志输出像素统计逐字节相同（lit=1439264），黄色条纹复现稳定 → 排除垃圾内存（Phase 3d 的 `&arr[d]` 与 `&arr[d].X` 等价，系误诊，保留修复无碍）；伪影必然来自确定性的数据错位。
+
+**根因（由日志 bodyBytes=20971528 精确证实）**：
+- `20971528 = 4 + 16777216(4096²×1B) + 4 + 4194304(2048²×1B)` = **RGBA8_ETC2_EAC** 两级 mip（每 mip 前 4 字节 imageSize 前缀）的精确体积；
+- KTX 头部声明 `internalFormat=0x8e8c`(RGB8, 8B/块)，实际数据是 RGBA8(16B/块)——**头部谎报**；
+- 按 RGB8 解码时颜色半块/alpha 半块交替错位：颜色半块解出可见结构（轮廓在），alpha 半块被当颜色解出黄色垃圾（base codeword 高位常为 0xff）→ 稳定复现的黄条纹。
+
+**改动**（`krkrlive2d.cpp` `DecodeKtxMip0`）：按 KTX1 规范用"头部声明 mip 级数 + 块字节(8/16) + 是否带 4 字节 imageSize 前缀"枚举四种体大小，与实际 bodyBytes 匹配：精确命中则采用；声明 RGB8 但体积仅匹配 RGBA8 时纠正格式与 mip0 数据偏移。日志输出 `blockBytes= prefix=`。
+
+**构建与部署**：ninja 通过；`.so` 部署至 TyranorNext / RinneMobile（11:28）。**注意：需重新打包 APK 安装**（前两轮 jniLibs 更新未重打包导致设备上跑旧代码）。
+
+**待用户验证**：重新打包安装后进 CG，黄色块与条纹应消失、画面完整。
+
+### Phase 3f — RGBA8 半块顺序反转（2026-09-10）
+
+**现象**：格式纠正后（日志 `alpha=1 blockBytes=16 prefix=1`）画面变为：大块均匀灰白 (197,197,197) 平坦区 + 有机形状彩色噪声块，结构轮廓清晰。alpha 通道全 255（RGB8 素材无真 alpha）。
+
+**分析**：均匀灰白大块是 EAC alpha 半块的典型输出（边缘羽化的恒定 base codeword）——它出现在 RGB 里说明**该转档工具把 color 半块写在 前、alpha 半块写在后**（与 Khronos KTX1 规范的 alpha 在前相反）。
+
+**改动**：`DecodeKtxMip0` 中 RGBA8 路径交换两个半块：`ETC2DecodeBlock(p)`（前 8B=颜色）+ `EACAlphaDecodeBlock(p+8)`（后 8B=alpha）。
+
+**构建与部署**：ninja 通过；`.so` 部署至 TyranorNext / RinneMobile（12:27）。需重新打包 APK。
+
+**待用户验证**：CG 场景画面是否完整正常。若灰白块消失但颜色仍噪 → 下一步检查 mip0 数据偏移（prefix 位置）。
+
+### Phase 3g — hex dump 定案：布局为标准 KTX1，回滚半块交换（2026-09-10）
+
+**hex dump 实证**（logcat 一次性 dump，已移除）：
+- 头部标准 KTX1：4096×4096、mips=2、kvDataBytes=0；
+- `body[0..3]=00 00 00 01`（LE）= mip0 imageSize 前缀 16777216 ✓ RGBA8；
+- 第一块 `body[4..19]`：前 8B `20 ff ff ff ff ff 03 00` = EAC alpha（base=0x20/mult=0xf/tbl=0xf），后 8B `ac aa aa aa 00 00 00 00` = ETC2 color（individual，白/红色调）→ **与 Khronos 一致：alpha 在前、color 在后**；
+- 用金标准 harness 对该块两种解读分别解码：解读 A（alpha 前）RGB=(0,208,208)/(0,200,200) —— 与设备截图青色大块完全一致 → **青色就是真实背景色**；解读 B（color 前）RGB=(197,197,197) —— 即上一轮灰白块。Phase 3f 的交换方向反了，已回滚。
+
+**结论**：纹理解码布局至此完全确定且与 Khronos 一致（头谎报 RGB8、mip 带前缀、alpha 在前）。上一轮截图中青色=正确背景；剩余"彩噪形状区域"为其他问题（怀疑：Add/Screen 混合未按 emote 语义实现、ScreenColors 未处理、或未绘制 drawable 之下的层），下一步排查。
+
+**改动**：回滚 3f 交换；移除 hex dump 诊断。
+**部署**：ninja 通过；`.so` 部署双工程（14:00）。需重打 APK。
+
+### Phase 3h — 终极修复：整体采用 AetherKiri 验证过的解码器（2026-09-10）
+
+**背景**：用户指出 `/Users/weiss/opencode/AetherKiri` 有同一插件的参考实现——其 `krkrgles.cpp` 的 ETC2/EAC 软解码器是**真机跑通这些 CG 的验证代码**。
+
+**与 Khronos 规范推 implementa 的关键差异（AetherKiri 为准）**：
+1. **像素索引行主序**：`pixelIdx = x*4 + y`（我此前按规范图推的列主序 `y+x*4` 错误）；
+2. **索引位**：`msb = lo >> (31-idx)`、`lsb = lo >> (15-idx)`；
+3. **modifier 表项序**：`{2,8,-2,-8}`（正负交替）而非 `{-8,-2,2,8}`；
+4. **EAC alpha 像素写入转置**：`x=i/4, y=i%4`（位流 i 顺次对应列主序像素！）；
+5. **T 模式距离**：`distIdx = src[3]&0x7` 直接 3bit、距离表 `{3,6,11,16,23,32,47,64}`（47 非 41）；
+6. **H 模式距离**：`(src[3]>>1)&0x3` 两 bit，`packed0>=packed1` 时 `<<1|1`；
+7. **Planar**：按字节字段（src[0]>>1 等）而非 64bit 位域。
+
+**同时确认 KTX 数据布局**（离线分析 `ktx_raw.bin`，标准 KTX1）：
+- `body[0:4]`=0x01000000 = mip0 imageSize 前缀（RGBA8 4096²）✓；
+- 数据 = 标准 RGBA8_ETC2_EAC 块流（alpha 半块在前），无交织/无 swizzle；
+- 顶部 87% 为重复背景块（正常）；`dualRgb8` 假设不成立（RGBA8+prefix 先命中）。
+
+**改动**：`krkrlive2d.cpp` 整体替换解码器为 AetherKiri 版（`DecodeETC2Block`/`DecodeEACBlock` + 薄适配层保持原接口）；格式判定维持 RGBA8+prefix。
+
+**部署**：ninja 通过；`.so` 部署双工程（16:44）。需重打 APK。
+
+**待用户验证**：CG 画面应完整正常（纹理内容与 PC 版一致）。
+
+### Phase 3i — 识别 0x8e8c 为 BC7 并修正解码（2026-09-10）
+
+**新证据**：设备侧 `ktx_raw.bin` 的 KTX1 头部 `internalFormat=0x8e8c`；Android NDK 定义
+`GL_COMPRESSED_RGBA_BPTC_UNORM_EXT=0x8e8c`，因此该纹理是 BC7/BPTC，不是 ETC2。
+体部 `20971528 = 4 + 4096²/16×16 + 4 + 2048²/16×16` 也正好对应 BC7 两级 mip。
+此前将每个 BC7 16B 块拆成 EAC alpha + ETC2 color，导致截图中轮廓正确但内容呈彩色噪点。
+
+**改动**：加入 BC7/BPTC RGBA8 软件解码；`DecodeKtxMip0` 按 `0x8e8c` 分流为 `bc7`，
+ETC2 RGB/RGBA 分别使用 `0x9274/0x9275` 与 `0x9278/0x9279`；FBO0 诊断输出统一为
+`present_fbo0.png`。
+
+**构建与部署**：ninja 通过，TyranorNext APK 已重新打包并安装；待重新进入 CG 验证日志
+出现 `type=bc7` 且图片无噪点。
+
 ---
 
 ## 附录 A：live2d.xp3 模型清单（2026-09-09 实测）

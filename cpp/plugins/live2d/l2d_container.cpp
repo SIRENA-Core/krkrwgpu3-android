@@ -5,6 +5,7 @@
 
 #include <zlib.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -424,5 +425,46 @@ bool Live2DContainer::ParseModel3Json(const char* json, size_t size, ModelSettin
         }
     }
     return !out.mocFile.empty();
+}
+
+bool Live2DContainer::ParseMotion3Json(const char* json, size_t size, MotionData& out)
+{
+    if (!json || size == 0)
+        return false;
+    JsonVal root;
+    if (!ParseTopLevel(json, size, root) || root.type != JsonVal::Object)
+        return false;
+    const JsonVal* meta = root.Find("Meta");
+    if (meta && meta->type == JsonVal::Object)
+    {
+        const JsonVal* duration = meta->Find("Duration");
+        if (duration && duration->type == JsonVal::Number)
+            out.duration = std::strtof(duration->str.c_str(), nullptr);
+        const JsonVal* loop = meta->Find("Loop");
+        if (loop && loop->type == JsonVal::Bool)
+            out.loop = loop->str == "true";
+    }
+    const JsonVal* curves = root.Find("Curves");
+    if (!curves || curves->type != JsonVal::Array)
+        return false;
+    for (const JsonVal& curve : curves->arr)
+    {
+        if (curve.type != JsonVal::Object)
+            continue;
+        const JsonVal* id = curve.Find("Id");
+        const JsonVal* segments = curve.Find("Segments");
+        if (!id || id->type != JsonVal::String || !segments ||
+            segments->type != JsonVal::Array)
+            continue;
+        MotionCurve parsed;
+        parsed.id = id->str;
+        parsed.segments.reserve(segments->arr.size());
+        for (const JsonVal& point : segments->arr)
+            if (point.type == JsonVal::Number)
+                parsed.segments.push_back(std::strtof(point.str.c_str(), nullptr));
+        if (parsed.segments.size() >= 2)
+            out.curves.push_back(std::move(parsed));
+    }
+    return !out.curves.empty();
 }
 } // namespace krkrsdl3

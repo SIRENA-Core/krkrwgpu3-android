@@ -22,7 +22,7 @@ struct Live2DContainer
     // ---- KTX1 ----
     struct KTXInfo
     {
-        uint32_t internalFormat = 0; // 如 0x8e8c = GL_COMPRESSED_RGB8_ETC2
+        uint32_t internalFormat = 0; // 如 0x8e8c = GL_COMPRESSED_RGBA_BPTC_UNORM_EXT（BC7）
         uint32_t glFormat = 0;       // 0 = 压缩
         uint32_t glType = 0;         // 0 = 压缩
         uint32_t pixelWidth = 0;
@@ -44,8 +44,20 @@ struct Live2DContainer
         // 动作：分组名（可能为空串）→ 文件列表
         std::vector<std::pair<std::string, std::vector<std::string>>> motions;
     };
+    struct MotionCurve
+    {
+        std::string id;
+        std::vector<float> segments;
+    };
+    struct MotionData
+    {
+        float duration = 0.0f;
+        bool loop = false;
+        std::vector<MotionCurve> curves;
+    };
     // 解析 model3.json；成功后 iOS 的 texture 引用 png→ktx 映射由调用方用 MapTextureRef 处理。
     static bool ParseModel3Json(const char* json, size_t size, ModelSetting& out);
+    static bool ParseMotion3Json(const char* json, size_t size, MotionData& out);
     // 将 model3.json 的纹理引用（如 "xxx.4096/texture_00.png"）映射为 zip 内实际条目名（.ktx）
     static std::string MapTextureRef(const std::string& ref, size_t pngExtPos);
     // 便捷：容器内查找模型/纹理/运动文件
