@@ -111,6 +111,7 @@ out vec2 TexCoord;
 uniform vec2 windowSize;
 uniform vec2 texture_Position;
 uniform vec2 texture_Size;
+uniform int flipV; // 1 = 采样时翻转 V（离屏 FBO 目标与 CPU 上传纹理的 V 方向相反）
 
 void main()
 {
@@ -118,7 +119,7 @@ void main()
     vec2 ndcPos = pixelPos * 2.0 - 1.0;
 
     gl_Position = vec4(ndcPos, 0.0, 1.0);
-    TexCoord = aTexCoord;
+    TexCoord = (flipV == 1) ? vec2(aTexCoord.x, 1.0 - aTexCoord.y) : aTexCoord;
 }
 )";
 const char* fragmentShaderSrc = R"(
@@ -149,6 +150,7 @@ out vec2 TexCoord;
 uniform vec2 windowSize;
 uniform vec2 texture_Position;
 uniform vec2 texture_Size;
+uniform int flipV; // 1 = 采样时翻转 V（离屏 FBO 目标与 CPU 上传纹理的 V 方向相反）
 
 void main()
 {
@@ -156,7 +158,7 @@ void main()
     vec2 ndcPos = pixelPos * 2.0 - 1.0;
 
     gl_Position = vec4(ndcPos, 0.0, 1.0);
-    TexCoord = aTexCoord;
+    TexCoord = (flipV == 1) ? vec2(aTexCoord.x, 1.0 - aTexCoord.y) : aTexCoord;
 }
 )";
 const char* fragmentShaderSrc = R"(#version 300 es
@@ -1182,6 +1184,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
     int WinWidth = 0, WinHeight = 0;
     bool KeyBlack = false;
     bool DialogAlpha = false;
+    bool FlipV = false;
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
 
@@ -1328,7 +1331,11 @@ public:
                                         float width,
                                         float height) override
     {
+        // 用于叠加离屏 target（Live2D 模型）：FBO 是 GL 原生朝向（V=0 在底），
+        // 与 CPU 上传的场景纹理（V=0 在顶）相反，采样时需翻转 V，否则模型上下颠倒。
+        FlipV = true;
         DrawWindowTextureEx(handle, posX, posY, width, height, true);
+        FlipV = false;
     }
     void DrawWindowTextureStraightAlpha(void* handle,
                                         float posX,
@@ -1463,6 +1470,7 @@ public:
         glBindTexture(GL_TEXTURE_2D, texId);
         glUniform1i(glGetUniformLocation(krkrsdl3_program, "texture1"), 0);
         glUniform1i(glGetUniformLocation(krkrsdl3_program, "dialogAlpha"), DialogAlpha ? 1 : 0);
+        glUniform1i(glGetUniformLocation(krkrsdl3_program, "flipV"), FlipV ? 1 : 0);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Position"), posX, posY);
         glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), width, height);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
