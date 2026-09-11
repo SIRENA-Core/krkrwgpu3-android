@@ -11,6 +11,7 @@
 #include "TVPStorage.h" // TVPCreateStream
 #include "TVPCompositor.h" // krkrsdl3::iTVPRenderBackend / TVPGetRenderBackend
 #include "PlatformView.h"  // TVPSprite（窗口贴图，Phase 5 合成目标）
+#include "tjsNativeLayer.h" // tTJSNI_BaseLayer / tTJSNC_Layer（krkrgles 图层桥回填）
 #include "Platform.h"      // TVPGetRoughTickCount
 #include "live2d/l2d_container.h"
 #include "live2d/live2d_core.h"
@@ -880,6 +881,7 @@ public:
 namespace krkrsdl3
 {
 bool Live2DCompositeToScreen();
+bool Live2DBridgeRecentlyActive();
 }
 
 class Live2DDevice
@@ -1038,6 +1040,23 @@ public:
         return true;
     }
 
+    // userdata3.json 标为 "mosaic" 的网格：atlas 里只是纯色占位（本模型 ArtMesh417
+    // 为纯绿），真正的马赛克效果要靠像素化着色器实现。这里直接跳过不画，
+    // 否则会在阴茎/腹股沟处出现绿色色块。
+    static bool IsMosaicPlaceholder(const Live2DModel* self, const krkrsdl3::Live2DModelCore& core,
+                                    int d)
+    {
+        if (!self || self->mosaicDrawables_.empty())
+            return false;
+        const char* id = core.GetDrawableId(d);
+        if (!id)
+            return false;
+        for (const auto& m : self->mosaicDrawables_)
+            if (m == id)
+                return true;
+        return false;
+    }
+
     // 遮罩缓冲（alpha）：清 0 → 画遮罩 drawable（alpha over）。
     // maskTarget 由调用方按帧复用（避免每个 drawable 都建 1920×1080 target）；
     // 完成后把绘制目标切回 drawTarget 并绑定遮罩。
@@ -1075,15 +1094,21 @@ public:
     {
         if (!self)
             return;
+        // 诊断渲染会临时套用一条动作采样；它**必须**在结束时把参数原样还回去，
+        // 否则会把游戏当前设置的参数值覆盖成该动作的采样值（例如把舌开关
+        // Param62 永久置 1），后续每帧都拿着被污染的状态渲染。
+        std::vector<float> savedParams;
         if (!self->motionData_.empty())
         {
-            // 当前动态 CG 未收到 startMotion；先固定采样长动作中点验证参数动画。
+            const int pc = self->core_.GetParameterCount();
+            savedParams.resize((size_t)std::max(0, pc));
+            for (int i = 0; i < pc; ++i)
+                savedParams[(size_t)i] = self->core_.GetParameterValue(i);
             const size_t debugMotionIndex = self->motionData_.size() > 2 ? 2 : 0;
             const auto& motion = self->motionData_[debugMotionIndex];
             ApplyMotion(self->core_, motion, motion.duration * 0.5f);
             LIVE2D_LOG("  debug motion=%zu t=%.3f curves=%zu", debugMotionIndex,
-                       motion.duration * 0.5f,
-                       motion.curves.size());
+                       motion.duration * 0.5f, motion.curves.size());
         }
         else
         {
@@ -1235,15 +1260,20 @@ public:
             const int ti = self->core_.GetDrawableTextureIndex(d);
             if (ti < 0 || ti >= (int)textures.size() || !textures[ti])
                 continue;
+            if (IsMosaicPlaceholder(self, self->core_, d))
+                continue; // 马赛克占位网格（纯色），交给像素化着色器，不在此绘制
             ++drew;
             const bool hasMask =
                 BuildDrawableMask(rb, self->core_, textures, d, target, maskTarget, cm, inter);
             if (hasMask)
                 ++masked;
-            // 注：inverted 遮罩（csmIsInvertedMask）暂按普通遮罩处理——本模型里
-            // 反向语义会把 atlas 中的绿色占位区暴露出来（离线与真机截图均无此色），
-            // 待有 PC 版逐帧对照后再启用。后端已具备 SetMaskInverted 能力。
-            rb->SetMaskInverted(false);
+            // csmIsInvertedMask：遮罩语义取反。**必须按模型数据设置**——
+            // 本模型标了反向的正是被普通遮罩整块挡住的那些 drawable：
+            //   舌 d147/148/149(Part33) d153/156/157/158(Part65)
+            //   阴茎 d251(Part120 ●ちん) d280(Part122) 眼 d176/177(Part67)
+            // 实测 d280 的画布面积 0% 落在普通遮罩内（= 100% 落在反向区内），
+            // 之前一律按正向处理，正好把它们全部裁掉（舌/阴茎消失的真因）。
+            rb->SetMaskInverted(hasMask && self->core_.IsDrawableInvertedMask(d));
             DrawDrawableMesh(rb, self->core_, textures, d, cm, inter, op);
             rb->SetMaskInverted(false);
             if (hasMask)
@@ -1277,6 +1307,15 @@ public:
             if (t)
                 rb->DestroyTexture(t);
         rb->DestroyTarget(target);
+        // 还原诊断前保存的参数，并据此重算几何（否则游戏设置的参数会被
+        // 本次诊断采样的动作值覆盖，画面从下一帧起就是错的）。
+        if (!savedParams.empty())
+        {
+            const int pc = self->core_.GetParameterCount();
+            for (int i = 0; i < pc && i < (int)savedParams.size(); ++i)
+                self->core_.SetParameterValue(i, savedParams[(size_t)i]);
+            self->core_.Update();
+        }
     }
     static tjs_error paramCountCb(tTJSVariant* r, tjs_int, tTJSVariant**, Live2DModel* s)
     {
@@ -1363,47 +1402,145 @@ public:
             SetStringVariant(r, "");
         return TJS_S_OK;
     }
+    // 由 (group, motion) 求 motionData_ 的平铺下标（motionData_ 按 motions_ 顺序展开）
+    static int FlatMotionIndex(Live2DModel* s, int gi, int mi)
+    {
+        int idx = mi;
+        for (int g = 0; g < gi && g < (int)s->motions_.size(); ++g)
+            idx += (int)s->motions_[g].second.size();
+        return idx;
+    }
+    // 归一化动作名：去掉前导 '.'（游戏 loadImages 对无名分组会拼出 ".mv041_01"）
+    static std::string NormalizeMotionName(const std::string& n)
+    {
+        size_t b = 0;
+        while (b < n.size() && (n[b] == '.' || n[b] == ' '))
+            ++b;
+        return n.substr(b);
+    }
+    // 分组名归一化："main"（游戏的叫法）与 model3.json 里的空分组名等价。
+    static bool GroupNameMatches(const std::string& model3Group, const std::string& wanted)
+    {
+        if (wanted.empty())
+            return true; // 未指定分组：任意分组都算命中
+        if (model3Group == wanted)
+            return true;
+        const bool wantedIsMain = (wanted == "main" || wanted == "Main");
+        const bool groupIsMain = model3Group.empty() || model3Group == "main" ||
+                                 model3Group == "Main";
+        return wantedIsMain && groupIsMain;
+    }
+    // 在指定分组内按动作名（去扩展名）查找；group 为空表示不限分组。
+    static bool FindMotionInGroup(Live2DModel* s, const std::string& group,
+                                  const std::string& rawName, int& giOut, int& miOut)
+    {
+        const std::string name = NormalizeMotionName(rawName);
+        if (name.empty())
+            return false;
+        for (size_t g = 0; g < s->motions_.size(); ++g)
+        {
+            if (!GroupNameMatches(s->motions_[g].first, group))
+                continue;
+            for (size_t m = 0; m < s->motions_[g].second.size(); ++m)
+            {
+                if (MotionBaseName(s->motions_[g].second[m]) == name)
+                {
+                    giOut = (int)g;
+                    miOut = (int)m;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // 游戏调用形态（Live2DBase._startMotion，obj#20）：
+    //   Live2DModel.startMotion(groupName, motionName, loop, fadeIn, fadeOut)
+    //     arg0 形如 "main"（= model3 的空分组）或 "main.mv041_01r1"；
+    //     arg1 是动作名（arg0 带点时 arg1 为 void）。
+    // 为稳妥起见对 (group, motion) / (motion, group) 两种顺序都试一次。
     static tjs_error startMotionCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         if (s)
         {
-            LIVE2D_LOG("Live2DModel.startMotion id=%d n=%d", s->modelId_, (int)n);
-            for (tjs_int i = 0; i < n && i < 6; ++i)
-                if (p && p[i] && p[i]->Type() != tvtVoid)
-                    LIVE2D_LOG("   p[%d] type=%d", (int)i, p[i]->Type());
-            int gi = -1, mi = -1;
-            if (n > 0 && p && p[0])
+            std::string a0, a1, a0raw, a1raw;
+            bool a0str = false, a1str = false;
+            for (tjs_int i = 0; i < n && i < 5; ++i)
             {
-                if (p[0]->Type() == tvtString)
+                if (!p || !p[i] || p[i]->Type() == tvtVoid)
+                    continue;
+                const bool isStr = p[i]->Type() == tvtString;
+                const std::string sv =
+                    isStr ? ttstr(p[i]->AsStringNoAddRef()).AsStdString() : std::string();
+                if (i == 0)
                 {
-                    gi = MotionGroupIndex(s, ttstr(p[0]->AsStringNoAddRef()).AsStdString());
-                    mi = (n > 1 && p[1]) ? (tjs_int)p[1]->AsInteger() : 0;
+                    a0str = isStr;
+                    a0 = sv;
+                    a0raw = sv;
                 }
-                else if (p[0]->Type() == tvtInteger && !s->motions_.empty())
+                else if (i == 1)
                 {
-                    gi = 0;
-                    mi = (tjs_int)p[0]->AsInteger();
+                    a1str = isStr;
+                    a1 = sv;
+                    a1raw = sv;
+                }
+                LIVE2D_LOG("Live2DModel.startMotion id=%d p[%d] %s%s", s->modelId_, (int)i,
+                           isStr ? "\"" : (p[i]->Type() == tvtInteger ? "int " : "real "),
+                           isStr ? (sv + "\"").c_str()
+                                 : std::to_string(p[i]->Type() == tvtInteger
+                                                      ? (long long)p[i]->AsInteger()
+                                                      : (double)p[i]->AsReal())
+                                       .c_str());
+            }
+            // "main.mv041_01r1" 形式：拆成 group + motion
+            std::string grp, mot;
+            if (a0str)
+            {
+                const size_t dot = a0.find('.');
+                if (dot != std::string::npos && dot > 0)
+                {
+                    grp = a0.substr(0, dot);
+                    mot = a0.substr(dot + 1);
+                }
+                else if (a0 == "main" || a0 == "Main")
+                {
+                    grp = a0; // 显式分组名，动作名在 arg1
+                    mot = a1str ? a1 : std::string();
+                }
+                else
+                {
+                    mot = a0; // 只给了动作名
+                    grp = a1str ? a1 : std::string();
                 }
             }
-            if (gi >= 0 && gi < (tjs_int)s->motions_.size() && mi >= 0 &&
-                mi < (tjs_int)s->motions_[gi].second.size())
+            int gi = -1, mi = -1;
+            bool found = false;
+            if (!mot.empty())
+                found = FindMotionInGroup(s, grp, mot, gi, mi);
+            // 顺序兜底：(motion, group) 反着传也认
+            if (!found && a0str && a1str && !a0.empty())
+                found = FindMotionInGroup(s, a0, a1, gi, mi);
+            if (!found && a0str && !a0.empty() && !a1str)
+                found = FindMotionInGroup(s, std::string(), a0, gi, mi);
+            if (found)
             {
                 s->playingGroup_ = gi;
                 s->playingMotion_ = mi;
-                // 切到对应 motionData_ 条目并从头播放（motionData_ 按 motions 顺序展开）
-                int idx = 0;
-                for (int g = 0; g < gi; ++g)
-                    idx += (int)s->motions_[g].second.size();
-                idx += mi;
-                s->PlayMotionAt(idx);
-                LIVE2D_LOG("  -> playing group=%d motion=%d idx=%d name=%s", gi, mi, idx,
+                s->PlayMotionAt(FlatMotionIndex(s, gi, mi));
+                LIVE2D_LOG("  -> playing group=%d(%s) motion=%d name=%s", gi,
+                           s->motions_[gi].first.c_str(), mi,
                            MotionBaseName(s->motions_[gi].second[mi]).c_str());
+            }
+            else if (a0str && (a0 == "Idle" || a0 == "idle"))
+            {
+                // 待机请求：本模型无 idle 动作，保留当前播放
+                LIVE2D_LOG("  -> (idle requested; keep current)");
             }
             else
             {
                 s->playingGroup_ = -1;
                 s->playingMotion_ = -1;
-                LIVE2D_LOG("  -> (unresolved, arg0 must be group name or int index)");
+                LIVE2D_LOG("  -> (unresolved \"%s\" / \"%s\"; keep default)", a0raw.c_str(),
+                           a1raw.c_str());
             }
         }
         if (r)
@@ -1451,6 +1588,47 @@ public:
                                            : (tjs_real)0;
         return TJS_S_OK;
     }
+    // "关键参数"逐次日志：这些参数决定舌/性器/精液等要素是否出现，而全局日志
+    // 是节流的（首 20 次 + 每 200 次），正好会把剧情中途的赋值全部盖掉。
+    // 只在其值真的发生变化时打印，避免每帧刷屏。
+    static void LogKeyParameter(Live2DModel* s, int idx, const char* how, float val)
+    {
+        // 场景变量 → cdi3 名 的对应：$勃起/Param53、$舌1/Param44、$舌2/Param45、
+        // $男/Param43、$男脚/Param41、$精液2/Param52、$母乳2/Param64、
+        // $0~$3/Param60~63（其中 $1/$2 控制舌部网格的不透明度：Param61→Part65、
+        // Param62→Part33）。舌/性器能否出现取决于这些值是否被剧情推到非零。
+        static const char* kKeys[] = {"勃起",   "勃起後精液", "舌1",       "舌2",       "男",
+                                      "男脚",   "精液2",      "母乳2",     "口　変形",  "口　開閉",
+                                      "上半身上下", "前後",  "尻上下",    "挿入",      "0",
+                                      "1",      "2",          "3",         nullptr};
+        if (!s || idx < 0)
+            return;
+        const char* id = s->core_.GetParameterId(idx);
+        if (!id)
+            return;
+        std::string name = id;
+        if (const std::string* dn = s->displayNames_.FindParameter(id))
+            if (!dn->empty())
+                name = *dn;
+        bool key = false;
+        for (int i = 0; kKeys[i]; ++i)
+            if (name == kKeys[i] || id == std::string(kKeys[i]))
+                key = true;
+        if (!key)
+            return;
+        struct Slot
+        {
+            float last = -999.0f;
+        };
+        static std::vector<Slot> slots;
+        if ((int)slots.size() < s->core_.GetParameterCount())
+            slots.resize(s->core_.GetParameterCount());
+        Slot& slot = slots[idx];
+        if (std::fabs(slot.last - val) < 0.005f)
+            return;
+        slot.last = val;
+        LIVE2D_LOG("Live2DModel.KEY %s (%s) = %.3f [%s]", name.c_str(), id, val, how);
+    }
     static tjs_error setParamValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         if (s && n > 1 && p && p[0] && p[1])
@@ -1458,6 +1636,7 @@ public:
             const int idx = (tjs_int)p[0]->AsInteger();
             const float val = (float)p[1]->AsReal();
             s->core_.SetParameterValue(idx, val);
+            LogKeyParameter(s, idx, "idx", val);
             // 节流诊断：游戏是否通过参数驱动画面（舌/性器等由参数控制）
             static int c = 0;
             if (++c <= 20 || c % 200 == 0)
@@ -1468,30 +1647,79 @@ public:
             *r = true;
         return TJS_S_OK;
     }
-    // 按参数 id 名称设置（PC 版脚本可能用名字而非下标）
+    // 按参数名查找下标：先比 cdi3 显示名（游戏用这个），再回落 moc3 Id。
+    static int FindParameterByName(Live2DModel* s, const std::string& name)
+    {
+        if (!s)
+            return -1;
+        // 先按 Id 精确匹配（含 Param53 这类内部名）
+        const int pc = s->core_.GetParameterCount();
+        for (int i = 0; i < pc; ++i)
+            if (const char* pid = s->core_.GetParameterId(i))
+                if (name == pid)
+                    return i;
+        // 再按 cdi3 显示名（勃起/舌1/もみ手…）匹配
+        for (int i = 0; i < pc; ++i)
+        {
+            const char* pid = s->core_.GetParameterId(i);
+            if (!pid)
+                continue;
+            if (const std::string* dn = s->displayNames_.FindParameter(pid))
+                if (!dn->empty() && name == *dn)
+                    return i;
+        }
+        return -1;
+    }
+    // 按参数名设置（游戏用 cdi3 显示名，如 $勃起 → setParameterValue("勃起", v)）
     static tjs_error setParamByNameCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         if (s && n > 1 && p && p[0] && p[1] && p[0]->Type() == tvtString)
         {
             const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
             const float val = (float)p[1]->AsReal();
-            const int pc = s->core_.GetParameterCount();
-            for (int i = 0; i < pc; ++i)
+            const int idx = FindParameterByName(s, name);
+            if (idx >= 0)
             {
-                const char* pid = s->core_.GetParameterId(i);
-                if (pid && name == pid)
-                {
-                    s->core_.SetParameterValue(i, val);
-                    static int c = 0;
-                    if (++c <= 20 || c % 200 == 0)
-                        LIVE2D_LOG("Live2DModel.setParameterValue(name) %s = %.3f (#%d)",
-                                   name.c_str(), val, c);
-                    break;
-                }
+                s->core_.SetParameterValue(idx, val);
+                LogKeyParameter(s, idx, name.c_str(), val);
+                static int c = 0;
+                if (++c <= 20 || c % 200 == 0)
+                    LIVE2D_LOG("Live2DModel.setParameterValue(name) %s(idx=%d,%s) = %.3f (#%d)",
+                               name.c_str(), idx, s->core_.GetParameterId(idx), val, c);
+            }
+            else
+            {
+                static int miss = 0;
+                if (++miss <= 20)
+                    LIVE2D_LOG("Live2DModel.setParameterValue(name) %s -> NOT FOUND",
+                               name.c_str());
             }
         }
         if (r)
             *r = true;
+        return TJS_S_OK;
+    }
+    // getParameterValue(name|index)：脚本按名读回当前值（_getOptions 用）
+    static tjs_error paramValueDispatchCb(tTJSVariant* r, tjs_int n, tTJSVariant** p,
+                                          Live2DModel* s)
+    {
+        float out = 0.0f;
+        if (s && n > 0 && p && p[0])
+        {
+            if (p[0]->Type() == tvtString)
+            {
+                const int idx = FindParameterByName(
+                    s, ttstr(p[0]->AsStringNoAddRef()).AsStdString());
+                if (idx >= 0)
+                    out = s->core_.GetParameterValue(idx);
+            }
+            else
+            {
+                out = s->core_.GetParameterValue((tjs_int)p[0]->AsInteger());
+            }
+        }
+        if (r)
+            *r = (tjs_real)out;
         return TJS_S_OK;
     }
     // 参数既可能按下标也可能按 id 名称传入，统一分发
@@ -1508,21 +1736,45 @@ public:
         return TJS_S_OK;
     }
 
+    static void SetDictString(iTJSDispatch2* obj, const tjs_char* key, const std::string& v)
+    {
+        ttstr t(v);
+        tTJSVariant var(t);
+        obj->PropSet(TJS_MEMBERENSURE, key, nullptr, &var, obj);
+    }
+    static void SetDictReal(iTJSDispatch2* obj, const tjs_char* key, double v)
+    {
+        tTJSVariant var((tjs_real)v);
+        obj->PropSet(TJS_MEMBERENSURE, key, nullptr, &var, obj);
+    }
+    // getParameterInfo(i)：返回 {id, name, default, min, max}。
+    //   - id = moc3 的参数 Id（Param53），name = cdi3 的显示名（勃起）；
+    //   - 两个字段**必须是字符串**：脚本紧接着调用 info.id.toLowerCase() /
+    //     info.name.toLowerCase()，返回非字符串会在 loadImages 里抛异常，
+    //     整段初始化中断 → 模型永不 show/render（这正是"capture 零调用"的原因）；
+    //   - default 供 resetVariables() 复位（脚本读 _parameters[i].default）；
+    //   - 游戏以 name 作为 _parameterMap 的键，scene 的 `$勃起` 就是靠它命中。
     static tjs_error paramInfoCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
-        // PC 版 getParameterInfo 返回 {id:..., name:...} 字典（游戏脚本访问 .id/.name）
         if (!r)
             return TJS_S_OK;
         iTJSDispatch2* obj = TJSCreateDictionaryObject();
         tTJSVariant vobj(obj, obj);
-        const char* id = (s && n > 0 && p && p[0])
-                             ? s->core_.GetParameterId((tjs_int)p[0]->AsInteger())
-                             : "";
-        ttstr sid(std::string(id));
-        tTJSVariant vid(sid);
-        obj->PropSet(TJS_MEMBERENSURE, TJS_N("id"), nullptr, &vid, obj);
-        tTJSVariant vname(sid);
-        obj->PropSet(TJS_MEMBERENSURE, TJS_N("name"), nullptr, &vname, obj);
+        const int idx = (s && n > 0 && p && p[0]) ? (tjs_int)p[0]->AsInteger() : -1;
+        const char* id = (s && idx >= 0) ? s->core_.GetParameterId(idx) : nullptr;
+        const std::string ids = id ? id : "";
+        std::string name = ids;
+        if (s && idx >= 0)
+        {
+            if (const std::string* dn = s->displayNames_.FindParameter(ids))
+                if (!dn->empty())
+                    name = *dn;
+        }
+        SetDictString(obj, TJS_N("id"), ids);
+        SetDictString(obj, TJS_N("name"), name);
+        SetDictReal(obj, TJS_N("default"), s && idx >= 0 ? s->core_.GetParameterDefault(idx) : 0.0);
+        SetDictReal(obj, TJS_N("min"), s && idx >= 0 ? s->core_.GetParameterMin(idx) : 0.0);
+        SetDictReal(obj, TJS_N("max"), s && idx >= 0 ? s->core_.GetParameterMax(idx) : 0.0);
         *r = vobj;
         obj->Release();
         return TJS_S_OK;
@@ -1533,58 +1785,111 @@ public:
             return TJS_S_OK;
         iTJSDispatch2* obj = TJSCreateDictionaryObject();
         tTJSVariant vobj(obj, obj);
-        const char* id = (s && n > 0 && p && p[0])
-                             ? s->core_.GetPartId((tjs_int)p[0]->AsInteger())
-                             : "";
-        ttstr sid(std::string(id));
-        tTJSVariant vid(sid);
-        obj->PropSet(TJS_MEMBERENSURE, TJS_N("id"), nullptr, &vid, obj);
-        tTJSVariant vname(sid);
-        obj->PropSet(TJS_MEMBERENSURE, TJS_N("name"), nullptr, &vname, obj);
+        const int idx = (s && n > 0 && p && p[0]) ? (tjs_int)p[0]->AsInteger() : -1;
+        const char* id = (s && idx >= 0) ? s->core_.GetPartId(idx) : nullptr;
+        const std::string ids = id ? id : "";
+        std::string name = ids;
+        if (s && idx >= 0)
+        {
+            if (const std::string* dn = s->displayNames_.FindPart(ids))
+                if (!dn->empty())
+                    name = *dn;
+        }
+        SetDictString(obj, TJS_N("id"), ids);
+        SetDictString(obj, TJS_N("name"), name);
         *r = vobj;
         obj->Release();
         return TJS_S_OK;
     }
-    // setPart(name, value) / setPartValue(name, value)：部件不透明度。
-    // Live2D 用它显示/隐藏部件（舌、性器等），是这类 CG 构图的必要手段。
+    // 按部件名查找下标：先比 moc3 Id（Part85），再比 cdi3 显示名（●舌）。
+    static int FindPartByName(Live2DModel* s, const std::string& name)
+    {
+        if (!s)
+            return -1;
+        const int pc = s->core_.GetPartCount();
+        for (int i = 0; i < pc; ++i)
+            if (const char* pid = s->core_.GetPartId(i))
+                if (name == pid)
+                    return i;
+        for (int i = 0; i < pc; ++i)
+        {
+            const char* pid = s->core_.GetPartId(i);
+            if (!pid)
+                continue;
+            if (const std::string* dn = s->displayNames_.FindPart(pid))
+                if (!dn->empty() && name == *dn)
+                    return i;
+        }
+        return -1;
+    }
+    // 部件引用（下标或名字）→ 部件下标。
+    // 游戏两个方向都用：Live2DBase.setPart 先查 _partMap 得到**下标**再调
+    // setPartValue(idx, v)；而外部配置里也可能直接写部件名。两种都要认，
+    // 只认字符串会让游戏传下标时静默失效（部件永远不显示）。
+    static int ResolvePartIndex(Live2DModel* s, const tTJSVariant* arg)
+    {
+        if (!s || !arg)
+            return -1;
+        if (arg->Type() == tvtString)
+        {
+            const std::string name = ttstr(arg->AsStringNoAddRef()).AsStdString();
+            // 先按名字匹配：本模型的 cdi3 部件名里就有 "1"/"2"/"3"（Part50/48/49），
+            // 若先当数字解释会命中错误部件——游戏按名传参时给的正是这些名字。
+            const int byName = FindPartByName(s, name);
+            if (byName >= 0)
+                return byName;
+            // 名字匹配不上再当数字下标（下标通常以 int 传入，这里是兜底）
+            if (!name.empty() && name.find_first_not_of("0123456789") == std::string::npos)
+            {
+                const int idx = std::atoi(name.c_str());
+                if (idx >= 0 && idx < s->core_.GetPartCount())
+                    return idx;
+            }
+            return -1;
+        }
+        const int idx = (tjs_int)arg->AsInteger();
+        if (idx >= 0 && idx < s->core_.GetPartCount())
+            return idx;
+        return -1;
+    }
+    // setPart / setPartValue：参数既可能是部件名，也可能是部件下标
     static tjs_error setPartValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
-        if (s && n > 1 && p && p[0] && p[1] && p[0]->Type() == tvtString)
+        if (s && n > 1 && p && p[0] && p[1])
         {
-            const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
             const float v = (float)p[1]->AsReal();
-            const int pc = s->core_.GetPartCount();
-            for (int i = 0; i < pc; ++i)
+            const int idx = ResolvePartIndex(s, p[0]);
+            if (idx >= 0)
             {
-                const char* pid = s->core_.GetPartId(i);
-                if (pid && name == pid)
-                {
-                    s->core_.SetPartOpacity(i, v);
-                    break;
-                }
+                s->core_.SetPartOpacity(idx, v);
+                static int c = 0;
+                if (++c <= 20 || c % 200 == 0)
+                    LIVE2D_LOG("Live2DModel.setPartValue idx=%d(%s) = %.3f (#%d)", idx,
+                               s->core_.GetPartId(idx), v, c);
+            }
+            else
+            {
+                static int miss = 0;
+                if (++miss <= 20)
+                    LIVE2D_LOG("Live2DModel.setPartValue %s -> NOT FOUND",
+                               p[0]->Type() == tvtString
+                                   ? ttstr(p[0]->AsStringNoAddRef()).AsStdString().c_str()
+                                   : "(int)");
             }
         }
         if (r)
             *r = true;
         return TJS_S_OK;
     }
-    // getPartValue(name) → 当前部件不透明度
+    // getPartValue(idx|name) → 当前部件不透明度
     static tjs_error getPartValueCb(tTJSVariant* r, tjs_int n, tTJSVariant** p, Live2DModel* s)
     {
         float out = 0.0f;
-        if (s && n > 0 && p && p[0] && p[0]->Type() == tvtString)
+        if (s && n > 0 && p && p[0])
         {
-            const std::string name = ttstr(p[0]->AsStringNoAddRef()).AsStdString();
-            const int pc = s->core_.GetPartCount();
-            for (int i = 0; i < pc; ++i)
-            {
-                const char* pid = s->core_.GetPartId(i);
-                if (pid && name == pid)
-                {
-                    out = s->core_.GetPartOpacity(i);
-                    break;
-                }
-            }
+            const int idx = ResolvePartIndex(s, p[0]);
+            if (idx >= 0)
+                out = s->core_.GetPartOpacity(idx);
         }
         if (r)
             *r = (tjs_real)out;
@@ -1605,8 +1910,23 @@ public:
     }
     static tjs_error renderCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DModel* self)
     {
+        // 游戏驱动链路的落点：AffineSourceLive2D.drawAffine / drawAffineGLES 在
+        // glesCapture 回调里调用 device.beginScene + model.render。这里把模型画进
+        // 插件的离屏合成 target，随后由 krkrgles 桥（capture/copyLayer）回填到
+        // 游戏的 KAG 图层。
         if (self)
-            LIVE2D_LOG("Live2DModel.render id=%d (Phase0 no-op)", self->modelId_);
+        {
+#if defined(__aarch64__)
+            self->RetainAsActive();
+            CompositeToScreen(self);
+            // 这是"当前处于动态 CG 场景"最可靠的信号：只有动态 CG 的绘制分支会
+            // 调用 model.render()（合成器据此决定 underlay 叠加与场景合成方式）。
+            krkrsdl3::g_l2dActiveTick = (uint64_t)TVPGetRoughTickCount();
+            static int renderLog = 0;
+            if (++renderLog <= 3 || renderLog % 600 == 0)
+                LIVE2D_LOG("Live2DModel.render id=%d (#%d)", self->modelId_, renderLog);
+#endif
+        }
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
@@ -1861,6 +2181,52 @@ public:
                         }
                     }
                 }
+                // cdi3.json：参数/部件的显示名。游戏（AffineSourceLive2D.tjs）用
+                // Name 作键——场景里的 `$勃起`/`$舌1`/`$もみ手` 就是 cdi3 的 Name，
+                // 只有 Id（Param53/Param44）会导致所有变量设置落空。
+                if (self)
+                {
+                    for (const auto& kv : c.entries)
+                    {
+                        // 条目名形如 "ev_cg041_01.cdi3.json"（entries 键已小写化）
+                        static const char kCdi3Ext[] = ".cdi3.json";
+                        const size_t el = sizeof(kCdi3Ext) - 1;
+                        if (kv.first.size() < el ||
+                            kv.first.compare(kv.first.size() - el, el, kCdi3Ext) != 0)
+                            continue;
+                        if (krkrsdl3::Live2DContainer::ParseCdi3Json(
+                                (const char*)kv.second.data(), kv.second.size(),
+                                self->displayNames_))
+                            LIVE2D_LOG("  cdi3 names: params=%zu parts=%zu",
+                                       self->displayNames_.parameters.size(),
+                                       self->displayNames_.parts.size());
+                        break;
+                    }
+                    // userdata3.json：标记马赛克网格（atlas 里是纯色占位，不能当美术画）
+                    for (const auto& kv : c.entries)
+                    {
+                        static const char kUserDataExt[] = ".userdata3.json";
+                        const size_t ul = sizeof(kUserDataExt) - 1;
+                        if (kv.first.size() < ul ||
+                            kv.first.compare(kv.first.size() - ul, ul, kUserDataExt) != 0)
+                            continue;
+                        std::vector<krkrsdl3::Live2DContainer::UserDataEntry> ud;
+                        if (krkrsdl3::Live2DContainer::ParseUserData3Json(
+                                (const char*)kv.second.data(), kv.second.size(), ud))
+                        {
+                            for (const auto& e : ud)
+                            {
+                                if (e.value == "mosaic")
+                                    self->mosaicDrawables_.push_back(e.id);
+                            }
+                            LIVE2D_LOG("  userdata: entries=%zu mosaicMeshes=%zu",
+                                       ud.size(), self->mosaicDrawables_.size());
+                            for (const auto& m : self->mosaicDrawables_)
+                                LIVE2D_LOG("    mosaic mesh: %s", m.c_str());
+                        }
+                        break;
+                    }
+                }
                 // Phase 3：加载即渲染一次并落盘 PNG（不依赖游戏的逐帧 progress 调用）
                 if (!self->ktxTextures_.empty() && self->core_.GetDrawableCount() > 0)
                 {
@@ -1889,6 +2255,11 @@ private:
     std::vector<std::vector<uint8_t>> ktxTextures_; // model3 纹理顺序的 KTX 原始数据
     // fix8：model3.json 动作分组（分组名 → 文件引用列表）+ 当前播放状态
     std::vector<std::pair<std::string, std::vector<std::string>>> motions_;
+    // cdi3.json 的参数/部件显示名（游戏用 Name 而非 moc3 Id 作键）
+    krkrsdl3::Live2DContainer::DisplayNames displayNames_;
+    // userdata3.json 标记的"马赛克"网格（value == "mosaic"）的 drawable id 集合。
+    // 这些网格在 atlas 里只是纯色占位（纯绿），必须跳过不画，否则会看到绿色色块。
+    std::vector<std::string> mosaicDrawables_;
     std::vector<krkrsdl3::Live2DContainer::MotionData> motionData_;
     int playingGroup_ = -1; // 当前播放 group 索引（-1=无）
     int playingMotion_ = -1; // 当前播放 motion 索引
@@ -2017,6 +2388,61 @@ public:
         motionTime_ = 0.0f;
     }
 
+    // 周期性状态摘要（每 300 帧）：当前动作 + 舌/性器相关参数与可见 drawable 数。
+    // 目的：一眼判定"游戏有没有把舌/勃起开关推上去"，以及"推上去后是否真的画出来"。
+    void LogVisibilitySummary()
+    {
+        static int tick = 0;
+        if (++tick % 300 != 0)
+            return;
+        const int pc = core_.GetParameterCount();
+        auto P = [&](const char* id) -> float {
+            for (int i = 0; i < pc; ++i)
+                if (core_.GetParameterId(i) && std::string(id) == core_.GetParameterId(i))
+                    return core_.GetParameterValue(i);
+            return -1.0f;
+        };
+        // 舌：Part33/Part65 的 drawable；性器：Part120/Part121
+        int tongueVis = 0, penisVis = 0;
+        const int dc = core_.GetDrawableCount();
+        const int* parent = core_.GetDrawablePartIndices();
+        for (int d = 0; d < dc; ++d)
+        {
+            const int p = parent ? parent[d] : -1;
+            if (p < 0)
+                continue;
+            const char* pn = core_.GetPartId(p);
+            if (!pn || !core_.IsDrawableVisible(d) || core_.GetDrawableOpacity(d) <= 0.01f)
+                continue;
+            const std::string s(pn);
+            if (s == "Part33" || s == "Part65")
+                ++tongueVis;
+            else if (s == "Part120" || s == "Part121")
+                ++penisVis;
+        }
+        const char* motionName = "(none)";
+        if (motionIndex_ >= 0 && motionIndex_ < (int)motionData_.size())
+        {
+            int flat = motionIndex_, gi = 0;
+            for (size_t g = 0; g < motions_.size(); ++g)
+            {
+                const int n = (int)motions_[g].second.size();
+                if (flat < n)
+                {
+                    motionName = "?";
+                    (void)gi;
+                    break;
+                }
+                flat -= n;
+                ++gi;
+            }
+        }
+        LIVE2D_LOG("Live2DModel.state #%d motion=%s t=%.1f 舌开关(61/62)=%.0f/%.0f "
+                   "勃起(53)=%.0f 男(43)=%.0f 舌draw=%d 性器draw=%d",
+                   tick, motionName, motionTime_, P("Param61"), P("Param62"), P("Param53"),
+                   P("Param43"), tongueVis, penisVis);
+    }
+
     // 每帧推进动作：时间累加 → 采样曲线写参数 → Update 重算几何。
     // 游戏侧未调用 startMotion 时默认播放第 0 条（动态 CG 的待机动作），
     // 保证画面是动的；收到 startMotion 后切换到指定动作。
@@ -2093,12 +2519,16 @@ public:
             const int ti = core_.GetDrawableTextureIndex(d);
             if (ti < 0 || ti >= (int)gpuTextures_.size() || !gpuTextures_[ti])
                 continue;
+            if (IsMosaicPlaceholder(this, core_, d))
+                continue; // 马赛克占位网格（纯色），见 IsMosaicPlaceholder 说明
             ++drew;
             const bool hasMask =
                 BuildDrawableMask(rb, core_, gpuTextures_, d, target, maskTarget, cm, inter);
             if (hasMask)
                 ++masked;
-            rb->SetMaskInverted(false); // 见 DebugRenderPng 中说明：暂不启用反向遮罩
+            // 反向遮罩按模型数据设置（见 DrawMeshesInto 中的说明）：
+            // 舌/阴茎/眼 的若干 drawable 靠反向遮罩才可见。
+            rb->SetMaskInverted(hasMask && core_.IsDrawableInvertedMask(d));
             DrawDrawableMesh(rb, core_, gpuTextures_, d, cm, inter, op);
             rb->SetMaskInverted(false);
             if (hasMask)
@@ -2152,6 +2582,7 @@ public:
             if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
                 return;
             self->AdvanceMotion(); // 推进动作时间并采样曲线（无动作时仅 Update）
+            self->LogVisibilitySummary();
         }
         else if (!g_lastFrame.empty())
         {
@@ -2229,50 +2660,80 @@ public:
         g_winW = w;
         g_winH = h;
     }
-    // 一次性诊断：把「游戏自己的场景贴图」（未叠加模型）渲染到离屏 target 并落盘，
-    // 用于确认场景在 CG 区域是否透明（决定模型应画在其下还是其上）。
-    static void DumpSceneOnce()
+    // 诊断：统计一块像素在「画面中心区域」的均值（CG 主体所在，避开上下 UI 条），
+    // 返回 alpha>0 的比例。用于判断"场景在该区域是黑/亮/透明"与"模型是否真有内容"。
+    static void SampleCenterStats(const uint8_t* px, int pitch, int w, int h, const char* tag)
     {
-        static bool done = false;
-        if (done)
+        // 取样窗口：横向 20%~80%，纵向 15%~55%（CG 主体，避开对话框与顶部 UI）
+        const int x0 = w * 20 / 100, x1 = w * 80 / 100;
+        const int y0 = h * 15 / 100, y1 = h * 55 / 100;
+        uint64_t r = 0, g = 0, b = 0, a = 0, n = 0, opaque = 0;
+        for (int y = y0; y < y1; y += 8)
+        {
+            const uint8_t* row = px + (size_t)y * pitch;
+            for (int x = x0; x < x1; x += 8)
+            {
+                const uint8_t* c = row + (size_t)x * 4;
+                r += c[0];
+                g += c[1];
+                b += c[2];
+                a += c[3];
+                if (c[3] > 8)
+                    ++opaque;
+                ++n;
+            }
+        }
+        if (!n)
             return;
-        done = true;
+        LIVE2D_LOG("%s center mean RGBA=(%d,%d,%d,%d) opaque=%.0f%%", tag, (int)(r / n),
+                   (int)(g / n), (int)(b / n), (int)(a / n), 100.0 * (double)opaque / (double)n);
+    }
+
+    // 周期性诊断：同帧落盘「游戏场景贴图」与「模型合成帧」，并统计 CG 区域均值。
+    // 黑屏排查用：若场景中心区域已是不透明的非黑内容，说明场景把模型盖住了；
+    // 若模型帧中心区域没有内容，则是模型侧的问题。
+    static void DumpScenePeriodic()
+    {
+        static int tick = 0;
+        if (++tick % 120 != 0)
+            return;
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
-        if (!rb || !spr || !spr->texture.swTexture || spr->width <= 0 || spr->height <= 0)
-            return;
-        void* tmp = rb->CreateTarget(spr->width, spr->height);
-        if (!tmp)
-            return;
-        rb->SetTarget(tmp);
-        rb->ClearTarget(true);
-        rb->SetMask(nullptr);
-        rb->SetMaskInverted(false);
-        const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
-        const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
-        rb->SetBlendMode(0);
-        rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
-        int pitch = 0;
-        if (uint8_t* px = rb->LockTarget(tmp, pitch))
+        if (rb && spr && spr->texture.swTexture && spr->width > 0 && spr->height > 0)
         {
-            size_t a0 = 0, a255 = 0;
-            for (size_t i = 0; i < (size_t)spr->width * spr->height; ++i)
+            void* tmp = rb->CreateTarget(spr->width, spr->height);
+            if (tmp)
             {
-                const uint8_t a = px[i * 4 + 3];
-                if (a == 0)
-                    ++a0;
-                else if (a == 255)
-                    ++a255;
+                rb->SetTarget(tmp);
+                rb->ClearTarget(true);
+                rb->SetMask(nullptr);
+                rb->SetMaskInverted(false);
+                const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
+                const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
+                rb->SetBlendMode(0);
+                rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
+                int pitch = 0;
+                if (uint8_t* px = rb->LockTarget(tmp, pitch))
+                {
+                    SampleCenterStats(px, pitch, spr->width, spr->height, "scene");
+                    SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_only.png",
+                                 pitch, spr->width, spr->height, px);
+                    rb->UnlockTarget(tmp);
+                }
+                rb->DestroyTarget(tmp);
             }
-            LIVE2D_LOG("scene dump: %dx%d alpha==0 %.1f%% alpha==255 %.1f%%",
-                       spr->width, spr->height,
-                       100.0 * a0 / ((size_t)spr->width * spr->height),
-                       100.0 * a255 / ((size_t)spr->width * spr->height));
-            SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_only.png", pitch,
-                         spr->width, spr->height, px);
-            rb->UnlockTarget(tmp);
         }
-        rb->DestroyTarget(tmp);
+        if (g_screenTarget && g_screenTargetW > 0 && g_screenTargetH > 0)
+        {
+            int pitch = 0;
+            if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
+            {
+                SampleCenterStats(px, pitch, g_screenTargetW, g_screenTargetH, "model");
+                SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/model_only.png",
+                             pitch, g_screenTargetW, g_screenTargetH, px);
+                rb->UnlockTarget(g_screenTarget);
+            }
+        }
     }
 
     // 返回是否真的把模型画到了窗口上（供合成器决定场景是否按「纯黑透明」绘制）
@@ -2324,6 +2785,10 @@ namespace
 void Live2DPrePresentHook()
 {
     ++krkrsdl3::g_l2dCompositeCount; // 诊断：门控 FBO0 截屏在 CG 场景触发
+    // 游戏自身的图层桥在驱动时（每帧在 capture 回调里调 model.render），
+    // 不再重复合成：内容会由 render() 写进同一个 target。
+    if (krkrsdl3::Live2DBridgeRecentlyActive())
+        return;
     Live2DModel* m = g_activeLive2D;
     if (m)
         Live2DModel::CompositeToScreen(m);
@@ -2338,8 +2803,14 @@ void Live2DPrePresentHook()
 void Live2DUnderlayPresentHook(int winWidth, int winHeight, float x, float y, float w, float h)
 {
     Live2DModel::SetWindowSize(winWidth, winHeight);
-    Live2DModel::DumpSceneOnce(); // 一次性：确认场景在 CG 区域是否透明
+    Live2DModel::DumpScenePeriodic(); // 周期落盘场景/模型帧 + CG 区域均值（黑屏排查）
     const bool drew = Live2DModel::OverlayToScreen(x, y, w, h);
+    // 关键诊断：drew=false 时合成器会退回「场景不透明绘制」，
+    // 场景里的黑色 CG 占位区就会把刚画的模型整块盖住（表现为黑屏）。
+    static int hookLog = 0;
+    if (++hookLog <= 6 || hookLog % 300 == 0)
+        LIVE2D_LOG("Live2D underlay hook: drew=%d rect=(%.0f,%.0f,%.0f,%.0f)", drew ? 1 : 0, x, y,
+                   w, h);
     krkrsdl3::TVPSetUnderlayPresented(drew);
 }
 } // namespace
@@ -2359,6 +2830,120 @@ bool Live2DCompositeToScreen()
         LIVE2D_LOG("Live2D hooks registered (pre-present + underlay)");
     }
     return true;
+}
+
+// krkrgles 图层桥入口：游戏脚本（AffineSourceLive2D → _window.glesCapture /
+// glesCopyLayer）把 GLES 画面回填到 KAG 图层。本函数把当前模型合成帧写进
+// 目标图层的位图：GLES 回读是自下而上、且模型帧是预乘色的，这里统一翻正并
+// 反预乘，KAG 图层后续按自己的 alpha 合成规则绘制（对话框/转场/触摸判定
+// 都由游戏自身逻辑处理，不再依赖插件的 underlay 叠加）。
+bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
+{
+    if (!layerObj)
+        return false;
+    tTJSNI_BaseLayer* layer = nullptr;
+    if (TJS_FAILED(layerObj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                                   (iTJSNativeInstance**)&layer)) ||
+        !layer)
+        return false;
+    krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+    if (!rb)
+        return false;
+    // 本帧的模型内容由 pre-present 钩子（或回调里的 model.render）写进
+    // g_screenTarget；这里只做搬运，绝不重画——重画会二次推进动作时间
+    // （AdvanceMotion 用真实时钟积分），动画会跑成两倍速。
+    if (!g_screenTarget || g_screenTargetW <= 0 || g_screenTargetH <= 0)
+        return false;
+    // 只在游戏确实正在驱动 Live2D 时才回填：capture/copyLayer 也会被其它
+    // GLES 图层（AffineSourceGLES 等）调用，若不加判断会把模型的上一帧
+    // 复制进无关图层，造成静态场景里的残留叠层。
+    {
+        const uint64_t active = krkrsdl3::g_l2dActiveTick;
+        if (active == 0 || (uint64_t)TVPGetRoughTickCount() - active > 1500)
+            return false;
+    }
+    // 回读 1920×1080 很贵（~8MB/次），而游戏每帧可能多次调用桥方法；
+    // 30fps 以上的重复回填对画面无意义，按时间戳节流。
+    const uint64_t now = TVPGetRoughTickCount();
+    static uint64_t lastBlit = 0;
+    if (lastBlit != 0 && now - lastBlit < 16 && g_l2dBridgeBlitTick != 0)
+        return true;
+    lastBlit = now;
+
+    // 用图层位图自身的尺寸而不是 Rect：写入缓冲必须与实际分配一致
+    tTVPBaseTexture* img = layer->GetMainImage();
+    const tjs_int dstW = img ? (tjs_int)img->GetWidth() : 0;
+    const tjs_int dstH = img ? (tjs_int)img->GetHeight() : 0;
+    if (dstW <= 0 || dstH <= 0)
+        return false;
+
+    int srcPitch = 0;
+    uint8_t* src = rb->LockTarget(g_screenTarget, srcPitch);
+    if (!src)
+        return false;
+    uint8_t* dst = (uint8_t*)layer->GetMainImagePixelBufferForWrite();
+    const tjs_int dstPitch = layer->GetMainImagePixelBufferPitch();
+    bool ok = false;
+    if (dst && dstPitch > 0)
+    {
+        // GL 后端 LockTarget 回读自下而上；软件后端本就是自上而下。
+        const bool flipV = rb->IsHardware();
+        // 目标图层（motionWorkLayer）尺寸未必等于模型画布（scWidth×pxHeight vs
+        // canvas），最近邻缩放铺满整层。
+        const float sx = (float)g_screenTargetW / (float)dstW;
+        const float sy = (float)g_screenTargetH / (float)dstH;
+        const bool identity = (g_screenTargetW == (int)dstW && g_screenTargetH == (int)dstH);
+        for (int y = 0; y < (int)dstH; ++y)
+        {
+            const int rawY = identity ? y : (int)((y + 0.5f) * sy);
+            const int srcY = flipV ? (g_screenTargetH - 1 - std::min(rawY, g_screenTargetH - 1))
+                                   : std::min(rawY, g_screenTargetH - 1);
+            const uint8_t* srow = src + (size_t)srcY * srcPitch;
+            uint8_t* drow = dst + (size_t)y * dstPitch;
+            for (int x = 0; x < (int)dstW; ++x)
+            {
+                const int rawX = identity ? x : (int)((x + 0.5f) * sx);
+                const uint8_t* s = srow + (size_t)std::min(rawX, g_screenTargetW - 1) * 4;
+                const uint8_t a = s[3];
+                if (a == 0 || a == 255)
+                {
+                    drow[x * 4 + 0] = s[0];
+                    drow[x * 4 + 1] = s[1];
+                    drow[x * 4 + 2] = s[2];
+                    drow[x * 4 + 3] = a;
+                }
+                else
+                {
+                    // 反预乘：KAG 图层位图为直通 alpha
+                    drow[x * 4 + 0] = (uint8_t)std::min(255, (s[0] * 255 + a / 2) / a);
+                    drow[x * 4 + 1] = (uint8_t)std::min(255, (s[1] * 255 + a / 2) / a);
+                    drow[x * 4 + 2] = (uint8_t)std::min(255, (s[2] * 255 + a / 2) / a);
+                    drow[x * 4 + 3] = a;
+                }
+            }
+        }
+        ok = true;
+    }
+    rb->UnlockTarget(g_screenTarget);
+    if (ok)
+    {
+        layer->SetImageModified(true);
+        layer->Update(tTVPRect(0, 0, dstW, dstH));
+        g_l2dBridgeBlitTick = now;
+        static int blitLog = 0;
+        if (++blitLog <= 3 || blitLog % 300 == 0)
+            LIVE2D_LOG("Live2DBridge.blit -> layer %dx%d (src %dx%d) #%d", (int)dstW, (int)dstH,
+                       g_screenTargetW, g_screenTargetH, blitLog);
+    }
+    return ok;
+}
+
+// 图层桥是否在近期真的回填过（游戏自身已把模型画进图层时，
+// underlay 叠加必须让位，否则同一模型会被画两遍）
+bool Live2DBridgeRecentlyActive()
+{
+    return g_l2dBridgeBlitTick != 0 &&
+           TVPGetRoughTickCount() - g_l2dBridgeBlitTick < 1000;
 }
 } // namespace krkrsdl3
 
@@ -2425,7 +3010,8 @@ NCB_REGISTER_CLASS(Live2DModel)
     #if defined(__aarch64__)
     NCB_METHOD_RAW_CALLBACK(getParameterCount, &Live2DModel::paramCountCb, 0);
     NCB_METHOD_RAW_CALLBACK(getParameterInfo, &Live2DModel::paramInfoCb, 0);
-    NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::paramValueCb, 0);
+    // 取值同样既接受下标也接受参数名（游戏用 cdi3 名）
+    NCB_METHOD_RAW_CALLBACK(getParameterValue, &Live2DModel::paramValueDispatchCb, 0);
     // 参数既可能按下标也可能按 id 名称传入，统一分发
     NCB_METHOD_RAW_CALLBACK(setParameterValue, &Live2DModel::setParamDispatchCb, 0);
     NCB_METHOD_RAW_CALLBACK(setDiffParameterValue, &Live2DModel::setParamDispatchCb, 0);

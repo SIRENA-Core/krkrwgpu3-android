@@ -53,6 +53,12 @@ void TVPSetUnderlayPresented(bool presented)
     TVPUnderlayPresented = presented;
 }
 int g_l2dCompositeCount = 0; // Live2D 插件合成帧计数（诊断门控）
+// Live2D 图层桥最近成功回填的时间戳（0=从未）：仅用于显示/诊断。
+uint64_t g_l2dBridgeBlitTick = 0;
+// 游戏最近一次驱动 Live2D 的时间戳（= 调用过 Live2DModel.render 或图层回填）。
+// 这是"当前正处于动态 CG 场景"的最可靠信号：只有动态 CG 的绘制分支会调用它，
+// 静态 CG / 普通对话不会；场景结束后 1.5s 内自然过期。
+uint64_t g_l2dActiveTick = 0;
 
 void TVPRequestPresent()
 {
@@ -579,31 +585,57 @@ public:
         sp.texture.swTexture = handle;
         TVPRenderTextureBackend(&sp, (int)posX, (int)posY, (int)width, (int)height);
     }
-    // 软件后端：直接扫像素判断场景是否含大面积纯黑占位（Live2D CG 层标记）。
-    bool WindowTextureHasBlackPlaceholder(void* handle) override
+    // 软件后端：扫像素统计场景贴图的 alpha 通道是否可用、是否含纯黑占位。
+    // alpha 通道整片为 0 且颜色在 RGB 里时（本游戏实测形态），场景必须按
+    // 「alpha ≈ max(rgb)」合成——这正是 DrawWindowTextureScreen 做的事。
+    bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override
     {
+        stats = TVPSceneProbeStats();
         // handle 可能是 window texture（SDL_Texture）或 Target；此处只处理 Target
         Target* t = FindTarget(handle);
         if (!t)
             return false;
         const int w = t->width, h = t->height;
-        if (w <= 0 || h <= 0)
+        if (w <= 0 || h <= 0 || t->pixels.empty())
             return false;
         const uint32_t* px = (const uint32_t*)t->pixels.data();
-        // 稀疏采样：每 16 行取一行，每 16 列取一列
-        size_t black = 0, total = 0;
+        // 稀疏采样：每 16 行取一行，每 16 列取一列。
+        // 纯黑判定 ≤4/255：CG 层的占位是游戏用 0xff000000 填出来的绝对黑，
+        // 而美术的暗部（头发/阴影）几乎不会整片落在 0~4，据此区分。
+        size_t clear = 0, opaque = 0, black = 0, colorOnly = 0, total = 0;
+        uint64_t alphaSum = 0;
         for (int y = 0; y < h; y += 16)
         {
             const uint32_t* row = px + (size_t)y * w;
             for (int x = 0; x < w; x += 16)
             {
                 const uint32_t p = row[x];
-                if ((p & 0xffffffu) <= 0x00060606u)
+                const int a = (int)(p >> 24);
+                const int r = (int)(p & 0xff), g = (int)((p >> 8) & 0xff),
+                          b = (int)((p >> 16) & 0xff);
+                const int mx = std::max(r, std::max(g, b));
+                alphaSum += (uint64_t)a;
+                if (a < 8)
+                {
+                    ++clear;
+                    if (mx > 8)
+                        ++colorOnly;
+                }
+                else if (a > 200)
+                    ++opaque;
+                if (a >= 8 && mx <= 4)
                     ++black;
                 ++total;
             }
         }
-        return total > 0 && (double)black / (double)total > 0.35;
+        if (total == 0)
+            return false;
+        stats.clearRatio = (float)((double)clear / (double)total);
+        stats.opaqueRatio = (float)((double)opaque / (double)total);
+        stats.opaqueBlackRatio = (float)((double)black / (double)total);
+        stats.colorOnlyRatio = (float)((double)colorOnly / (double)total);
+        stats.meanAlpha = (float)((double)alphaSum / (double)total);
+        return stats.opaqueBlackRatio > 0.25f;
     }
     // 软件后端：把场景贴图以「纯黑视为透明」的方式叠加到当前缓冲。
     // target 句柄（Live2D 模型层也是 target）在 SW 下按像素缓冲直接混合。
@@ -1002,9 +1034,20 @@ void main()
     }
 
     vec4 color = texture(texture1, texCoord);
-    if (enableMask && ((maskColor.a < 0.5) != maskInverted)) {
-        discard;
-    } else {
+    if (enableMask)
+    {
+        // Live2D 遮罩：**必须按覆盖率相乘**，不能用二值 discard。
+        // 本后端的遮罩缓冲约定：清成透明(0) → 用 alpha 混合叠加遮罩绘制体，
+        // 于是 alpha 通道就是覆盖率（0=不遮挡，1=完全可见）。
+        // 旧实现用 `if (alpha < 0.5) discard`：遮罩绘制体在 Live2D 里常是
+        // 边缘渐变的软遮罩（本模型 d146/d155 的纹理 alpha 均值仅 76/68），
+        // 二值判断会把渐变区整块切掉——舌/口内就是这样消失的。
+        // 官方 Cubism 的语义等价形式：maskVal = (1 - maskBuffer) 相乘。
+        float maskVal = maskColor.a;
+        if (maskInverted) maskVal = 1.0 - maskVal;
+        color *= maskVal;
+    }
+    {
         if(enableColor)
         {
             color = vec4(uniformColor.xyz, uniformColor.a * color.a);
@@ -1052,9 +1095,14 @@ void main()
     }
 
     vec4 color = texture2D(texture1, texCoord);
-    if (enableMask && ((maskColor.a < 0.5) != maskInverted)) {
-        discard;
-    } else {
+    if (enableMask)
+    {
+        // 同桌面变体：按覆盖率（mask 缓冲的 alpha）相乘，而不是二值 discard。
+        float maskVal = maskColor.a;
+        if (maskInverted) maskVal = 1.0 - maskVal;
+        color *= maskVal;
+    }
+    {
         if(enableColor)
         {
             color = vec4(uniformColor.xyz, uniformColor.a * color.a);
@@ -1345,10 +1393,13 @@ public:
     {
         DrawWindowTextureEx(handle, posX, posY, width, height, false);
     }
-    // GPU 后端：把场景贴图挂到临时 FBO，按行稀疏回读，判断纯黑占比。
-    // 结果缓存并每 15 帧才重新探测（回读 1920×1080 太贵，且场景切换不需要毫秒级响应）。
-    bool WindowTextureHasBlackPlaceholder(void* handle) override
+    // GPU 后端：把场景贴图挂到临时 FBO，按行稀疏回读统计成分。
+    // 关键判据是 alpha 通道是否可用：本游戏实测场景 alpha 整片为 0、颜色在 RGB 里，
+    // 此时必须走「alpha ≈ max(rgb)」的合成路径，否则整屏（含对话框）不可见。
+    // 结果缓存并每 6 帧才重新探测（回读 1920×1080 太贵，但 CG 切换需要较快响应）。
+    bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override
     {
+        stats = TVPSceneProbeStats();
         GLuint texId = 0;
         int w = 0, h = 0;
         if (Texture* texture = FindTexture(handle))
@@ -1364,12 +1415,23 @@ public:
             h = t->height;
         }
         if (!texId || w <= 0 || h <= 0)
+        {
+            // 句柄既不是 Texture 也不是 Target：探测失效必须让上层知道，
+            // 否则会被误判成"已离开动态 CG 场景"→ 停止叠加模型 → 黑屏。
+            static int missLog = 0;
+            if (++missLog <= 5)
+                TVPAddLog(TJS_N("Live2D scene probe: handle unresolved (no tex/target)"));
             return false;
+        }
 
         static int frameCounter = 0;
-        static bool cached = false;
-        if (++frameCounter % 15 != 0)
-            return cached;
+        static TVPSceneProbeStats cached;
+        static bool cachedHasBlack = false;
+        if (++frameCounter % 6 != 0)
+        {
+            stats = cached;
+            return cachedHasBlack;
+        }
 
         if (!ProbeFBO)
             glGenFramebuffers(1, &ProbeFBO);
@@ -1377,12 +1439,14 @@ public:
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         glBindFramebuffer(GL_FRAMEBUFFER, ProbeFBO);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
-        bool result = false;
+        bool hasBlack = false;
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
         {
-            // 取 16 行（整行宽，读到中间再跨列采样），统计「纯黑」像素占比
+            // 取 16 行（整行宽，读到中间再跨列采样）。纯黑判定 ≤4/255：
+            // CG 层占位是游戏用 0xff000000 填的绝对黑，美术暗部不会整片落在 0~4。
             std::vector<uint8_t> row((size_t)w * 4);
-            size_t black = 0, total = 0;
+            size_t clear = 0, opaque = 0, black = 0, colorOnly = 0, total = 0;
+            uint64_t alphaSum = 0;
             const int rows = 16;
             for (int r = 0; r < rows; ++r)
             {
@@ -1393,20 +1457,44 @@ public:
                 for (int x = 0; x < w; x += 16)
                 {
                     const uint8_t* c = &row[(size_t)x * 4];
-                    if (c[0] <= 6 && c[1] <= 6 && c[2] <= 6)
+                    const int a = c[3];
+                    const int mx = std::max((int)c[0], std::max((int)c[1], (int)c[2]));
+                    alphaSum += (uint64_t)a;
+                    if (a < 8)
+                    {
+                        ++clear;
+                        if (mx > 8)
+                            ++colorOnly;
+                    }
+                    else if (a > 200)
+                        ++opaque;
+                    if (a >= 8 && mx <= 4)
                         ++black;
                     ++total;
                 }
             }
-            result = total > 0 && (double)black / (double)total > 0.35;
+            if (total > 0)
+            {
+                stats.clearRatio = (float)((double)clear / (double)total);
+                stats.opaqueRatio = (float)((double)opaque / (double)total);
+                stats.opaqueBlackRatio = (float)((double)black / (double)total);
+                stats.colorOnlyRatio = (float)((double)colorOnly / (double)total);
+                stats.meanAlpha = (float)((double)alphaSum / (double)total);
+                hasBlack = stats.opaqueBlackRatio > 0.25f;
+            }
         }
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
-        cached = result;
+        cached = stats;
+        cachedHasBlack = hasBlack;
         static int logCount = 0;
         if (++logCount <= 10 || logCount % 60 == 0)
-            TVPAddLog(TJS_N("Live2D scene probe: placeholder=") +
-                      ttstr(cached ? TJS_N("yes") : TJS_N("no")));
-        return cached;
+            TVPAddLog(TJS_N("Live2D scene probe: clear=") +
+                      ttstr((tjs_int)(stats.clearRatio * 100)) + TJS_N("% opaque=") +
+                      ttstr((tjs_int)(stats.opaqueRatio * 100)) + TJS_N("% colorOnly=") +
+                      ttstr((tjs_int)(stats.colorOnlyRatio * 100)) + TJS_N("% black=") +
+                      ttstr((tjs_int)(stats.opaqueBlackRatio * 100)) + TJS_N("% meanA=") +
+                      ttstr((tjs_int)stats.meanAlpha));
+        return hasBlack;
     }
     void DrawWindowTextureScreen(void* handle,
                                      float posX,
@@ -1568,6 +1656,17 @@ public:
             CurrentTarget = nullptr;
         if (MaskTarget == target)
             MaskTarget = nullptr;
+        // 若被销毁的 target 正绑在 GL 上（例如诊断落盘用完就删），必须先解绑：
+        // 否则删掉 FBO 后它仍是当前绘制目标，这一帧后续所有绘制都会丢进
+        // 已删除的帧缓冲（表现为整块黑屏，且不会有任何 GL 报错可见）。
+        GLint boundFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFbo);
+        if (target->fbo && (GLuint)boundFbo == target->fbo)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (WinWidth > 0 && WinHeight > 0)
+                glViewport(0, 0, WinWidth, WinHeight);
+        }
         Targets.erase(std::remove(Targets.begin(), Targets.end(), target), Targets.end());
         if (target->fbo)
             glDeleteFramebuffers(1, &target->fbo);
@@ -1612,9 +1711,14 @@ public:
         Target* target = FindTarget(handle);
         if (!target)
             return nullptr;
+        // 回读只是取像素，不能改变调用方的绘制目标：图层桥会在场景绘制中途
+        // 回读模型 target，若把该 FBO 留在绑定状态，后续图层会画进离屏目标。
+        GLint prevFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
         glReadPixels(0, 0, target->width, target->height, GL_RGBA, GL_UNSIGNED_BYTE,
                      target->readback.data());
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
         pitch = target->width * 4;
         return target->readback.data();
     }
@@ -2195,16 +2299,48 @@ void TVPRenderOnce(int winWidth, int winHeight)
         if (retSpr)
             retSpr->scale = std::min(((float)winWidth) / retSpr->width,
                                      ((float)winHeight) / retSpr->height);
-        // 下层钩子：在场景之前画 Live2D 等"CG 层"内容。游戏在场景里用纯黑占位
-        // 标记该层区域，因此随后场景按「对话框 α」合成：对话框等 UI 正常覆盖，
-        // 黑色占位区露出模型。
-        // 关键：只有当前场景确实含纯黑占位（= 正处于动态 CG 场景）时才叠加模型；
-        // 切回静态 CG / 普通对话后必须完全不画，否则会出现动态与静态 CG 重叠、
-        // 以及切换后残留叠层（游戏除 load 外不通知我们任何状态）。
+        // 下层钩子：在场景之前画 Live2D 等"CG 层"内容。
+        // 两个独立判据，各管一件事（混用会出错，见 §4.14/§4.21/§4.22/§4.23）：
+        //   a) 是否叠加模型 —— 只看"游戏是否在驱动 Live2D"（g_l2dActiveTick）。
+        //      模型回填进游戏图层后占位会被内容填上，只靠占位会出现「CG 闪一下
+        //      随即全黑」；场景结束后驱动停止、1.5s 内自然过期。
+        //   b) 场景怎么合成 —— 只看"场景贴图的 alpha 通道是否可用"（实测探测）。
+        //      切到静态 CG 后游戏仍继续驱动模型约 1.4s，用驱动时间去判合成方式
+        //      会让静态 CG 被按黑键绘制（暗部整片消失 = 过渡黑屏）。
         TVPUnderlayPresented = false;
-        const bool dynCgScene =
-            retSpr && retSpr->texture.gpuTexture &&
-            backend->WindowTextureHasBlackPlaceholder(retSpr->texture.swTexture);
+        const uint64_t nowTick = (uint64_t)TVPGetRoughTickCount();
+        const bool live2dDriving =
+            g_l2dActiveTick != 0 && nowTick - g_l2dActiveTick < 1500;
+        // 场景内容探测（每 6 帧缓存一次，见后端实现）。
+        // 实测（yanyun6krkr）：模型注册后游戏切到 D3D 合成路径，窗口场景贴图的
+        // **alpha 通道整片为 0**（clear=100%，注册前是 0%），颜色全部在 RGB 里。
+        // 此时按普通 alpha 绘制，场景（对话框、CG、UI）整片画不出来 →
+        // 表现为黑屏 + 对话框消失。
+        // 因此合成方式必须由**探测到的内容**决定，而不是由"游戏是否在驱动
+        // Live2D"决定（切换后驱动还会残留约 1.4s，那条路会把静态 CG 也键掉）：
+        //   - alpha 通道不可用 → 用 alpha ≈ max(rgb) 合成（对话框等亮色可见，
+        //     纯黑区域 alpha=0 → 露出下层模型）；
+        //   - alpha 通道可用 → 普通 alpha 绘制（不动）。
+        TVPSceneProbeStats sceneProbe;
+        if (retSpr && retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0)
+            backend->ProbeSceneTexture(retSpr->texture.swTexture, sceneProbe);
+        const bool sceneNeedsKeyedAlpha = sceneProbe.clearRatio > 0.9f;
+        // 是否叠加模型：只看「游戏是否正在驱动 Live2D」（见上面 a）。
+        const bool dynCgScene = live2dDriving && retSpr && retSpr->texture.gpuTexture;
+        {
+            static int underlayLog = 0;
+            if (++underlayLog <= 8 || underlayLog % 150 == 0)
+                TVPAddLog(TJS_N("Live2D underlay: tick=") +
+                          ttstr((tjs_int)(g_l2dActiveTick ? (int)(nowTick - g_l2dActiveTick)
+                                                          : -1)) +
+                          TJS_N("ms clear=") +
+                          ttstr((tjs_int)(sceneProbe.clearRatio * 100)) + TJS_N("% colorOnly=") +
+                          ttstr((tjs_int)(sceneProbe.colorOnlyRatio * 100)) +
+                          TJS_N("% black=") +
+                          ttstr((tjs_int)(sceneProbe.opaqueBlackRatio * 100)) + TJS_N("% keyed=") +
+                          ttstr(sceneNeedsKeyedAlpha ? TJS_N("yes") : TJS_N("no")) +
+                          TJS_N(" underlay=") + ttstr(dynCgScene ? TJS_N("draw") : TJS_N("skip")));
+        }
         if (TVPUnderlayPresentHookFn && dynCgScene && retSpr->width > 0 && retSpr->height > 0)
         {
             const float sw = retSpr->scale * retSpr->width;
@@ -2212,25 +2348,33 @@ void TVPRenderOnce(int winWidth, int winHeight)
             TVPUnderlayPresentHookFn(winWidth, winHeight, (winWidth - sw) / 2.0f,
                                      (winHeight - sh) / 2.0f, sw, sh);
         }
-        if (retSpr && TVPUnderlayPresentHookFn && TVPUnderlayPresented)
+        // 场景合成方式：由**探测到的场景内容**决定（`sceneNeedsKeyedAlpha`）。
+        // 本游戏实测场景贴图 alpha 整片为 0、颜色在 RGB 里，所以正常路径就是
+        // 「alpha ≈ max(rgb)」——这条路同时满足两种需求：
+        //   - 纯黑占位区 max(rgb)=0 → alpha=0 → 完全露出下层模型；
+        //   - 半透明对话框/UI 按自身亮度保留，文字清晰；
+        //   - 静态 CG 等正常场景（alpha 通道可用）走普通 alpha，不做键控。
+        // 关键：判定依据是**内容**而非"游戏是否在驱动 Live2D"——切到静态 CG 后
+        // 驱动还会残留约 1.4s，用驱动判定会让静态 CG 被键成透明（过渡黑屏）。
+        const bool useAlphaScene =
+            TVPUnderlayPresentHookFn && sceneNeedsKeyedAlpha && retSpr &&
+            retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0;
+        if (retSpr && useAlphaScene)
         {
-            if (retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0)
-            {
-                const float currScale = retSpr->scale;
-                const float scaledW = currScale * retSpr->width;
-                const float scaledH = currScale * retSpr->height;
-                const float xPos = (winWidth - scaledW) / 2.0f;
-                const float yPos = (winHeight - scaledH) / 2.0f;
-                retSpr->xPos = (int)xPos;
-                retSpr->yPos = (int)yPos;
-                if (backend->IsHardware())
-                    backend->DrawWindowTextureScreen(retSpr->texture.swTexture,
-                                                        xPos / winWidth, yPos / winHeight,
-                                                        scaledW / winWidth, scaledH / winHeight);
-                else
-                    backend->DrawWindowTextureScreen(retSpr->texture.swTexture, xPos, yPos,
-                                                         scaledW, scaledH);
-            }
+            const float currScale = retSpr->scale;
+            const float scaledW = currScale * retSpr->width;
+            const float scaledH = currScale * retSpr->height;
+            const float xPos = (winWidth - scaledW) / 2.0f;
+            const float yPos = (winHeight - scaledH) / 2.0f;
+            retSpr->xPos = (int)xPos;
+            retSpr->yPos = (int)yPos;
+            if (backend->IsHardware())
+                backend->DrawWindowTextureScreen(retSpr->texture.swTexture,
+                                                    xPos / winWidth, yPos / winHeight,
+                                                    scaledW / winWidth, scaledH / winHeight);
+            else
+                backend->DrawWindowTextureScreen(retSpr->texture.swTexture, xPos, yPos,
+                                                     scaledW, scaledH);
         }
         else if (retSpr)
             drawSprite(retSpr);
@@ -2255,6 +2399,43 @@ void TVPRenderOnce(int winWidth, int winHeight)
             const float sh = currScale * retSpr->height;
             TVPOverlayPresentHookFn(winWidth, winHeight, (winWidth - sw) / 2.0f,
                                     (winHeight - sh) / 2.0f, sw, sh);
+        }
+
+        // 诊断（周期性，限次）：把「游戏场景贴图」**原样**（含 alpha 通道）落盘。
+        // 用于判定静态 CG 是否真的进了场景贴图：正常场景应有明显内容；
+        // 若整幅近乎全透明/全黑，说明 CG 根本没进这条合成链。
+        // 必须用 LBM_COPY（关闭混合）拷贝，否则 alpha=0 的颜色会被乘没、看不出问题。
+        if (backend->IsHardware() && retSpr && retSpr->texture.gpuTexture && retSpr->width > 0 &&
+            retSpr->height > 0)
+        {
+            static int dumpTick = 0;
+            static int dumpCount = 0;
+            static int dumpFrame = 0;
+            ++dumpFrame;
+            if (++dumpTick % 300 == 0 && dumpCount < 12)
+            {
+                ++dumpCount;
+                void* tmp = backend->CreateTarget(retSpr->width, retSpr->height);
+                if (tmp)
+                {
+                    backend->SetTarget(tmp);
+                    backend->ClearTarget(true);
+                    backend->SetMask(nullptr);
+                    backend->SetMaskInverted(false);
+                    backend->LayerSetBlend(iTVPRenderBackend::LBM_COPY, 1.0f, nullptr);
+                    backend->LayerDrawRect(retSpr->texture.swTexture, 0.0f, 0.0f,
+                                           (float)retSpr->width, (float)retSpr->height);
+                    int pitch = 0;
+                    if (uint8_t* px = backend->LockTarget(tmp, pitch))
+                        SaveRGBA_Png(
+                            "/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_live.png",
+                            retSpr->width, retSpr->height, px);
+                    backend->DestroyTarget(tmp);
+                    TVPAddLog(TJS_N("scene_live.png dumped #") + ttstr((tjs_int)dumpCount) +
+                              TJS_N(" clear=") +
+                              ttstr((tjs_int)(sceneProbe.clearRatio * 100)) + TJS_N("%"));
+                }
+            }
         }
 
         // 诊断（一次性）：Live2D 合成 60 帧（CG 淡入完成后）截取即将 swap 的 FBO0，

@@ -26,6 +26,7 @@ public:
     void SetParameterValue(int index, float value);
     float GetParameterMin(int index) const;
     float GetParameterMax(int index) const;
+    float GetParameterDefault(int index) const;
 
     // Part
     int GetPartCount() const;
@@ -53,6 +54,8 @@ public:
     const float* GetDrawableMultiplyColors(int drawable) const;  // 4 float (R,G,B,A)
     int GetDrawableTextureIndex(int drawable) const;
     int GetDrawableBlendMode(int drawable) const; // 0=normal 1=add 2=multiply 3=screen
+    // drawable 的父部件下标（-1 = 无）。用于按部件统计可见性（舌/性器等）。
+    const int* GetDrawablePartIndices() const;
     const int* GetDrawableRenderOrders() const;   // 与 drawable 数等长，绘制排序用
 
     // 画布信息（像素）

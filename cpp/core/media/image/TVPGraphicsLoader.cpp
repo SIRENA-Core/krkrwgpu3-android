@@ -1065,7 +1065,12 @@ static tTVPBitmap* TVPInternalLoadBitmap(const ttstr& _name,
     tTVPStreamHolder holder(name); // open a storage named "name"
     tTVPRegisterGraphicInfo* handler = TVPGraphicType.QuickTest(holder.Get());
     if (!handler)
+    {
+        // 诊断：图片加载失败时把存储名打出来（CG 缺失可直查）。psb:// 容器里的
+        // tlg/png 若解析失败会落到这里，之前是静默抛异常，日志里看不到原因。
+        TVPAddLog(ttstr(TJS_N("ImageLoad: invalid image ")) + name);
         TVPThrowExceptionMessage(TVPImageLoadError, TJS_N("Invalid image"));
+    }
 
     // load the image
     tTVPLoadGraphicData data;

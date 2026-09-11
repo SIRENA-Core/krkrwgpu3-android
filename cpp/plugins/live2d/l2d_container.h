@@ -44,6 +44,32 @@ struct Live2DContainer
         // 动作：分组名（可能为空串）→ 文件列表
         std::vector<std::pair<std::string, std::vector<std::string>>> motions;
     };
+    // ---- cdi3.json（编辑器给参数/部件起的显示名）----
+    // 游戏脚本（AffineSourceLive2D.tjs）以 cdi3 的 Name 作为参数/部件的键：
+    // 场景里的 `$勃起`/`$舌1` 就是 cdi3 的 Name。缺 cdi3 或未取名的条目要回落到 Id。
+    struct DisplayNames
+    {
+        std::vector<std::pair<std::string, std::string>> parameters; // Id → Name
+        std::vector<std::pair<std::string, std::string>> parts;      // Id → Name
+        const std::string* FindParameter(const std::string& id) const;
+        const std::string* FindPart(const std::string& id) const;
+    };
+    static bool ParseCdi3Json(const char* json, size_t size, DisplayNames& out);
+
+    // ---- userdata3.json（编辑器附加语义）----
+    // 形如 {"UserData":[{"Target":"ArtMesh","Id":"ArtMesh417","Value":"mosaic"}...]}。
+    // 本作把"马赛克遮罩区"的网格标成 Value="mosaic"：这些网格在 atlas 里只是
+    // 纯色占位（ArtMesh417 是纯绿），真正的效果要由马赛克着色器按该区域做像素化。
+    // 直接当普通美术画出来就会看到绿色色块，因此必须识别出来单独处理。
+    struct UserDataEntry
+    {
+        std::string target; // 如 "ArtMesh"
+        std::string id;     // 网格 Id（= drawable id）
+        std::string value;  // 如 "mosaic"
+    };
+    static bool ParseUserData3Json(const char* json, size_t size,
+                                   std::vector<UserDataEntry>& out);
+
     struct MotionCurve
     {
         std::string id;

@@ -467,4 +467,85 @@ bool Live2DContainer::ParseMotion3Json(const char* json, size_t size, MotionData
     }
     return !out.curves.empty();
 }
+
+const std::string* Live2DContainer::DisplayNames::FindParameter(const std::string& id) const
+{
+    for (const auto& kv : parameters)
+        if (kv.first == id)
+            return &kv.second;
+    return nullptr;
+}
+
+const std::string* Live2DContainer::DisplayNames::FindPart(const std::string& id) const
+{
+    for (const auto& kv : parts)
+        if (kv.first == id)
+            return &kv.second;
+    return nullptr;
+}
+
+// cdi3.json：{ "Parameters":[{"Id","GroupId","Name"}...], "Parts":[...] }
+// 游戏以 Name 为键（场景里的 `$勃起`/`$舌1` 即 cdi3 的 Name）；
+// 缺 Name 时保留空串，由调用方回退到 Id。
+bool Live2DContainer::ParseCdi3Json(const char* json, size_t size, DisplayNames& out)
+{
+    if (!json || size == 0)
+        return false;
+    JsonVal root;
+    if (!ParseTopLevel(json, size, root) || root.type != JsonVal::Object)
+        return false;
+    auto collect = [](const JsonVal* arr, std::vector<std::pair<std::string, std::string>>& dst) {
+        if (!arr || arr->type != JsonVal::Array)
+            return;
+        for (const JsonVal& item : arr->arr)
+        {
+            if (item.type != JsonVal::Object)
+                continue;
+            const JsonVal* id = item.Find("Id");
+            if (!id || id->type != JsonVal::String)
+                continue;
+            const JsonVal* name = item.Find("Name");
+            dst.emplace_back(id->str,
+                             (name && name->type == JsonVal::String) ? name->str : std::string());
+        }
+    };
+    collect(root.Find("Parameters"), out.parameters);
+    collect(root.Find("Parts"), out.parts);
+    return !out.parameters.empty() || !out.parts.empty();
+}
+
+// userdata3.json：{ "UserData":[ {"Target","Id","Value"} ... ] }
+// 本作用它标记马赛克区：{"Target":"ArtMesh","Id":"ArtMesh417","Value":"mosaic"}。
+// 这些网格的 atlas 区域只是纯色占位（ArtMesh417 为纯绿），必须识别后单独处理，
+// 不能当普通美术绘制。
+bool Live2DContainer::ParseUserData3Json(const char* json, size_t size,
+                                         std::vector<UserDataEntry>& out)
+{
+    if (!json || size == 0)
+        return false;
+    JsonVal root;
+    if (!ParseTopLevel(json, size, root) || root.type != JsonVal::Object)
+        return false;
+    const JsonVal* arr = root.Find("UserData");
+    if (!arr || arr->type != JsonVal::Array)
+        return false;
+    for (const JsonVal& item : arr->arr)
+    {
+        if (item.type != JsonVal::Object)
+            continue;
+        const JsonVal* target = item.Find("Target");
+        const JsonVal* id = item.Find("Id");
+        const JsonVal* value = item.Find("Value");
+        if (!id || id->type != JsonVal::String)
+            continue;
+        UserDataEntry e;
+        e.id = id->str;
+        if (target && target->type == JsonVal::String)
+            e.target = target->str;
+        if (value && value->type == JsonVal::String)
+            e.value = value->str;
+        out.push_back(std::move(e));
+    }
+    return !out.empty();
+}
 } // namespace krkrsdl3

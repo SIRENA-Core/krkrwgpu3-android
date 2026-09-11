@@ -138,6 +138,12 @@ float Live2DModelCore::GetParameterMax(int index) const
         return 0.0f;
     return csmGetParameterMaximumValues(ToModel(model_))[index];
 }
+float Live2DModelCore::GetParameterDefault(int index) const
+{
+    if (!model_ || index < 0 || index >= paramCount_)
+        return 0.0f;
+    return csmGetParameterDefaultValues(ToModel(model_))[index];
+}
 
 int Live2DModelCore::GetPartCount() const
 {
@@ -263,6 +269,10 @@ int Live2DModelCore::GetDrawableBlendMode(int d) const
         return 0;
     // Core: 0=Normal 1=Additive 2=Multiplicative 3=Screen
     return csmGetDrawableBlendModes(ToModel(model_))[d];
+}
+const int* Live2DModelCore::GetDrawablePartIndices() const
+{
+    return model_ ? csmGetDrawableParentPartIndices(ToModel(model_)) : nullptr;
 }
 const int* Live2DModelCore::GetDrawableRenderOrders() const
 {

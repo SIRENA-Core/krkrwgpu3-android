@@ -10,6 +10,19 @@
 //---------------------------------------------------------------------------
 namespace krkrsdl3
 {
+// 场景贴图的成分统计。用于决定「场景该怎么合成」——这一步**必须看内容**，
+// 不能看"游戏是否在驱动 Live2D"（切换后驱动残留会让静态 CG 被误键成透明），
+// 也不能只看"有没有纯黑占位"（本游戏实测场景 alpha 通道整片为 0，
+// 颜色全在 RGB 里：此时按普通 alpha 绘制会整屏（含对话框）不可见）。
+struct TVPSceneProbeStats
+{
+    float clearRatio = -1.0f;       // alpha < 8 的像素占比（alpha 通道不可用）
+    float opaqueRatio = -1.0f;      // alpha > 200 的像素占比（alpha 通道可用）
+    float opaqueBlackRatio = -1.0f; // 不透明且 rgb ≤ 4（CG 层的纯黑占位）
+    float colorOnlyRatio = -1.0f;   // alpha < 8 但 max(rgb) > 8（颜色被零 alpha 藏住）
+    float meanAlpha = -1.0f;
+};
+
 class iTVPRenderBackend
 {
 public:
@@ -65,12 +78,9 @@ public:
     {
         DrawWindowTextureStraightAlpha(handle, posX, posY, width, height);
     }
-    // 场景贴图是否含大面积「纯黑占位」——游戏用它标记 Live2D CG 层所占区域。
-    // 用于判定当前是否处于动态 CG 场景：只有是时才把模型叠加进画面，
-    // 否则（已切回静态 CG / 普通对话）必须完全不画模型，否则会出现
-    // 动态 CG 与静态 CG 重叠、以及切换后残留叠层。
+    // 探测场景贴图成分；返回值保留给"是否含大片不透明纯黑占位"。
     // 实现可自行节流（无需每帧精确）。
-    virtual bool WindowTextureHasBlackPlaceholder(void* handle)
+    virtual bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats)
     {
         (void)handle;
         return false;
@@ -226,6 +236,13 @@ void TVPSetUnderlayPresentHook(TVPUnderlayPresentHook hook);
 void TVPSetUnderlayPresented(bool presented);
 // Live2D 插件合成帧计数（诊断用：门控 FBO0 截屏在 CG 场景触发）
 extern int g_l2dCompositeCount;
+// Live2D 插件最近一次把模型帧回填进游戏 KAG 图层的时间戳（TVPGetRoughTickCount）。
+// 非零且新鲜时说明游戏自身的图层桥已在工作，插件的 underlay 叠加必须让位，
+// 否则同一模型会被画两遍（对话框/转场/触摸判定的归属也随之出错）。
+extern uint64_t g_l2dBridgeBlitTick;
+// 游戏最近一次驱动 Live2D 的时间戳（render/图层回填）。合成器用它判定
+// "当前是动态 CG 场景"，据此决定是否应用 underlay 叠加与场景合成方式。
+extern uint64_t g_l2dActiveTick;
 // The SDL software presenter is driven by a high-frequency application loop.
 // Keep presentation demand separate from that loop so an unchanged scene does
 // not continuously clear, draw and present the same frame.
