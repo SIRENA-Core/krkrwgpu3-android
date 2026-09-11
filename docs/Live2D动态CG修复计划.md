@@ -1095,3 +1095,61 @@ const bool useAlphaScene = TVPUnderlayPresentHookFn && sceneNeedsKeyedAlpha && .
 - 动态 CG 正常（黑占位处 alpha=0 → 露出模型）；
 - 静态 CG 至少可见（不再整屏黑）；
 - 若静态 CG 亮度仍不对，看 `savedata/scene_live.png` 与 `keyed=` 日志继续调。
+
+### 4.24 第二十三轮：动态 CG 卡顿 —— 诊断代码自己造成的周期性停顿（2026-09-11 16:xx）
+
+**用户反馈**：功能全部正常了，但**动态 CG 播放时不时卡顿**。
+
+#### 日志证据：卡顿与诊断落盘严格同步
+
+把 15:25–15:27 那段日志的 present 耗时按时间排开：
+
+```
+15:26:17.507  scene dump（DumpScenePeriodic 输出）→ 15:26:18.394  present 193ms
+15:26:21.320  scene dump                          → 15:26:21.490  present 226ms
+15:26:25.141  scene dump                          → 15:26:25.594  present 200ms
+15:26:28.938  scene dump                          → 15:26:29.658  present 219ms
+…（19 次，间隔 3.8–4.0s = 120 帧 @30fps，每次卡 183–248ms）
+```
+
+对照：**正常帧 present 只要约 1ms**。也就是说卡顿不是渲染慢，而是每隔 4 秒
+被一次诊断落盘打断。
+
+#### 卡顿来源（按影响排序）
+
+| 来源 | 频率 | 成本 |
+|---|---|---|
+| `DumpScenePeriodic`（`scene_only.png` + `model_only.png`） | 每 120 帧 | 建 1920×1080 target + **回读 8.3MB×2** + **zlib 压缩 8.3MB×2** |
+| `scene_live.png` 周期落盘（上一轮新加） | 每 300 帧 | 同上（单份），每 ~10s 再补一次卡顿 |
+| `DebugRenderPng`（第 30 帧 + 加载时） | 每模型 2 次 | 重复 BC7 解码 + 全屏探针 + 两次 200 万像素统计 + target/遮罩反复建销 |
+| `live2d_cg60.png` / `present_fbo0.png` | 一次性 | 8.3MB 回读 + 压缩 |
+| 加载期 `l2dtex_*.png` / `ktx_raw.bin` / `l2d_motion_*.json` | 每模型一次 | 4MB 写盘 + 512²×4 PNG 压缩 |
+
+`glReadPixels` 会强制 GPU 管线同步（每调用一次就是一次停顿），zlib 压缩在手机上
+是几十到上百毫秒——两者叠加正好 200ms 上下。
+
+#### 三项修复（本轮）
+
+**1) 清掉全部周期性 / 加载期诊断落盘**：`DumpScenePeriodic` 改为空实现（保留
+调用点与注释说明），删除 `scene_live.png`、`live2d_cg60.png`、`present_fbo0.png`、
+`l2dtex_*.png`、`l2draw_0.png`、`ktx_raw.bin`、`l2d_motion_*.json`、`live2d_dbg.png`
+以及两个 PNG 编码器（连 zlib 依赖一并去掉）。场景成分仍由合成器的
+`ProbeSceneTexture` 统计（不落盘），排查信息不再丢失。
+
+**2) 场景探测的回读次数 16 → 4**：`glReadPixels` 的成本主要在其**调用次数**
+（每次同步），原实现逐行读 16 次；改为 4 条连续行带（`h/68` 行/带，1080 下 = 15 行），
+覆盖整个画面高度但只需 4 次同步。
+
+**3) 遮罩缓冲跨帧复用**：`DrawMeshesInto` 原本每帧 `CreateTarget(w,h)` +
+`DestroyTarget`，每次都连带分配 8.3MB CPU 回读缓冲 + 颜色/深度两张纹理 + FBO。
+改为模型持有 `maskTarget_`（尺寸变化才重建），析构时释放。`DebugRenderPng` 同步
+改造：复用 `EnsureGpuTextures()` 的缓存纹理（不再重复 BC7 解码）、复用
+`g_screenTarget`、只在还没有缓存帧时回读一次。
+
+#### 保留的每帧成本（本次未动，属桥的固有开销）
+
+- 图层桥每帧 `glReadPixels` 8.3MB + 200 万像素反预乘（`Live2DBlitToLayer`）；
+- 模型每帧重绘（~134 drawable，含逐 drawable 遮罩重建）。
+
+**验收**：重新打 APK 后动态 CG 播放应无周期性卡顿；日志里不应再出现
+`scene center mean`（该诊断已停用）。

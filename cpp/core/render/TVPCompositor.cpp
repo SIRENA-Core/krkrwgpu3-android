@@ -16,7 +16,6 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
-#include <zlib.h>
 #include "TVPDebug.h"
 #include "Platform.h"
 #include "TVPSettings.h"
@@ -1442,21 +1441,26 @@ public:
         bool hasBlack = false;
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
         {
-            // 取 16 行（整行宽，读到中间再跨列采样）。纯黑判定 ≤4/255：
-            // CG 层占位是游戏用 0xff000000 填的绝对黑，美术暗部不会整片落在 0~4。
-            std::vector<uint8_t> row((size_t)w * 4);
+            // 每次 glReadPixels 都会强制 GPU 管线同步，**调用次数**远比数据量贵：
+            // 原实现逐行读 16 次 = 16 次停顿（实测拖慢主循环）。改为 4 条连续行带
+            // （上/中/下/更下），覆盖整个画面高度但只需 4 次回读。
+            // 纯黑判定 ≤4/255：CG 层占位是游戏用 0xff000000 填的绝对黑，
+            // 美术暗部不会整片落在 0~4。
+            const int rowsPerBand = std::max(1, h / 68); // 1080 下 = 15 行
+            const int bands = 4;
+            std::vector<uint8_t> band((size_t)w * rowsPerBand * 4);
             size_t clear = 0, opaque = 0, black = 0, colorOnly = 0, total = 0;
             uint64_t alphaSum = 0;
-            const int rows = 16;
-            for (int r = 0; r < rows; ++r)
+            for (int b = 0; b < bands; ++b)
             {
-                const int y = (int)((int64_t)h * r / rows) + 1;
-                if (y >= h)
-                    break;
-                glReadPixels(0, y, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
-                for (int x = 0; x < w; x += 16)
+                // 1/8,3/8,5/8,7/8 处各取一带（减去半带高度使其居中）
+                const int y0 = (int)((int64_t)h * (2 * b + 1) / (2 * bands)) - rowsPerBand / 2;
+                if (y0 < 0 || y0 + rowsPerBand > h)
+                    continue;
+                glReadPixels(0, y0, w, rowsPerBand, GL_RGBA, GL_UNSIGNED_BYTE, band.data());
+                for (size_t i = 0; i < (size_t)w * rowsPerBand; i += 16)
                 {
-                    const uint8_t* c = &row[(size_t)x * 4];
+                    const uint8_t* c = &band[i * 4];
                     const int a = c[3];
                     const int mx = std::max((int)c[0], std::max((int)c[1], (int)c[2]));
                     alphaSum += (uint64_t)a;
@@ -2196,71 +2200,6 @@ void TVPDepartTexture(TVPSprite* sp)
     }
 }
 
-static void PngWriteChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data,
-                          size_t size)
-{
-    const uint32_t len = (uint32_t)size;
-    out.push_back((uint8_t)(len >> 24));
-    out.push_back((uint8_t)(len >> 16));
-    out.push_back((uint8_t)(len >> 8));
-    out.push_back((uint8_t)len);
-    out.insert(out.end(), type, type + 4);
-    out.insert(out.end(), data, data + size);
-    uint32_t crc = crc32(0, (const Bytef*)type, 4);
-    if (data && size)
-        crc = crc32(crc, (const Bytef*)data, (uInt)size);
-    out.push_back((uint8_t)(crc >> 24));
-    out.push_back((uint8_t)(crc >> 16));
-    out.push_back((uint8_t)(crc >> 8));
-    out.push_back((uint8_t)crc);
-}
-
-// 保存 RGBA 像素为 PNG；glReadPixels 的输入行序需要垂直翻转。
-static void SaveRGBA_Png(const char* path, int width, int height, const uint8_t* rgba)
-{
-    std::vector<uint8_t> raw((size_t)width * height * 4 + height);
-    size_t o = 0;
-    for (int y = 0; y < height; ++y)
-    {
-        raw[o++] = 0;
-        const uint8_t* src = rgba + (size_t)(height - 1 - y) * width * 4;
-        std::memcpy(&raw[o], src, (size_t)width * 4);
-        o += (size_t)width * 4;
-    }
-    uLongf compLen = compressBound((uLong)raw.size());
-    std::vector<uint8_t> comp(compLen);
-    if (compress2(comp.data(), &compLen, raw.data(), (uLong)raw.size(), Z_BEST_SPEED) != Z_OK)
-        return;
-    comp.resize(compLen);
-
-    std::vector<uint8_t> png;
-    static const uint8_t sig[8] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
-    png.insert(png.end(), sig, sig + 8);
-    uint8_t ihdr[13];
-    ihdr[0] = (uint8_t)(width >> 24);
-    ihdr[1] = (uint8_t)(width >> 16);
-    ihdr[2] = (uint8_t)(width >> 8);
-    ihdr[3] = (uint8_t)width;
-    ihdr[4] = (uint8_t)(height >> 24);
-    ihdr[5] = (uint8_t)(height >> 16);
-    ihdr[6] = (uint8_t)(height >> 8);
-    ihdr[7] = (uint8_t)height;
-    ihdr[8] = 8;
-    ihdr[9] = 6;
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-    PngWriteChunk(png, "IHDR", ihdr, 13);
-    PngWriteChunk(png, "IDAT", comp.data(), comp.size());
-    PngWriteChunk(png, "IEND", nullptr, 0);
-    FILE* f = std::fopen(path, "wb");
-    if (f)
-    {
-        std::fwrite(png.data(), 1, png.size(), f);
-        std::fclose(f);
-    }
-}
-
 void TVPRenderOnce(int winWidth, int winHeight)
 {
     TVPInitializeRenderBackend();
@@ -2399,61 +2338,6 @@ void TVPRenderOnce(int winWidth, int winHeight)
             const float sh = currScale * retSpr->height;
             TVPOverlayPresentHookFn(winWidth, winHeight, (winWidth - sw) / 2.0f,
                                     (winHeight - sh) / 2.0f, sw, sh);
-        }
-
-        // 诊断（周期性，限次）：把「游戏场景贴图」**原样**（含 alpha 通道）落盘。
-        // 用于判定静态 CG 是否真的进了场景贴图：正常场景应有明显内容；
-        // 若整幅近乎全透明/全黑，说明 CG 根本没进这条合成链。
-        // 必须用 LBM_COPY（关闭混合）拷贝，否则 alpha=0 的颜色会被乘没、看不出问题。
-        if (backend->IsHardware() && retSpr && retSpr->texture.gpuTexture && retSpr->width > 0 &&
-            retSpr->height > 0)
-        {
-            static int dumpTick = 0;
-            static int dumpCount = 0;
-            static int dumpFrame = 0;
-            ++dumpFrame;
-            if (++dumpTick % 300 == 0 && dumpCount < 12)
-            {
-                ++dumpCount;
-                void* tmp = backend->CreateTarget(retSpr->width, retSpr->height);
-                if (tmp)
-                {
-                    backend->SetTarget(tmp);
-                    backend->ClearTarget(true);
-                    backend->SetMask(nullptr);
-                    backend->SetMaskInverted(false);
-                    backend->LayerSetBlend(iTVPRenderBackend::LBM_COPY, 1.0f, nullptr);
-                    backend->LayerDrawRect(retSpr->texture.swTexture, 0.0f, 0.0f,
-                                           (float)retSpr->width, (float)retSpr->height);
-                    int pitch = 0;
-                    if (uint8_t* px = backend->LockTarget(tmp, pitch))
-                        SaveRGBA_Png(
-                            "/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_live.png",
-                            retSpr->width, retSpr->height, px);
-                    backend->DestroyTarget(tmp);
-                    TVPAddLog(TJS_N("scene_live.png dumped #") + ttstr((tjs_int)dumpCount) +
-                              TJS_N(" clear=") +
-                              ttstr((tjs_int)(sceneProbe.clearRatio * 100)) + TJS_N("%"));
-                }
-            }
-        }
-
-        // 诊断（一次性）：Live2D 合成 60 帧（CG 淡入完成后）截取即将 swap 的 FBO0，
-        // 与 live2d_cg60.png（合成结果）同帧对比：定位“合成错”还是“采样/上屏错”
-        {
-            static bool fboShot = false;
-            if (!fboShot && krkrsdl3::g_l2dCompositeCount >= 60 && TVPGetRenderBackend() &&
-                TVPGetRenderBackend()->IsHardware())
-            {
-                fboShot = true;
-                std::vector<uint8_t> px((size_t)winWidth * winHeight * 4);
-                glReadPixels(0, 0, winWidth, winHeight, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-                SaveRGBA_Png(
-                    "/storage/emulated/0/galgame/yanyun6krkr/savedata/present_fbo0.png",
-                    winWidth, winHeight, px.data());
-                TVPAddImportantLog(TJS_N("present_fbo0.png saved ") + ttstr(winWidth) +
-                                   TJS_N("x") + ttstr(winHeight));
-            }
         }
     }
     backend->EndFrame();

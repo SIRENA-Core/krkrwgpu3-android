@@ -22,7 +22,6 @@
 #include <cstring>
 #include <limits>
 #include <vector>
-#include <zlib.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -737,68 +736,6 @@ static bool DecodeKtxMip0(const std::vector<uint8_t>& ktx,
         }
     return true;
 }
-
-void PngChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t size)
-{
-    const uint32_t len = (uint32_t)size;
-    out.push_back((uint8_t)(len >> 24));
-    out.push_back((uint8_t)(len >> 16));
-    out.push_back((uint8_t)(len >> 8));
-    out.push_back((uint8_t)len);
-    out.insert(out.end(), type, type + 4);
-    out.insert(out.end(), data, data + size);
-    const uint32_t crc = crc32(0, (const Bytef*)type, 4);
-    const uint32_t crc2 = (data && size) ? crc32(crc, (const Bytef*)data, (uInt)size) : crc;
-    out.push_back((uint8_t)(crc2 >> 24));
-    out.push_back((uint8_t)(crc2 >> 16));
-    out.push_back((uint8_t)(crc2 >> 8));
-    out.push_back((uint8_t)crc2);
-}
-
-void SaveRGBA_Png(const char* path, int pitch, int width, int height, const uint8_t* rgba)
-{
-    // 组装 RGBA scanlines（每行前置 filter=0）
-    std::vector<uint8_t> raw((size_t)width * height * 4 + height);
-    size_t o = 0;
-    for (int y = 0; y < height; ++y)
-    {
-        raw[o++] = 0;
-        std::memcpy(&raw[o], rgba + (size_t)y * pitch, (size_t)width * 4);
-        o += (size_t)width * 4;
-    }
-    uLongf compLen = compressBound((uLong)raw.size());
-    std::vector<uint8_t> comp(compLen);
-    if (compress2(comp.data(), &compLen, raw.data(), (uLong)raw.size(), Z_BEST_SPEED) != Z_OK)
-        return;
-    comp.resize(compLen);
-
-    std::vector<uint8_t> png;
-    static const uint8_t sig[8] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
-    png.insert(png.end(), sig, sig + 8);
-    uint8_t ihdr[13];
-    ihdr[0] = (uint8_t)(width >> 24);
-    ihdr[1] = (uint8_t)(width >> 16);
-    ihdr[2] = (uint8_t)(width >> 8);
-    ihdr[3] = (uint8_t)width;
-    ihdr[4] = (uint8_t)(height >> 24);
-    ihdr[5] = (uint8_t)(height >> 16);
-    ihdr[6] = (uint8_t)(height >> 8);
-    ihdr[7] = (uint8_t)height;
-    ihdr[8] = 8;  // bit depth
-    ihdr[9] = 6;  // RGBA
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-    PngChunk(png, "IHDR", ihdr, 13);
-    PngChunk(png, "IDAT", comp.data(), comp.size());
-    PngChunk(png, "IEND", nullptr, 0);
-    FILE* f = std::fopen(path, "wb");
-    if (f)
-    {
-        std::fwrite(png.data(), 1, png.size(), f);
-        std::fclose(f);
-    }
-}
 } // namespace
 
 static bool LoadStorageBytes(const ttstr& storage, std::vector<unsigned char>& out)
@@ -1090,6 +1027,10 @@ public:
     }
 
     // Phase 3：把模型 drawable 渲染到离屏 target 并存 PNG（验证渲染管线）
+    // 加载期一次性的模型渲染（含参数还原）。**保留的目的**：给 g_lastFrame
+    // 填一份缓存帧（模型异常缺失时的兜底画面）。已移除的纯诊断部分：
+    // 全屏探针、两次 200 万像素统计、重复的 KTX 解码（改用 EnsureGpuTextures
+    // 的缓存纹理）、临时 target/遮罩的反复创建——它们合计会造成数百毫秒停顿。
     static void DebugRenderPng(Live2DModel* self)
     {
         if (!self)
@@ -1122,191 +1063,40 @@ public:
         if (w <= 0 || h <= 0 || self->core_.GetDrawableCount() <= 0)
             return;
 
-        auto CountPixels = [](const uint8_t* px, int pw, int ph, size_t& opaque, size_t& lit,
-                              int& maxA) {
-            opaque = 0;
-            lit = 0;
-            maxA = 0;
-            for (size_t i = 0; i < (size_t)pw * ph; ++i)
-            {
-                const uint8_t* c = px + i * 4;
-                if (c[3] > (uint8_t)maxA)
-                    maxA = c[3];
-                if (c[3] > 0)
-                {
-                    ++opaque;
-                    if (c[0] | c[1] | c[2])
-                        ++lit;
-                }
-            }
-        };
-
-        // 1) 纹理：ETC2 KTX 软件解码 → RGBA（GL 上下文不支持压缩上传，见 err=0x501）
-        std::vector<void*> textures;
-        int dbgTexIdx = 0;
-        for (const auto& ktx : self->ktxTextures_)
-        {
-            void* t = nullptr;
-            std::vector<uint8_t> rgba;
-            int tw = 0, th = 0;
-            if (DecodeKtxMip0(ktx, rgba, tw, th))
-            {
-                // 一次性诊断：缩采样落盘纹理解码结果（确认纹理内容后移除）
-                {
-                    if (tw > 0 && dbgTexIdx < 4)
-                    {
-                        const int dw = 512, dh = 512;
-                        std::vector<uint8_t> small((size_t)dw * dh * 4);
-                        for (int y = 0; y < dh; ++y)
-                            for (int x = 0; x < dw; ++x)
-                            {
-                                const int sx = x * tw / dw, sy = y * th / dh;
-                                memcpy(&small[(size_t)(y * dw + x) * 4],
-                                       &rgba[((size_t)sy * tw + sx) * 4], 4);
-                            }
-                        char path[160];
-                        snprintf(path, sizeof(path),
-                                 "/storage/emulated/0/galgame/yanyun6krkr/savedata/l2dtex_%d.png",
-                                 dbgTexIdx);
-                        SaveRGBA_Png(path, dw * 4, dw, dh, small.data());
-                        LIVE2D_LOG("  texture dump idx=%d -> %s", dbgTexIdx, path);
-                        // 原始分辨率区域 dump（分析块内像素序）：texture_00 左上 512²
-                        if (dbgTexIdx == 0 && tw >= 512 && th >= 512)
-                        {
-                            std::vector<uint8_t> region((size_t)512 * 512 * 4);
-                            for (int y = 0; y < 512; ++y)
-                                memcpy(&region[(size_t)y * 512 * 4],
-                                       &rgba[(size_t)y * tw * 4], 512 * 4);
-                            SaveRGBA_Png(
-                                "/storage/emulated/0/galgame/yanyun6krkr/savedata/"
-                                "l2draw_0.png",
-                                512 * 4, 512, 512, region.data());
-                            LIVE2D_LOG("  raw region dump -> l2draw_0.png");
-                        }
-                    }
-                }
-                t = rb->CreateTexture(tw, th);
-                if (t)
-                    rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
-            }
-            textures.push_back(t);
-            ++dbgTexIdx;
-        }
-
-        // 2) 离屏目标
-        void* target = rb->CreateTarget(w, h);
-        if (!target)
-        {
-            for (auto t : textures)
-                if (t)
-                    rb->DestroyTexture(t);
+        // 复用模型缓存好的 GPU 纹理（首次调用时解码一次，之后不再重复解码）
+        self->EnsureGpuTextures();
+        if (self->gpuTextures_.empty())
             return;
-        }
-        rb->SetTarget(target);
 
-        // 3) 画布映射（与实机渲染一致；不再用顶点包围盒铺满）
-        const int dc = self->core_.GetDrawableCount();
-        const CanvasMap cm = MakeCanvasMap(self->core_, w, h);
-        LIVE2D_LOG("  canvas map origin=(%.0f,%.0f) scale=(%.1f,%.1f) target=%dx%d", cm.originX,
-                   cm.originY, cm.scaleX, cm.scaleY, w, h);
-
-        // 3a) 全屏探针：白色 2x2 纹理整幅四边形（NDC[-1,1]），验证离屏 DrawMesh 管线本身
+        // 复用屏幕合成 target（尺寸不符才重建），避免每次新建 8MB 回读缓冲
+        if (!g_screenTarget || g_screenTargetW != w || g_screenTargetH != h)
         {
-            uint8_t white[16];
-            std::memset(white, 255, sizeof(white));
-            void* probeTex = rb->CreateTexture(2, 2);
-            if (probeTex)
-            {
-                rb->UpdateTexture(probeTex, white, 2, 2, 8);
-                const float probeVerts[16] = {-1, -1, 0, 0, 1, -1, 1, 0,
-                                              1,  1,  1, 1, -1, 1,  0, 1};
-                const uint16_t probeIdx[6] = {0, 1, 2, 2, 3, 0};
-                rb->SetBlendMode(0);
-                rb->DrawMesh(probeVerts, 4, probeIdx, 6, probeTex, 1.0f);
-                rb->DestroyTexture(probeTex);
-            }
-            int pitch = 0;
-            if (uint8_t* px = rb->LockTarget(target, pitch))
-            {
-                size_t opaque = 0, lit = 0;
-                int maxA = 0;
-                CountPixels(px, w, h, opaque, lit, maxA);
-                LIVE2D_LOG("  probe: opaque=%zu lit=%zu maxAlpha=%d", opaque, lit, maxA);
-                rb->UnlockTarget(target);
-            }
+            if (g_screenTarget)
+                rb->DestroyTarget(g_screenTarget);
+            g_screenTarget = rb->CreateTarget(w, h);
+            g_screenTargetW = w;
+            g_screenTargetH = h;
         }
+        if (!g_screenTarget)
+            return;
+
+        rb->SetTarget(g_screenTarget);
         rb->ClearTarget(true);
+        const int drew = self->DrawMeshesInto(rb, g_screenTarget, w, h);
+        LIVE2D_LOG("  loaded render: drew=%d/%d", drew, self->core_.GetDrawableCount());
 
-        // 4) 按 renderOrder 排序绘制
-        std::vector<int> order(dc);
-        for (int i = 0; i < dc; ++i)
-            order[i] = i;
-        const int* ro = self->core_.GetDrawableRenderOrders();
-        std::stable_sort(order.begin(), order.end(),
-                         [&](int a, int b) { return ro[a] < ro[b]; });
-        std::vector<float> inter;
-        size_t drew = 0;
-        size_t masked = 0;
-        rb->SetMask(nullptr);
-        // 遮罩缓冲按帧复用一个 target（避免每个带遮罩 drawable 都新建 1920×1080 target）
-        void* maskTarget = rb->CreateTarget(w, h);
-        for (int d : order)
+        // 只在还没有缓存帧时回读一次（8MB），作为兜底画面
+        if (g_lastFrame.empty())
         {
-            const float op = self->core_.GetDrawableOpacity(d);
-            const int vc = self->core_.GetDrawableVertexCount(d);
-            const int ic = self->core_.GetDrawableIndexCount(d);
-            if (!self->core_.IsDrawableVisible(d) || op <= 0.001f || vc < 3 || ic < 3)
-                continue;
-            const int ti = self->core_.GetDrawableTextureIndex(d);
-            if (ti < 0 || ti >= (int)textures.size() || !textures[ti])
-                continue;
-            if (IsMosaicPlaceholder(self, self->core_, d))
-                continue; // 马赛克占位网格（纯色），交给像素化着色器，不在此绘制
-            ++drew;
-            const bool hasMask =
-                BuildDrawableMask(rb, self->core_, textures, d, target, maskTarget, cm, inter);
-            if (hasMask)
-                ++masked;
-            // csmIsInvertedMask：遮罩语义取反。**必须按模型数据设置**——
-            // 本模型标了反向的正是被普通遮罩整块挡住的那些 drawable：
-            //   舌 d147/148/149(Part33) d153/156/157/158(Part65)
-            //   阴茎 d251(Part120 ●ちん) d280(Part122) 眼 d176/177(Part67)
-            // 实测 d280 的画布面积 0% 落在普通遮罩内（= 100% 落在反向区内），
-            // 之前一律按正向处理，正好把它们全部裁掉（舌/阴茎消失的真因）。
-            rb->SetMaskInverted(hasMask && self->core_.IsDrawableInvertedMask(d));
-            DrawDrawableMesh(rb, self->core_, textures, d, cm, inter, op);
-            rb->SetMaskInverted(false);
-            if (hasMask)
-                rb->SetMask(nullptr);
+            int pitch = 0;
+            if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
+            {
+                g_lastFrame.assign(px, px + (size_t)pitch * h);
+                g_lastFrameW = w;
+                g_lastFrameH = h;
+                rb->UnlockTarget(g_screenTarget);
+            }
         }
-        rb->SetMask(nullptr);
-        rb->SetMaskInverted(false);
-        if (maskTarget)
-            rb->DestroyTarget(maskTarget);
-        LIVE2D_LOG("  masks: drawables=%zu masked=%zu", drew, masked);
-
-        // 5) 回读 → PNG
-        int pitch = 0;
-        if (uint8_t* px = rb->LockTarget(target, pitch))
-        {
-            size_t opaque = 0, lit = 0;
-            int maxA = 0;
-            CountPixels(px, w, h, opaque, lit, maxA);
-            LIVE2D_LOG("  pixels: opaque=%zu lit=%zu maxAlpha=%d drew=%zu/%d", opaque, lit,
-                       maxA, drew, dc);
-            SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_dbg.png",
-                         pitch, w, h, px);
-            // 缓存合成帧（模型被 GC 后仍可推上屏）
-            g_lastFrame.assign(px, px + (size_t)pitch * h);
-            g_lastFrameW = w;
-            g_lastFrameH = h;
-            rb->UnlockTarget(target);
-            LIVE2D_LOG("Live2DModel.debugRender id=%d saved %dx%d image", self->modelId_, w, h);
-        }
-        for (auto t : textures)
-            if (t)
-                rb->DestroyTexture(t);
-        rb->DestroyTarget(target);
         // 还原诊断前保存的参数，并据此重算几何（否则游戏设置的参数会被
         // 本次诊断采样的动作值覆盖，画面从下一帧起就是错的）。
         if (!savedParams.empty())
@@ -1960,10 +1750,8 @@ public:
 #if defined(__aarch64__)
             self->core_.Update(); // 每帧按当前参数重算几何（Phase 3 渲染的数据源）
             ++self->updateCount_;
-            if (self->updateCount_ == 30 && self->ktxTextures_.size() > 0)
-            {
-                DebugRenderPng(self); // 第 30 帧渲染一次并落盘 PNG（管线验证）
-            }
+            // 第 30 帧曾在此做一次诊断渲染（全屏回读 + 200 万像素统计），
+            // 那是播放路径上的一次明显停顿；管线早已验证，改为不干预。
             if (self->updateCount_ % 300 == 0)
             {
                 LIVE2D_LOG("Live2DModel.progress id=%d frame=%d", self->modelId_,
@@ -2025,35 +1813,6 @@ public:
                 }
                 LIVE2D_LOG("Live2DModel.container id=%d entries=%zu moc3=%d ktx=%d motion3=%d",
                            self->modelId_, c.entries.size(), moc, ktx, mtn);
-                // 一次性导出 motion3.json，确认动态 CG 是否依赖参数动画组装画面。
-                {
-                    static bool motionDumped = false;
-                    if (!motionDumped)
-                    {
-                        motionDumped = true;
-                        int motionIndex = 0;
-                        for (const auto& entry : c.entries)
-                        {
-                            const std::string& name = entry.first;
-                            if (name.size() < 13 ||
-                                name.compare(name.size() - 13, 13, ".motion3.json") != 0)
-                                continue;
-                            char path[160];
-                            std::snprintf(path, sizeof(path),
-                                          "/storage/emulated/0/galgame/yanyun6krkr/"
-                                          "savedata/l2d_motion_%d.json",
-                                          motionIndex++);
-                            FILE* mf = std::fopen(path, "wb");
-                            if (mf)
-                            {
-                                std::fwrite(entry.second.data(), 1, entry.second.size(), mf);
-                                std::fclose(mf);
-                                LIVE2D_LOG("  motion dump idx=%d name=%s bytes=%zu", motionIndex - 1,
-                                           name.c_str(), entry.second.size());
-                            }
-                        }
-                    }
-                }
                 // 第一个 KTX 的格式
                 for (const auto& kv : c.entries)
                 {
@@ -2097,27 +1856,6 @@ public:
                                     if (const auto* e = c.Entry(ToLowerAscii(mapped)))
                                     {
                                         self->ktxTextures_.push_back(*e);
-                                        // 一次性诊断：把 KTX 原始字节落盘供离线分析（texture_00 前 4MB）
-                                        {
-                                            static bool rawDumped = false;
-                                            if (!rawDumped)
-                                            {
-                                                rawDumped = true;
-                                                const size_t dumpLen =
-                                                    std::min<size_t>(e->size(), 4u * 1024 * 1024);
-                                                FILE* rf = std::fopen(
-                                                    "/storage/emulated/0/galgame/yanyun6krkr/"
-                                                    "savedata/ktx_raw.bin",
-                                                    "wb");
-                                                if (rf)
-                                                {
-                                                    std::fwrite(e->data(), 1, dumpLen, rf);
-                                                    std::fclose(rf);
-                                                    LIVE2D_LOG("  ktx raw dump %zu/%zu bytes",
-                                                               dumpLen, e->size());
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                                 else
@@ -2270,6 +2008,10 @@ private:
     std::vector<void*> gpuTextures_;
     void* screenTarget_ = nullptr;
     int screenTargetW_ = 0, screenTargetH_ = 0;
+    // 遮罩缓冲：跨帧复用。每帧新建/销毁会连带分配 8.3MB CPU 缓冲 + 颜色/深度
+    // 两张纹理，纯属浪费（且 CreateTarget 每次都要 glGenTextures/FBO）。
+    void* maskTarget_ = nullptr;
+    int maskTargetW_ = 0, maskTargetH_ = 0;
     // 插件侧对 TJS 对象的持有引用（retain），使模型在脚本变量被回收后仍存活
     iTJSDispatch2* retainedObj_ = nullptr;
 #endif
@@ -2328,6 +2070,12 @@ public:
                 rb->DestroyTarget(screenTarget_);
                 screenTarget_ = nullptr;
             }
+            if (maskTarget_)
+            {
+                rb->DestroyTarget(maskTarget_);
+                maskTarget_ = nullptr;
+                maskTargetW_ = maskTargetH_ = 0;
+            }
         }
 #endif
     }
@@ -2339,7 +2087,6 @@ public:
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb || !gpuTextures_.empty())
             return;
-        int texIdx = 0;
         for (const auto& ktx : ktxTextures_)
         {
             void* t = nullptr;
@@ -2347,35 +2094,11 @@ public:
             int tw = 0, th = 0;
             if (DecodeKtxMip0(ktx, rgba, tw, th))
             {
-                // 一次性诊断：缩采样落盘纹理解码结果（确认纹理内容后移除）
-                {
-                    static bool dumped = false;
-                    if (!dumped && tw > 0)
-                    {
-                        dumped = true;
-                        const int dw = 512, dh = 512;
-                        std::vector<uint8_t> small((size_t)dw * dh * 4);
-                        for (int y = 0; y < dh; ++y)
-                            for (int x = 0; x < dw; ++x)
-                            {
-                                const int sx = x * tw / dw, sy = y * th / dh;
-                                memcpy(&small[(size_t)(y * dw + x) * 4],
-                                       &rgba[((size_t)sy * tw + sx) * 4], 4);
-                            }
-                        char path[160];
-                        snprintf(path, sizeof(path),
-                                 "/storage/emulated/0/galgame/yanyun6krkr/savedata/l2dtex_%d.png",
-                                 texIdx);
-                        SaveRGBA_Png(path, dw * 4, dw, dh, small.data());
-                        LIVE2D_LOG("  texture dump idx=%d -> %s", texIdx, path);
-                    }
-                }
                 t = rb->CreateTexture(tw, th);
                 if (t)
                     rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
             }
             gpuTextures_.push_back(t);
-            ++texIdx;
         }
     }
 
@@ -2507,8 +2230,16 @@ public:
         size_t masked = 0;
         rb->SetTarget(target);
         rb->SetMask(nullptr);
-        // 遮罩缓冲按帧复用一个 target
-        void* maskTarget = rb->CreateTarget(w, h);
+        // 遮罩缓冲跨帧复用（尺寸不变时不再重建；见 maskTarget_ 声明处说明）
+        if (!maskTarget_ || maskTargetW_ != w || maskTargetH_ != h)
+        {
+            if (maskTarget_)
+                rb->DestroyTarget(maskTarget_);
+            maskTarget_ = rb->CreateTarget(w, h);
+            maskTargetW_ = w;
+            maskTargetH_ = h;
+        }
+        void* maskTarget = maskTarget_;
         for (int d : order)
         {
             const float op = core_.GetDrawableOpacity(d);
@@ -2536,8 +2267,6 @@ public:
         }
         rb->SetMask(nullptr);
         rb->SetMaskInverted(false);
-        if (maskTarget)
-            rb->DestroyTarget(maskTarget);
         // 日志节流：每帧都绘制，避免刷屏（首 3 次 + 每 300 次）
         static int drawLog = 0;
         if (++drawLog <= 3 || drawLog % 300 == 0)
@@ -2618,33 +2347,6 @@ public:
             rb->SetBlendMode(0);
             rb->DrawMesh(q, 4, qi, 6, ct, 1.0f);
         }
-        // 诊断：合成 60 帧后（CG 淡入完成）落盘合成结果 PNG + 像素统计，
-        // 与 FBO0 截屏同帧对比：定位"合成错"还是"采样/上屏错"
-        if (krkrsdl3::g_l2dCompositeCount == 60)
-        {
-            int dpitch = 0;
-            if (uint8_t* dpx = rb->LockTarget(g_screenTarget, dpitch))
-            {
-                size_t dopaque = 0, dlit = 0;
-                int dmaxA = 0;
-                for (size_t i = 0; i < (size_t)w * h; ++i)
-                {
-                    const uint8_t* c = dpx + i * 4;
-                    if (c[3] > (uint8_t)dmaxA)
-                        dmaxA = c[3];
-                    if (c[3] > 0)
-                    {
-                        ++dopaque;
-                        if (c[0] | c[1] | c[2])
-                            ++dlit;
-                    }
-                }
-                SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/live2d_cg60.png",
-                             dpitch, w, h, dpx);
-                LIVE2D_LOG("Live2DModel.cg60 opaque=%zu lit=%zu maxA=%d", dopaque, dlit, dmaxA);
-                rb->UnlockTarget(g_screenTarget);
-            }
-        }
         // 日志节流：合成每帧都跑，避免刷屏（首 3 次 + 每 300 次）
         static int compositeLog = 0;
         if (++compositeLog <= 3 || compositeLog % 300 == 0)
@@ -2660,81 +2362,13 @@ public:
         g_winW = w;
         g_winH = h;
     }
-    // 诊断：统计一块像素在「画面中心区域」的均值（CG 主体所在，避开上下 UI 条），
-    // 返回 alpha>0 的比例。用于判断"场景在该区域是黑/亮/透明"与"模型是否真有内容"。
-    static void SampleCenterStats(const uint8_t* px, int pitch, int w, int h, const char* tag)
-    {
-        // 取样窗口：横向 20%~80%，纵向 15%~55%（CG 主体，避开对话框与顶部 UI）
-        const int x0 = w * 20 / 100, x1 = w * 80 / 100;
-        const int y0 = h * 15 / 100, y1 = h * 55 / 100;
-        uint64_t r = 0, g = 0, b = 0, a = 0, n = 0, opaque = 0;
-        for (int y = y0; y < y1; y += 8)
-        {
-            const uint8_t* row = px + (size_t)y * pitch;
-            for (int x = x0; x < x1; x += 8)
-            {
-                const uint8_t* c = row + (size_t)x * 4;
-                r += c[0];
-                g += c[1];
-                b += c[2];
-                a += c[3];
-                if (c[3] > 8)
-                    ++opaque;
-                ++n;
-            }
-        }
-        if (!n)
-            return;
-        LIVE2D_LOG("%s center mean RGBA=(%d,%d,%d,%d) opaque=%.0f%%", tag, (int)(r / n),
-                   (int)(g / n), (int)(b / n), (int)(a / n), 100.0 * (double)opaque / (double)n);
-    }
-
     // 周期性诊断：同帧落盘「游戏场景贴图」与「模型合成帧」，并统计 CG 区域均值。
     // 黑屏排查用：若场景中心区域已是不透明的非黑内容，说明场景把模型盖住了；
     // 若模型帧中心区域没有内容，则是模型侧的问题。
-    static void DumpScenePeriodic()
-    {
-        static int tick = 0;
-        if (++tick % 120 != 0)
-            return;
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
-        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
-        if (rb && spr && spr->texture.swTexture && spr->width > 0 && spr->height > 0)
-        {
-            void* tmp = rb->CreateTarget(spr->width, spr->height);
-            if (tmp)
-            {
-                rb->SetTarget(tmp);
-                rb->ClearTarget(true);
-                rb->SetMask(nullptr);
-                rb->SetMaskInverted(false);
-                const float q[16] = {-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1};
-                const uint16_t qi[6] = {0, 1, 2, 2, 3, 0};
-                rb->SetBlendMode(0);
-                rb->DrawMesh(q, 4, qi, 6, spr->texture.swTexture, 1.0f);
-                int pitch = 0;
-                if (uint8_t* px = rb->LockTarget(tmp, pitch))
-                {
-                    SampleCenterStats(px, pitch, spr->width, spr->height, "scene");
-                    SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/scene_only.png",
-                                 pitch, spr->width, spr->height, px);
-                    rb->UnlockTarget(tmp);
-                }
-                rb->DestroyTarget(tmp);
-            }
-        }
-        if (g_screenTarget && g_screenTargetW > 0 && g_screenTargetH > 0)
-        {
-            int pitch = 0;
-            if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
-            {
-                SampleCenterStats(px, pitch, g_screenTargetW, g_screenTargetH, "model");
-                SaveRGBA_Png("/storage/emulated/0/galgame/yanyun6krkr/savedata/model_only.png",
-                             pitch, g_screenTargetW, g_screenTargetH, px);
-                rb->UnlockTarget(g_screenTarget);
-            }
-        }
-    }
+    // 已停用：每 120 帧回读 8.3MB×2 + zlib 压缩落盘，实测造成约 200ms 的周期性
+    // 卡顿（日志里 present 尖峰与落盘严格一一对应）。场景成分改由合成器的
+    // ProbeSceneTexture 统计（无落盘、每 6 帧一次），模型侧无对应需求。
+    static void DumpScenePeriodic() {}
 
     // 返回是否真的把模型画到了窗口上（供合成器决定场景是否按「纯黑透明」绘制）
     static bool OverlayToScreen(float x, float y, float w, float h)
@@ -2803,7 +2437,6 @@ void Live2DPrePresentHook()
 void Live2DUnderlayPresentHook(int winWidth, int winHeight, float x, float y, float w, float h)
 {
     Live2DModel::SetWindowSize(winWidth, winHeight);
-    Live2DModel::DumpScenePeriodic(); // 周期落盘场景/模型帧 + CG 区域均值（黑屏排查）
     const bool drew = Live2DModel::OverlayToScreen(x, y, w, h);
     // 关键诊断：drew=false 时合成器会退回「场景不透明绘制」，
     // 场景里的黑色 CG 占位区就会把刚画的模型整块盖住（表现为黑屏）。
