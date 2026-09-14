@@ -433,6 +433,18 @@ public:
         {
             if (numparams < 2)
                 return TJS_E_BADPARAMCOUNT;
+            // contains(label, x, y)：带标签命中判定（脚本 AffineSourceMotion::checkTouch
+            // 等 3 参数形式）。此前只按 2 参数处理，param[0]（标签字符串）被转成
+            // 数值 0 当作 x、真实 x 被当作 y、真实 y 被丢弃，导致带旋转层的
+            // 触摸判定永远失败（轴对齐层凑巧不受影响）
+            if (numparams >= 3 && param[0]->Type() != tvtReal)
+            {
+                if (result && _ptr)
+                    *result =
+                        _ptr->containsLabel(tTJSString(*param[0]), (tjs_real)*param[1],
+                                            (tjs_real)*param[2]);
+                return TJS_S_OK;
+            }
             tjs_real x = *param[0];
             tjs_real y = *param[1];
             if (result)
@@ -1020,7 +1032,9 @@ void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
                                tjs_int width,
                                tjs_int height,
                                tjs_int originX,
-                               tjs_int originY)
+                               tjs_int originY,
+                               tjs_int viewW,
+                               tjs_int viewH)
 {
     if (emtEngine._mainfile == nullptr || emtEngine._mainmotion == nullptr)
         return;
@@ -1029,10 +1043,13 @@ void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
     // D3D 直通路径不经 draw()/ResetDrawArea()：_limitArea 必须在这里初始化，
     // 否则 progress() 因"区域为零"提前返回（动画不推进）、updateTransMat()
     // 投影矩阵退化（什么都不画）。只补区域/变换，不创建软渲染目标。
+    // 真实渲染视口尺寸 viewW/viewH 一并记录（shape 判定区域
+    // 收集的 NDC→像素换算基准，须与实际渲染视口一致）
     if (width > 0 && height > 0 &&
         (_limitArea.width == _limitArea.originX || _limitArea.height == _limitArea.originY ||
          _width != width || _height != height || _limitArea.originX != originX ||
-         _limitArea.originY != originY))
+         _limitArea.originY != originY || _limitArea.viewW != (float)viewW ||
+         _limitArea.viewH != (float)viewH))
     {
         _width = width;
         _height = height;
@@ -1040,6 +1057,8 @@ void EmotePlayer::drawToTarget(krkrsdl3::iTVPRenderBackend* renderer,
         _limitArea.originY = originY;
         _limitArea.width = width;
         _limitArea.height = height;
+        _limitArea.viewW = (float)viewW;
+        _limitArea.viewH = (float)viewH;
         if (emtEngine._mainfile != nullptr)
             _limitArea.zMax = emtEngine.getZMax() * 2;
         if (_limitArea.zMax < 30.0f)
@@ -1124,11 +1143,61 @@ void EmotePlayer::stopWind()
 }
 bool EmotePlayer::contains(tjs_real x, tjs_real y)
 {
+    // 先遍历全部 shape 判定层（无 label 过滤），再回退到
+    // icon 包围盒。此前只查 icon 包围盒，shape 判定层（触摸区）不参与判定
+    if (emtEngine.containsAnyShape((float)x, (float)y))
+        return true;
     if (emtEngine._mainMotionRef != nullptr)
-    {
         return emtEngine._mainMotionRef->contains(x, y);
-    }
     return false;
+}
+bool EmotePlayer::containsLabel(tTJSString label, tjs_real x, tjs_real y)
+{
+    // 在 progress 阶段收集的 shapeNodeAreas 中匹配 label 并做点判定。
+    // 坐标系适配：非直通（软渲染）路径下，脚本坐标是经 revmtx 逆变换后的
+    // 模型本地空间（setDrawAffineTranslateMatrix 的输入空间），而判定区域
+    // 收集于仿射后的绘制空间（attachMat = 投影 * _affineTrans），因此
+    // 需先用 _affineTrans 正变换到绘制空间再比对。_affineTrans 为单位阵
+    //（直通/D3D 路径或未设置仿射）时无影响。
+    if (emtEngine._mainfile == nullptr || emtEngine._mainMotionRef == nullptr)
+        return false;
+    float wx = (float)x, wy = (float)y;
+    {
+        // 单位阵检查（避免 glm 版本间 operator== 差异）
+        const glm::mat4& m = _affineTrans;
+        bool identity = m[0][0] == 1.0f && m[1][1] == 1.0f && m[2][2] == 1.0f &&
+                        m[3][3] == 1.0f && m[0][1] == 0.0f && m[1][0] == 0.0f &&
+                        m[3][0] == 0.0f && m[3][1] == 0.0f;
+        if (!identity)
+        {
+            float lx = wx, ly = wy;
+            wx = m[0][0] * lx + m[1][0] * ly + m[3][0];
+            wy = m[0][1] * lx + m[1][1] * ly + m[3][1];
+        }
+    }
+    return emtEngine.containsLabel(label.AsStdString(), wx, wy);
+}
+tjs_error EmotePlayer::cb_contains(
+    tTJSVariant* result, tjs_int numparams, tTJSVariant** param, EmotePlayer* objthis)
+{
+    // contains(label, x, y)（带标签命中判定，脚本 AffineSourceMotion::checkTouch
+    // 的 3 参数形式）/ contains(x, y)（遍历全部判定层）两参分发。
+    // 此前只注册了 2 参数绑定，3 参数调用的标签字符串被强制转成 0、
+    // 真实 x 被当作 y、真实 y 被丢弃，触摸判定永远失败
+    if (objthis == nullptr)
+        return TJS_E_FAIL;
+    if (numparams >= 3 && param[0]->Type() != tvtReal)
+    {
+        if (result)
+            *result = objthis->containsLabel(tTJSString(*param[0]), (tjs_real)*param[1],
+                                             (tjs_real)*param[2]);
+        return TJS_S_OK;
+    }
+    if (numparams < 2)
+        return TJS_E_BADPARAMCOUNT;
+    if (result)
+        *result = objthis->contains((tjs_real)*param[0], (tjs_real)*param[1]);
+    return TJS_S_OK;
 }
 void EmotePlayer::skip()
 {
@@ -1468,6 +1537,12 @@ void EmotePlayer::updateTransMat()
     _renderMethod.currAngle = currAngle;
     _renderMethod.currZx = currZx;
     _renderMethod.currZy = currZy;
+    // 记录根投影参照系（shape 判定区域 clip→像素换算所用，
+    // 须与 containsLabel 的判定使用同一 limitArea；未传真实视口时的回退基准）
+    _renderMethod.originX = _limitArea.originX;
+    _renderMethod.originY = _limitArea.originY;
+    _renderMethod.width = _limitArea.width;
+    _renderMethod.height = _limitArea.height;
 }
 void EmotePlayer::ResetDrawArea(tjs_int width, tjs_int height)
 {

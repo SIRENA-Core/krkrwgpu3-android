@@ -206,6 +206,13 @@ public:
     void startWind(tjs_real start, tjs_real goal, tjs_real speed, tjs_real powMin, tjs_real powMax);
     void stopWind();
     bool contains(tjs_real x, tjs_real y);
+    // 带标签命中判定；x/y 为调用方传入的设备像素坐标，
+    // engine 侧在 shapeNodeAreas 收集空间直接判定
+    bool containsLabel(tTJSString label, tjs_real x, tjs_real y);
+    // contains 的脚本绑定分发：contains(label, x, y)（带标签命中，3 参数）/
+    // contains(x, y)（遍历全部判定层，2 参数）
+    static tjs_error cb_contains(tTJSVariant* result, tjs_int numparams, tTJSVariant** param,
+                                 EmotePlayer* objthis);
 
     void skip();
     void skipToSync();
@@ -226,7 +233,9 @@ public:
                       tjs_int width = 0,
                       tjs_int height = 0,
                       tjs_int originX = 0,
-                      tjs_int originY = 0);
+                      tjs_int originY = 0,
+                      tjs_int viewW = 0,
+                      tjs_int viewH = 0);
     void playTimeline(tTJSString name, tjs_int flags = 0);
     void stopTimeline(tTJSString name = "");
     bool getTimelinePlaying(tTJSString name = "");
@@ -317,6 +326,13 @@ public:
     using EmotePlayer::setCameraOffset;
     using EmotePlayer::setColor;
     using EmotePlayer::setCoord;
+    using EmotePlayer::contains;
+    using EmotePlayer::containsLabel;
+    static tjs_error cb_contains(tTJSVariant* result, tjs_int numparams, tTJSVariant** param,
+                                 Player* objthis)
+    {
+        return EmotePlayer::cb_contains(result, numparams, param, objthis);
+    }
     using EmotePlayer::setDrawAffineTranslateMatrix;
     using EmotePlayer::setOuterForce;
     using EmotePlayer::setRotate;
