@@ -306,6 +306,7 @@ public:
 	void LoadScenario(const ttstr & name);
 	const ttstr & GetStorageName() const { return StorageName; }
 	void GoToLabel(const ttstr &name); // search label and set current position
+	void GoToLine(tjs_int line); // jump to absolute line (0-based) in current scenario
 	void GoToStorageAndLabel(const ttstr &storage, const ttstr &label);
 	void CallLabel(const ttstr &name);
 private:
