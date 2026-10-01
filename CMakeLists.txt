@@ -70,6 +70,10 @@ add_definitions(
     -D_KRKRSDL3_LIB=1
 )
 
+# Android 16 KB page size 兼容：NDK r27 默认 max-page-size 为 4 KB，
+# 显式对齐到 16 KB，否则 libkrkrsdl3.so 无法在 16 KB 页设备上加载。
+add_link_options(-Wl,-z,max-page-size=16384)
+
 #
 # 2. 区分编译
 #
