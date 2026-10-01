@@ -191,12 +191,21 @@ public:
     static inline void PutString(tTJSBinaryStream* stream, const tjs_char* val, tjs_uint len)
     {
         // convert
-        tjs_uint64 buffLen = TVPUtf8ToWideCharString(val, NULL);
-        if (buffLen <= 0)
-            return;
-        tjs_wchar* buf = new tjs_wchar[len + 1];
-        TVPUtf8ToWideCharString(val, buf);
-        buf[len] = 0;
+        // 注意: TJS 的空字符串以 tvtString + String==NULL 表示，
+        //       val 为 NULL（或转换后为 0 个字符）时必须按空字符串写出
+        //       （写入长度为 0 的类型标记），否则会在此解引用空指针崩溃，
+        //       同时也会破坏流的字段对齐（每个值都必须带类型标记）
+        tjs_int64 converted = val ? TVPUtf8ToWideCharString(val, NULL) : 0;
+        if (converted < 0)
+            converted = 0; // 非法 UTF-8 按空字符串处理，避免写出无效长度
+        tjs_uint64 buffLen = (tjs_uint64)converted;
+        tjs_wchar* buf = NULL;
+        if (buffLen > 0)
+        {
+            buf = new tjs_wchar[len + 1];
+            TVPUtf8ToWideCharString(val, buf);
+            buf[len] = 0;
+        }
         // len
         if (buffLen <= TYPE_FIX_STRING_LEN)
         {
@@ -238,7 +247,10 @@ public:
         // data
         if (buffLen)
         {
-            stream->Write(buf, sizeof(tjs_wchar) * len);
+            // 写出长度必须与上面写入的长度标记一致（宽字符数 buffLen），
+            // 而不是输入字节长度 len；否则非 ASCII 字符串会写出多余（未初始化）数据，
+            // 导致读取端流错位、存档损坏
+            stream->Write(buf, sizeof(tjs_wchar) * buffLen);
         }
         // clear
         delete[] buf;
