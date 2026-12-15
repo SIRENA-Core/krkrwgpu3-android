@@ -15,6 +15,12 @@ TYN 构建时，Gradle 按 `gradle/krkrsdl3.properties` 锁定的 Release 版本
 
 TYN 自行维护游戏库、启动流程、存档目录策略和运行在独立 `:krkrsdl3` 进程中的宿主 Activity。下文的 AAR 与宿主示例供 SDK 开发和接口核对使用。更新运行库时，还需核对 TYN 图形桥依赖的两个 ELF Build ID 和导出符号，验证 OpenGL 滤镜是否正常。
 
+## 通过 GitHub Actions 发布内核
+
+在 main 分支手动运行 [TYN Android runtime](.github/workflows/tyn-runtime.yml)。工作流用 NDK 28.0.13004108 和固定版本的 vcpkg 构建 arm64 Release，检查 ELF 架构、16 KB 段对齐、Build ID 和接口符号，编译 C 契约测试。通过后以 `tyn-arm64-提交短哈希-运行编号` 创建新 Release，附两份库和 SHA256SUMS，保留旧版。
+
+TYN 接入时核对两份库的身份和接口，更新下载锁与图形桥，再从公开 Release 构建隔离测试包。CI 编译契约测试，执行与游戏画面验收见[真机测试](tests/render/README.md)。
+
 ## Android 渲染兼容性
 
 默认使用 OpenGL ES，可用 `-render=software` 选择软件合成。软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于对照测试，内核暂未实现原生 Vulkan 后端。

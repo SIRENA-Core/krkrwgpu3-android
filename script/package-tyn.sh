@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run from the repository root after building the Release target.
+set -euo pipefail
+build=${1:?build directory}
+dist=${2:?output directory}
+bin="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
+mkdir -p "$dist"
+cp "$build/libkrkrsdl3.so" "$dist/"
+"$bin/llvm-strip" --strip-unneeded -o "$dist/libSDL3.so" "$build/vcpkg_installed/arm64-android/lib/libSDL3.so"
+"$bin/aarch64-linux-android28-clang" -std=c11 -Wall -Wextra -Werror tests/render/stage_contract.c \
+  -L"$dist" -lkrkrsdl3 -o "$build/stage_contract"
+{
+  echo 'Android arm64-v8a · API 28 · NDK 28.0.13004108 · GLES stage ABI V1'
+  echo
+  echo "Source: $(git rev-parse HEAD)"
+  echo
+  for lib in libkrkrsdl3.so libSDL3.so; do
+    "$bin/llvm-readelf" -h -l -d -n -W "$dist/$lib" > "$build/$lib.elf"
+    grep -q 'Machine:.*AArch64' "$build/$lib.elf"
+    awk '$1=="LOAD" {n++; if ($NF!="0x4000" && $NF!="0x10000") exit 1} END {if (!n) exit 1}' "$build/$lib.elf"
+    id=$(awk '/Build ID:/ {print $3}' "$build/$lib.elf")
+    [[ "$id" =~ ^[0-9a-f]{40}$ ]]
+    echo "- $lib · Build ID $id"
+    "$bin/llvm-nm" -D --defined-only "$dist/$lib" > "$build/$lib.symbols"
+  done
+  grep -q 'NEEDED.*\[libSDL3.so\]' "$build/libkrkrsdl3.so.elf"
+  grep -q ' krkrsdl3_register_stage$' "$build/libkrkrsdl3.so.symbols"
+  grep -q ' SDL_main$' "$build/libkrkrsdl3.so.symbols"
+  grep -q ' SDL_GL_SwapWindow' "$build/libSDL3.so.symbols"
+  echo
+  echo "Licenses: [engine and bundled dependencies](https://github.com/SIRENA-Core/krsdl3-android/tree/$(git rev-parse HEAD)), [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.4.12/LICENSE.txt), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$(git rev-parse HEAD)/third_party/CubismCore/LICENSE.md)"
+} > "$dist/runtime.md"
+(cd "$dist" && shasum -a 256 libkrkrsdl3.so libSDL3.so > SHA256SUMS)
