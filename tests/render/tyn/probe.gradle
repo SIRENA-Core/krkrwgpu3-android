@@ -1,0 +1,19 @@
+// Optional TYN debug overlay. Never apply to a production application ID.
+def overlayDir = initscript.sourceFile.parentFile
+beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                if (android.defaultConfig.applicationId != 'com.tyranor.next.krprobe') {
+                    throw new GradleException('Set TYRANOR_APPLICATION_ID=com.tyranor.next.krprobe')
+                }
+                def debug = android.sourceSets.debug
+                if (debug.manifest.srcFile.isFile()) {
+                    throw new GradleException('Refusing to replace an existing debug manifest')
+                }
+                debug.java.srcDir(new File(overlayDir, 'java'))
+                debug.manifest.srcFile(new File(overlayDir, 'AndroidManifest.xml'))
+            }
+        }
+    }
+}

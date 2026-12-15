@@ -10,6 +10,7 @@
 #include "glad/glad_egl.h"
 #endif
 
+#include <atomic>
 #include <map>
 #include <vector>
 
@@ -27,9 +28,44 @@ static SDL_Window* tvp_window;
 static SDL_Renderer* tvp_renderer = NULL;
 static SDL_GLContext tvp_glContext = NULL;
 static int winWidth = 1280, winHeight = 720;
+static std::atomic<bool> inBackground{false};
+// Only the SDL render thread touches this state, including nested modal loops.
+static constexpr unsigned int MAX_PRESENT_FAILURES = 9;
+static unsigned int failedPresents = 0;
+static Uint64 retryPresentAt = 0;
+static bool outputFailed = false;
+
+static SDL_AppResult FailOutput(const char* stage)
+{
+    if (!outputFailed)
+    {
+        outputFailed = true;
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Render output unavailable: %s", stage);
+        TVPShowSimpleMessageBox(TJS_N("Display output failed. Close the game and try again."),
+                                TVPGetPackageVersionString());
+    }
+    return SDL_APP_FAILURE;
+}
+
+// Retry the same scene twice promptly, then allow time for Surface replacement.
+// Count failed submissions, not time spent paused or waiting for a drawable.
+static SDL_AppResult RetryPresent(const char* operation)
+{
+    if (++failedPresents == 1)
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Render present failed: %s", operation);
+    if (failedPresents >= MAX_PRESENT_FAILURES)
+        return FailOutput(operation);
+    retryPresentAt = SDL_GetTicks() + (failedPresents < 3 ? 16 : 500);
+    krkrsdl3::TVPRequestPresent();
+    return SDL_APP_CONTINUE;
+}
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 {
+    inBackground.store(false);
+    outputFailed = false;
+    failedPresents = 0;
+    retryPresentAt = 0;
     // exeName gameNamey args
     if (argc < 2)
     {
@@ -108,7 +144,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #endif
         tvp_glContext = tvp_window ? SDL_GL_CreateContext(tvp_window) : NULL;
-        bool glReady = tvp_glContext != NULL;
+        bool glReady = tvp_glContext && SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
         // 使用SDL3上下文
 #ifdef _KRKRSDL3_GL
         if (glReady)
@@ -125,8 +161,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         }
         else
         {
-            SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
-            SDL_GL_SetSwapInterval(1);
+            if (!SDL_GL_SetSwapInterval(1))
+                SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "GLES swap interval unavailable");
             // GL相关信息初始化
             krkrsdl3::fetchGLInfo();
         }
@@ -151,9 +187,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     SDL_ShowWindow(tvp_window);
 
     // 初始帧数
-    SDL_AppIterate(NULL);
-
-    return SDL_APP_CONTINUE;
+    return SDL_AppIterate(NULL);
 }
 
 // Android touch event handling.
@@ -320,10 +354,20 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 {
     switch (event->type)
     {
+        // SDL restores the EGL binding before DID_ENTER_FOREGROUND. Lifecycle
+        // callbacks may run off-thread, so leave all graphics work to AppIterate.
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+            inBackground.store(true);
+            break;
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            inBackground.store(false);
+            break;
         // 退出
         case SDL_EVENT_QUIT:
         {
             tTJSNI_Window* tmpwind = TVPGetActiveWindow();
+            if (!tmpwind)
+                return SDL_APP_SUCCESS;
             tmpwind->Close();
             break;
         }
@@ -390,16 +434,51 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 
 SDL_AppResult SDL_AppIterate(void* appstate)
 {
-    ::Application->Run();
+    if (outputFailed)
+        return SDL_APP_FAILURE;
+    // Let the normal termination path run even while presentation is suspended.
+    if (::Application->IsTarminate())
+    {
+        ::Application->Run();
+        return SDL_APP_SUCCESS;
+    }
+    if (inBackground.load() || (retryPresentAt && SDL_GetTicks() < retryPresentAt))
+    {
+        SDL_Delay(8);
+        return SDL_APP_CONTINUE;
+    }
+
+    const bool gl = TVPSettings.renderer == "opengl";
+    // SDL on Android can replace a lost context on resume. Old texture names
+    // cannot be reused in that context, even if the next swap would succeed.
+    if (gl && SDL_GL_GetCurrentContext() != tvp_glContext)
+        return FailOutput("GLES context changed");
+
+    // Android may expose a portrait logical window with a landscape drawable.
+    int RW = 0, RH = 0;
+    const bool sized = gl ? SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH)
+                          : SDL_GetWindowSize(tvp_window, &RW, &RH);
+    if (!sized)
+        return RetryPresent("SDL window size");
+    if (RW <= 0 || RH <= 0)
+    {
+        krkrsdl3::TVPRequestPresent();
+        SDL_Delay(16);
+        return SDL_APP_CONTINUE;
+    }
+
+    if (!failedPresents)
+    {
+        ::Application->Run();
+        // Run may enter a nested modal event loop and lose the surface.
+        if (outputFailed)
+            return SDL_APP_FAILURE;
+        if (inBackground.load() || failedPresents)
+            return SDL_APP_CONTINUE;
+        if (gl && SDL_GL_GetCurrentContext() != tvp_glContext)
+            return FailOutput("GLES context changed");
+    }
     iTVPTexture2D::RecycleProcess();
-    // 写入缓冲区
-    int RW = 1280, RH = 720;
-    // Android may expose a portrait logical window while the GLES drawable has already rotated
-    // to landscape.  The GL viewport must always use the drawable's physical pixel extent.
-    if (TVPSettings.renderer == "opengl")
-        SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH);
-    else
-        SDL_GetWindowSize(tvp_window, &RW, &RH);
 
     static int lastPresenterWidth = 0;
     static int lastPresenterHeight = 0;
@@ -409,7 +488,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         lastPresenterHeight = RH;
         krkrsdl3::TVPRequestPresent();
     }
-    if (TVPSettings.renderer == "opengl")
+    if (gl)
     {
         static Uint64 perfPeriodStart = 0;
         static Uint64 lastGLPresent = 0;
@@ -441,7 +520,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
 
         const Uint64 presentBegin = SDL_GetTicks();
         krkrsdl3::TVPRenderOnce(RW, RH);
-        SDL_GL_SwapWindow(tvp_window);
+        if (!SDL_GL_SwapWindow(tvp_window))
+            return RetryPresent("SDL_GL_SwapWindow");
         lastGLPresent = SDL_GetTicks();
         presentMs += lastGLPresent - presentBegin;
         ++presents;
@@ -502,7 +582,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         // 合成器完成渲染
         krkrsdl3::TVPRenderOnce(RW, RH);
         // 渲染
-        SDL_RenderPresent(tvp_renderer);
+        if (!SDL_RenderPresent(tvp_renderer))
+            return RetryPresent("SDL_RenderPresent");
         lastSoftwarePresent = SDL_GetTicks();
         presentMs += SDL_GetTicks() - presentBegin;
         ++presents;
@@ -516,6 +597,12 @@ SDL_AppResult SDL_AppIterate(void* appstate)
             presents = 0;
             skippedPresents = 0;
         }
+    }
+    if (failedPresents)
+    {
+        SDL_Log("Render present recovered after %u failed attempts", failedPresents);
+        failedPresents = 0;
+        retryPresentAt = 0;
     }
     return SDL_APP_CONTINUE;
 }
@@ -585,11 +672,19 @@ int TVPDrawSceneOnce(int interval)
     int remain = interval - (curTick - lastTick);
     if (remain <= 0)
     {
-        SDL_AppIterate(NULL);
+        if (SDL_AppIterate(NULL) != SDL_APP_CONTINUE)
+        {
+            ::Application->Terminate();
+            return 0;
+        }
         SDL_Event event;
         while (SDL_PollEvent(&event))
         {
-            SDL_AppEvent(NULL, &event);
+            if (SDL_AppEvent(NULL, &event) != SDL_APP_CONTINUE)
+            {
+                ::Application->Terminate();
+                break;
+            }
         }
         lastTick = curTick;
         return 0;

@@ -13,6 +13,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
@@ -27,7 +28,8 @@ static std::vector<TVPSprite*> renderTexture;
 
 namespace krkrsdl3
 {
-static bool TVPPresentRequested = true;
+// SDL can deliver Android lifecycle events outside the render thread.
+static std::atomic<bool> TVPPresentRequested{true};
 
 // 预 present 钩子（Live2D 等插件在 KAG 本帧合成完毕后、上屏前叠加内容）
 static TVPPrePresentHook TVPPrePresentHookFn = nullptr;
@@ -61,14 +63,12 @@ uint64_t g_l2dActiveTick = 0;
 
 void TVPRequestPresent()
 {
-    TVPPresentRequested = true;
+    TVPPresentRequested.store(true, std::memory_order_relaxed);
 }
 
 bool TVPConsumePresentRequest()
 {
-    const bool requested = TVPPresentRequested;
-    TVPPresentRequested = false;
-    return requested;
+    return TVPPresentRequested.exchange(false, std::memory_order_relaxed);
 }
 
 // base

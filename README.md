@@ -15,6 +15,14 @@ TYN 构建时，Gradle 按 `gradle/krkrsdl3.properties` 锁定的 Release 版本
 
 TYN 自行维护游戏库、启动流程、存档目录策略和运行在独立 `:krkrsdl3` 进程中的宿主 Activity。下文的 AAR 与宿主示例供 SDK 开发和接口核对使用。更新运行库时，还需核对 TYN 图形桥依赖的两个 ELF Build ID 和导出符号，验证 OpenGL 滤镜是否正常。
 
+## Android 渲染兼容性
+
+默认使用 OpenGL ES，可用 `-render=software` 选择软件合成。软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于对照测试，内核暂未实现原生 Vulkan 后端。
+
+- [实施方案及阶段条件](docs/Android渲染兼容性与Vulkan后端实施方案.md)
+- [隔离宿主与渲染回归方法](tests/render/README.md)
+- [联想 TB375FC 验证结果与限制](docs/联想TB375FC渲染验证.md)
+
 ## 目录结构说明
 
 ```

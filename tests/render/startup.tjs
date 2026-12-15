@@ -1,0 +1,21 @@
+// Self-contained 16:9 scene. Top-left red, bottom-right blue, moving white bar.
+var probeWindow = new Window();
+probeWindow.setInnerSize(640, 360);
+var probeLayer = new Layer(probeWindow, null);
+probeLayer.setSize(640, 360);
+probeLayer.setImageSize(640, 360);
+probeLayer.fillRect(0, 0, 640, 360, 0x163344);
+probeLayer.fillRect(0, 0, 160, 90, 0xe73b40);
+probeLayer.fillRect(480, 270, 160, 90, 0x2876db);
+probeLayer.visible = true;
+probeWindow.visible = true;
+
+var probeX = 0;
+function probeTick() {
+    probeLayer.fillRect(probeX, 160, 40, 40, 0x163344);
+    probeX = (probeX + 4) % 600;
+    probeLayer.fillRect(probeX, 160, 40, 40, 0xffffff);
+}
+var probeTimer = new Timer(probeTick, "");
+probeTimer.interval = 33;
+probeTimer.enabled = true;
