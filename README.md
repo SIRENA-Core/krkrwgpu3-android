@@ -1,10 +1,21 @@
-# 介绍
+# krsdl3-android
 
-专注 Android 平台的 SDL3 krkr-like 视觉小说引擎 Native SDK。本仓库只提供
-Native 引擎、SDL3 Java glue、JNI 宿主和构建工具，不包含游戏库、独立启动器或
-面向最终用户的 APK 产品层。
+本仓库专为 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 提供 Android 版 **krkrsdl3** 内核支持。这里维护基于 SDL3 的吉里吉里引擎、TJS2、原生插件和 Android SDK，兼容性修复与性能优化围绕 TYN 的游戏运行需求展开。当前分支已移除非 Android 平台和独立 Android 启动器入口。
 
-# 目录结构说明
+**想在 Android 上运行游戏？** 请前往 [TYN 下载应用](https://github.com/SIRENA-Core/Tyranor-Next/releases)。本仓库的 [Releases](https://github.com/SIRENA-Core/krsdl3-android/releases) 提供构建 TYN 所需的原生运行库，不提供独立播放器 APK。
+
+## TYN 如何使用本仓库
+
+TYN 构建时，Gradle 按 `gradle/krkrsdl3.properties` 锁定的 Release 版本下载两份 `arm64-v8a` 运行库，分别校验 SHA-256 后打入 APK。玩家无需另行下载。
+
+| 运行库 | 用途 | 在 TYN 中的分发方式 |
+| --- | --- | --- |
+| `libkrkrsdl3.so` | 吉里吉里引擎内核 | 打包为 `assets/engine-runtime/krkrsdl3.zip.xz`，首次启动该内核时解压 |
+| `libSDL3.so` | 窗口、输入和音频等平台支持 | 随 APK 的 `lib/arm64-v8a/` 分发 |
+
+TYN 自行维护游戏库、启动流程、存档目录策略和运行在独立 `:krkrsdl3` 进程中的宿主 Activity。下文的 AAR 与宿主示例供 SDK 开发和接口核对使用。更新运行库时，还需核对 TYN 图形桥依赖的两个 ELF Build ID 和导出符号，验证 OpenGL 滤镜是否正常。
+
+## 目录结构说明
 
 ```
 📁android/    # Android Library/AAR 工程
@@ -34,7 +45,7 @@ Native 引擎、SDL3 Java glue、JNI 宿主和构建工具，不包含游戏库�
 📄vcpkg.json/vcpkg-configuration.json # vcpkg配置文件
 ```
 
-# 依赖库说明
+## 依赖库说明
 
 - oniguruma:用于tjs2语言内核的正则表达式匹配
 - zlib:基础压缩算法
@@ -42,18 +53,18 @@ Native 引擎、SDL3 Java glue、JNI 宿主和构建工具，不包含游戏库�
 - libpng/libwebp/libjpeg-turbo:图片解码
 - libvorbis/opusfile:音频解码
 - freetype:字体渲染
-- plutosvg:2D矢量图绘制
+- plutovg:2D矢量图绘制
 - sdl3/glad:Android SDL3 与 EGL/GLES 支持
 
 使用说明：对于api稳定的库默认采用最新版本，对于api有较大改动的库采用能兼容的最高版本。
 
-# 外部环境依赖
+## 外部环境依赖
 
 - cmake/ninja: native 构建工具
 - vcpkg:包管理工具
 - Android SDK/Android NDK:安卓构建工具链
 
-# 构建
+## 本地构建 Android SDK
 
 ```bash
 cd android
@@ -71,7 +82,7 @@ out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libkrkrsdl3.so
 默认同时构建 `arm64-v8a` 与 `armeabi-v7a`。AAR 包含 SDL3 Java glue、
 `KRKRActivity/KRKRCall`、引擎 assets 和对应 Native 库。
 
-# 宿主集成
+## SDK 宿主集成示例
 
 SDK 不向宿主应用注入 Activity、存储权限、FileProvider 或界面资源。宿主需要在
 自己的 Manifest 中声明继承自 `org.tvp.krkrsdl3.KRKRActivity` 的 Activity，并以
@@ -86,10 +97,4 @@ val args = arrayListOf(
 intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 ```
 
-文件访问权限、存档目录策略、Activity 导出状态、屏幕方向和进程隔离均由宿主应用
-自行决定。TyranorNext 当前采用独立 `:krkrsdl3` 进程并维护自己的宿主 Activity。
-
-# 补充说明
-
-当前分支已移除非 Android 平台和独立 Android 启动器入口，后续优化和兼容性排障
-只围绕 Android Native SDK 展开。
+文件访问权限、存档目录策略、Activity 导出状态、屏幕方向和进程隔离均由宿主应用管理。
