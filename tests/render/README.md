@@ -84,3 +84,21 @@ adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev
 | 4 | 软件呈现前两次失败 | 用 `--ez sw true` 启动后恢复 |
 | 5 | 2 秒后读不到当前上下文 | 报错退出，停止使用旧资源 |
 | 6 | 初始 700 ms 像素尺寸为零 | 等待有效尺寸后呈现 |
+
+## GLES 舞台接口 V1
+
+[公开 C 头文件](../../cpp/core/render/krkrsdl3_stage.h)由内核维护，TYN 在 `engine/src/main/cpp/` 保存同名副本。两边独立构建，升级前用 `cmp` 比较。此接口只覆盖 GLES 3。默认不注册，软件合成不调用。旧发布库没有此符号，宿主仍按已验证身份选择旧桥。
+
+- 宿主在运行 SDL 主循环的同一线程调用 `krkrsdl3_register_stage`，按版本、结构体大小、后端和能力位注册。表按值复制，回调代码必须存活到同一线程在帧间传入空指针注销。禁止抛异常、重入或跨线程操作 GL。
+- PrePresent 执行后，`begin` 接收主图尺寸和物理窗口尺寸。主图不可用时传 0×0。返回 0 让本帧直出。接受时宿主提供自己的完整 RGBA8 帧缓冲，底边为 y=0，保留原合成的透明度和混合方式。颜色纹理及深度模板附件由宿主管理，内核只借用到本帧结束。
+- 内核按原有顺序绘制下层、主图和叠加层。`mapRect` 将归一化窗口矩形转换为目标矩形，原始输入坐标与缩放不变。它只覆盖经合成器提交的绘制。直接绑定默认帧缓冲的第三方插件需单独验证。
+- 每次接受后调用一次 `finish`。成功时宿主输出至默认帧缓冲，滤镜失败时画出未处理的完整画布。中断时取消本帧，SDL 仍唯一负责交换。`invalidate` 在 GLES 后端关闭前通知代际失效，宿主不能假定此时仍能删除 GL 对象。
+
+使用 NDK 的 arm64 Clang 编译 [C 契约测试](stage_contract.c)。将可执行文件、同一构建的内核及配套 SDL3 放入设备上的独立临时目录，执行后删除该目录。测试检查版本、大小、后端、能力位、缺失回调、重复注册及解绑重装。它不创建图形上下文，另需按上文验证画面。
+
+```sh
+"$NDK_BIN/aarch64-linux-android28-clang" -std=c11 -Wall -Wextra -Werror \
+  "$KR/tests/render/stage_contract.c" -L"$TEST_BUILD" -lkrkrsdl3 -o stage_contract
+# 设备临时目录内
+LD_LIBRARY_PATH=. ./stage_contract
+```

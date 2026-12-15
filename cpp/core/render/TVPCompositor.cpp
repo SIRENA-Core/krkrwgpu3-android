@@ -5,6 +5,7 @@
 #endif
 
 #include "TVPCompositor.h"
+#include "krkrsdl3_stage.h"
 
 #ifdef _KRKRSDL3_GL
 #include "glad/glad.h"
@@ -222,9 +223,88 @@ GLuint createProgram()
     return prog;
 }
 
+namespace
+{
+thread_local KrStageHost stageHost{};
+thread_local KrStageTarget stageTarget{};
+thread_local bool stageBusy = false;
+thread_local void* stageMain = nullptr;
+
+class StageFrame
+{
+    bool owner = false;
+    bool accepted = false;
+
+public:
+    StageFrame(int width, int height, bool gles)
+    {
+        if (!gles || !stageHost.begin || stageBusy)
+            return;
+        TVPSprite* sprite = KRKR_Get_Current_Sprite();
+        const bool valid = sprite && sprite->texture.gpuTexture &&
+                           sprite->width > 0 && sprite->height > 0;
+        stageBusy = owner = true;
+        KrStageTarget target{};
+        if (!stageHost.begin(valid ? sprite->width : 0, valid ? sprite->height : 0,
+                             width, height, &target))
+            return;
+        if (!valid || !target.framebuffer || target.width <= 0 || target.height <= 0 ||
+            !glIsFramebuffer(target.framebuffer))
+        {
+            stageHost.finish(0);
+            return;
+        }
+        stageMain = sprite->texture.swTexture;
+        stageTarget = target;
+        accepted = true;
+    }
+
+    void Finish(bool complete)
+    {
+        if (!owner)
+            return;
+        stageTarget = {};
+        stageMain = nullptr;
+        if (accepted)
+            stageHost.finish(complete);
+        stageBusy = owner = false;
+    }
+
+    ~StageFrame() { Finish(false); }
+};
+} // namespace
+
+extern "C" __attribute__((visibility("default")))
+int32_t krkrsdl3_register_stage(const KrStageHost* host)
+{
+    if (stageBusy)
+        return 0;
+    if (host && (stageHost.begin || host->version != KR_STAGE_V1 ||
+                 host->size < sizeof(KrStageHost) || host->backend != KR_STAGE_GLES3 ||
+                 host->capabilities != KR_STAGE_RGBA8 || !host->begin || !host->mapRect ||
+                 !host->finish || !host->invalidate))
+        return 0;
+    stageHost = host ? *host : KrStageHost{};
+    return 1;
+}
+
+static void BindWindowOutput(int width, int height)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, stageTarget.framebuffer);
+    if (stageTarget.framebuffer)
+    {
+        width = stageTarget.width;
+        height = stageTarget.height;
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+    if (width > 0 && height > 0)
+        glViewport(0, 0, width, height);
+}
+
 static void GL_BaseSet(int w, int h)
 {
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    BindWindowOutput(w, h);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -265,7 +345,6 @@ static void GL_BaseSet(int w, int h)
         glEnableVertexAttribArray(1);
     }
     glUseProgram(krkrsdl3_program);
-    glViewport(0, 0, w , h);
     glBindVertexArray(krkrsdl3_vao);
 }
 static void GL_BaseShutdown()
@@ -1336,7 +1415,7 @@ public:
     {
         WinWidth = winWidth;
         WinHeight = winHeight;
-        GL_BaseSet(winWidth, winHeight);
+        GL_BaseSet(WinWidth, WinHeight);
     }
     void EndFrame() override {}
     void* CreateWindowTexture(int width, int height) override
@@ -1524,12 +1603,19 @@ public:
             texId = t->colorTex; // 支持离屏 target 句柄直接上屏（Live2D 合成目标）
         if (!texId)
             return;
+        if (stageTarget.framebuffer)
+        {
+            float rect[] = {posX, posY, width, height};
+            stageHost.mapRect(handle == stageMain, rect);
+            posX = rect[0];
+            posY = rect[1];
+            width = rect[2];
+            height = rect[3];
+        }
         // 该调用可能发生在插件的网格绘制（MeshProgram/MeshVAO）之后，GL 状态已被改变。
         // 这里显式恢复窗口四边形所需的全部状态，不能假定 BeginFrame 的 GL_BaseSet 仍然有效。
         glDisable(GL_DEPTH_TEST);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        if (WinWidth > 0 && WinHeight > 0)
-            glViewport(0, 0, WinWidth, WinHeight);
+        BindWindowOutput(WinWidth, WinHeight);
         glUseProgram(krkrsdl3_program);
         glBindVertexArray(krkrsdl3_vao);
         glBindBuffer(GL_ARRAY_BUFFER, krkrsdl3_vbo);
@@ -1667,9 +1753,7 @@ public:
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFbo);
         if (target->fbo && (GLuint)boundFbo == target->fbo)
         {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            if (WinWidth > 0 && WinHeight > 0)
-                glViewport(0, 0, WinWidth, WinHeight);
+            BindWindowOutput(WinWidth, WinHeight);
         }
         Targets.erase(std::remove(Targets.begin(), Targets.end(), target), Targets.end());
         if (target->fbo)
@@ -2150,6 +2234,8 @@ void TVPShutdownRenderBackend()
 {
     if (TVPCurrentRenderBackend)
     {
+        if (stageHost.invalidate && TVPCurrentRenderBackendName == "opengl")
+            stageHost.invalidate();
         TVPCurrentRenderBackend->Shutdown();
         delete TVPCurrentRenderBackend;
         TVPCurrentRenderBackend = nullptr;
@@ -2202,6 +2288,8 @@ void TVPDepartTexture(TVPSprite* sp)
 
 void TVPRenderOnce(int winWidth, int winHeight)
 {
+    if (stageBusy)
+        return;
     TVPInitializeRenderBackend();
     iTVPRenderBackend* backend = TVPGetRenderBackend();
     if (!backend)
@@ -2212,6 +2300,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
     if (TVPPrePresentHookFn)
         TVPPrePresentHookFn();
 
+    StageFrame stage(winWidth, winHeight, TVPCurrentRenderBackendName == "opengl");
     backend->BeginFrame(winWidth, winHeight);
     {
         auto drawSprite = [&](TVPSprite* sp) {
@@ -2341,6 +2430,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
         }
     }
     backend->EndFrame();
+    stage.Finish(true);
 }
 
 // 创建素材
