@@ -82,6 +82,8 @@ TYN 接入时核对两份库的身份和接口，更新下载锁与图形桥，�
 
 ## 本地构建 Android SDK
 
+首次检出后，先按[私有依赖说明](third_party/CubismCore/README.md)将已授权的头文件和 arm64 静态库放到 `third_party/CubismCore/` 对应位置。以下 Gradle 命令使用该默认路径，不会自动下载 SDK。
+
 ```bash
 cd android
 ./gradlew :sdk:assembleRelease
