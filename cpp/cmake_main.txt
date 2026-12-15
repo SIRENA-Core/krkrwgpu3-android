@@ -110,10 +110,14 @@ target_link_libraries(${PROJECT_NAME} PRIVATE android mediandk)
 target_link_libraries(${PROJECT_NAME} PRIVATE log)
 # Live2D Cubism Core（仅 arm64-v8a 预编译）
 if(ANDROID_ABI STREQUAL "arm64-v8a")
-    target_include_directories(${PROJECT_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CubismCore/include)
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CubismCore/lib/android/arm64-v8a/libLive2DCubismCore.a)
+    set(CUBISM_CORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CubismCore"
+        CACHE PATH "Cubism SDK for Native 5 r.5 Core directory")
+    set(_cubism_lib "${CUBISM_CORE_ROOT}/lib/android/arm64-v8a/libLive2DCubismCore.a")
+    if(NOT EXISTS "${CUBISM_CORE_ROOT}/include/Live2DCubismCore.h" OR NOT EXISTS "${_cubism_lib}")
+        message(FATAL_ERROR "Missing Cubism Core. Set -DCUBISM_CORE_ROOT=<Core directory> (see third_party/CubismCore/README.md)")
+    endif()
+    target_include_directories(${PROJECT_NAME} PRIVATE "${CUBISM_CORE_ROOT}/include")
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${_cubism_lib}")
 endif()
 # freetype is built with bzip2 + brotli; when built against a plain
 # vcpkg-installed tree via CMake's FindFreetype module, those transitive

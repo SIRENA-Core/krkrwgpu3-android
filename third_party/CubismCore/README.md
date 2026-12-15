@@ -1,14 +1,10 @@
-# Cubism Core（vendored）
+# Cubism Core 私有构建依赖
 
-从 **Cubism SDK for Native 5 r.5**（live2d.com 官方下载）提取的 arm64 Android 静态库与头文件，
-仅用于本地渲染 Live2D 动态CG（yanyun6krkr 等）。
+arm64-v8a 需要 Cubism SDK for Native 5 r.5。请从 [Live2D 官方下载页](https://www.live2d.com/sdk/download/native/) 获取授权副本，遵守[专有软件许可](LICENSE.md)。不要将 SDK 原件提交到公开仓库。
 
-- `include/Live2DCubismCore.h` — Core C API 头文件
-- `lib/android/arm64-v8a/libLive2DCubismCore.a` — Android arm64-v8a 静态库
-- 许可：**Live2D Proprietary Software 使用許諾契約書** 与 **Live2D Open Software 使用許諾契約書**
-  （见 `LICENSE.md`，取自 SDK 的 Core/LICENSE.md）
-  - 年营收 < 1000 万 JPY 的个人/小规模使用免 Release License
-  - 禁止再分发 SDK 本体（本目录仅作为构建依赖随项目私有使用）
+本地 CMake 配置时传入 `-DCUBISM_CORE_ROOT=/path/to/Core`，或将以下文件按原目录放在本目录下。其他 ABI 无需此依赖。
 
-构建接入：见 `cpp/cmake_main.txt`（arm64-v8a 时链接本库）与 `cpp/plugins/CMakeLists.txt`
-（`live2d/live2d_core.cpp` 仅在 arm64-v8a 参与编译）。
+- `include/Live2DCubismCore.h`
+- `lib/android/arm64-v8a/libLive2DCubismCore.a`
+
+GitHub Actions 通过仅限 main 分支的 cubism-build 环境读取 CUBISM_DEPLOY_KEY。该密钥只读访问私有依赖库，工作流按完整提交号检出并校验 SHA256SUMS。升级时同步更新私库校验文件及工作流引用。不得将私库目录加入缓存、构建附件或 Release。

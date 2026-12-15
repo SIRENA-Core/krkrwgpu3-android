@@ -27,3 +27,8 @@ ohos/entry/src/main/resources/rawfile/
 ohos/entry/build/
 ohos/.hvigor/
 ohos/.idea/
+
+# Local and CI copies of the proprietary Cubism Core SDK
+/.cubism-sdk/
+/third_party/CubismCore/include/
+/third_party/CubismCore/lib/

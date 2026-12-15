@@ -17,7 +17,7 @@ TYN 自行维护游戏库、启动流程、存档目录策略和运行在独立 
 
 ## 通过 GitHub Actions 发布内核
 
-在 main 分支手动运行 [TYN Android runtime](.github/workflows/tyn-runtime.yml)。工作流用 NDK 28.0.13004108 和固定版本的 vcpkg 构建 arm64 Release，检查 ELF 架构、16 KB 段对齐、Build ID 和接口符号，编译 C 契约测试。通过后以 `tyn-arm64-提交短哈希-运行编号` 创建新 Release，附两份库和 SHA256SUMS，保留旧版。
+在 main 分支手动运行 [TYN Android runtime](.github/workflows/tyn-runtime.yml)。默认只验证构建，勾选 Publish 才会上传运行库并发布。工作流从私有仓库获取[构建依赖 Cubism Core](third_party/CubismCore/README.md)，用 NDK 28.0.13004108 和固定版本的 vcpkg 构建 arm64 Release，检查 ELF 架构、16 KB 段对齐、Build ID 和接口符号，编译 C 契约测试。选择发布并通过检查后以 `tyn-arm64-提交短哈希-运行编号` 创建新 Release，附两份库和 SHA256SUMS，保留旧版。
 
 TYN 接入时核对两份库的身份和接口，更新下载锁与图形桥，再从公开 Release 构建隔离测试包。CI 编译契约测试，执行与游戏画面验收见[真机测试](tests/render/README.md)。
 
