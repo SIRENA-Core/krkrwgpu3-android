@@ -187,6 +187,8 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
     {
         switch (event->type)
         {
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             case SDL_EVENT_WILL_ENTER_BACKGROUND:
             case SDL_EVENT_DID_ENTER_FOREGROUND:
             case SDL_EVENT_RENDER_DEVICE_LOST:

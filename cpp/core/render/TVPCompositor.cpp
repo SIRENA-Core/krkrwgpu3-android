@@ -1435,7 +1435,10 @@ public:
     }
 
     const char* GetName() const override { return "opengl"; }
-    bool IsHardware() const override { return true; }
+    RenderCapabilities Capabilities() const override
+    {
+        return {true, true, true, false};
+    }
     void BeginFrame(int winWidth, int winHeight) override
     {
         WinWidth = winWidth;
@@ -2309,7 +2312,7 @@ void TVPDepartTexture(TVPSprite* sp)
 {
     for (size_t i = 0; i < renderTexture.size(); i++)
     {
-        if (renderTexture.at(i)->texture.gpuTexture == sp->texture.gpuTexture)
+        if (renderTexture.at(i) == sp)
         {
             renderTexture.erase(renderTexture.begin() + i);
             TVPRequestPresent();
@@ -2347,7 +2350,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
             float yPos = (winHeight - scaledH) / 2.0f;
             sp->xPos = (int)xPos;
             sp->yPos = (int)yPos;
-            if (backend->IsHardware())
+            if (backend->Capabilities().normalizedWindow)
                 backend->DrawWindowTexture(sp->texture.swTexture, xPos / winWidth, yPos / winHeight,
                                            scaledW / winWidth, scaledH / winHeight);
             else
@@ -2432,7 +2435,7 @@ void TVPRenderOnce(int winWidth, int winHeight)
             const float yPos = (winHeight - scaledH) / 2.0f;
             retSpr->xPos = (int)xPos;
             retSpr->yPos = (int)yPos;
-            if (backend->IsHardware())
+            if (backend->Capabilities().normalizedWindow)
                 backend->DrawWindowTextureScreen(retSpr->texture.swTexture,
                                                     xPos / winWidth, yPos / winHeight,
                                                     scaledW / winWidth, scaledH / winHeight);
@@ -2530,6 +2533,8 @@ bool TVPCopyTexture(TVPSprite* sp,
 // 清理素材
 void TVPDestroyTexture(TVPSprite* sp)
 {
+    if (sp && sp->loan)
+        sp->loan->Reset();
     if (!sp || sp->texture.gpuTexture == 0)
         return;
 

@@ -1,6 +1,7 @@
 """Run R2 checks on a freshly installed, disposable SDK probe. No commercial assets."""
 
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -17,17 +18,18 @@ def shell(*args, data=None):
     ).strip()
 
 
-def run(name, script, renderer="opengl", destroy=False, expected=()):
+def run(name, script, renderer="opengl", destroy=False, expected=(), touch=False):
     shell("am", "force-stop", PACKAGE)
     shell("run-as", PACKAGE, "mkdir", "-p", "files/fixture/savedata")
     shell("run-as", PACKAGE, "tee", "files/fixture/startup.tjs", data=script)
     shell("am", "start", "-W", "-n", PACKAGE + "/.Probe", "--es", "renderer", renderer,
           "--ez", "array", str(renderer == "software").lower(),
+          "--ez", "touch", str(touch).lower(),
           "--ez", "destroy", str(destroy).lower())
     pid = shell("pidof", PACKAGE)
     if not pid.isdigit():
         raise SystemExit(f"{name}: missing test process")
-    time.sleep(8 if name == "timeout" else 4 if destroy else 2)
+    time.sleep(7 if touch else 8 if name == "timeout" else 4 if destroy else 2)
     logs = shell("logcat", "-d", "--pid=" + pid)
     for marker in expected:
         if logs.count(marker) != 1:
@@ -35,6 +37,12 @@ def run(name, script, renderer="opengl", destroy=False, expected=()):
     for marker in ("R2-UNREACHABLE", "FATAL EXCEPTION", "Fatal signal", "ShowException:"):
         if marker in logs:
             raise SystemExit(f"{name}: {marker}")
+    if touch:
+        hits = re.findall(r"R4-hit (-?\d+),(-?\d+)", logs)
+        points = [(40, 30), (600, 30), (40, 330), (600, 330)]
+        if len(hits) != 4 or any(abs(int(x)-u) > 2 or abs(int(y)-v) > 2
+                                 for (x, y), (u, v) in zip(hits, points)):
+            raise SystemExit(f"{name}: unexpected hits {hits}")
     print(name, "ok", flush=True)
 
 

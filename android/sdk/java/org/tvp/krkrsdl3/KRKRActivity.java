@@ -88,7 +88,12 @@ public class KRKRActivity extends SDLActivity {
     }
 
     @Override
-    protected void onDestroy() {
+    protected void onPause() {
+        if (isFinishing()) stopSession();
+        super.onPause();
+    }
+
+    private void stopSession() {
         if (SDLActivity.getContext() == this) {
             try {
                 nativeRequestStop();
@@ -97,6 +102,11 @@ public class KRKRActivity extends SDLActivity {
             }
             KRKRCall.cancelDialogs(this);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopSession();
         super.onDestroy();
     }
 

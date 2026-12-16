@@ -141,7 +141,7 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 同一进程只启动一次内核，失败后也需新进程重开。SDLThread 负责脚本、输入与绘制。
 同步 R2 到 TYN 时，除更新双库身份及图形桥验证外，还需同步以下代码。
 
-- KRKRActivity 在销毁时调用 nativeRequestStop() 并取消输入和菜单请求。
+- KRKRActivity 在 isFinishing 为真的 onPause 和销毁时调用 nativeRequestStop() 并取消输入和菜单请求。
 - KRKRCall 同步输入等待、showMenuRequest(long,int,int,MenuItemData[]) 及
   nativeMenuResult(long,int)。旧 showDynamicMenu 回调保留，但无法辨别跨请求迟到点击。
 - 同步 org.libsdl3.app 的 DialogResult 和 SDLActivity 消息框与退出逻辑。

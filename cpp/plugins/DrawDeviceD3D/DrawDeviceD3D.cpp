@@ -73,12 +73,7 @@ DrawDeviceD3D::DrawDeviceD3D(tjs_int w, tjs_int h) : Width(w), Height(h)
 
 DrawDeviceD3D::~DrawDeviceD3D()
 {
-    // 还原窗口贴图指针（CompositeTarget 的纹理由我们持有，不可被窗口层误删）
-    TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
-    if (spr && spr->texture.gpuTexture &&
-        (spr->texture.swTexture == WindowTexture ||
-         (Backend && spr->texture.swTexture == Backend->GetTargetTexture(CompositeTarget))))
-        spr->texture.gpuTexture = 0;
+    windowLoan.Reset();
     if (Backend)
     {
         if (WindowTexture)
@@ -109,9 +104,9 @@ void DrawDeviceD3D::EnsureBackend()
         Backend = krkrsdl3::TVPGetRenderBackend();
 }
 
-bool DrawDeviceD3D::IsSoftwareBackend() const
+bool DrawDeviceD3D::NeedsWindowUpload() const
 {
-    return Backend && !Backend->IsHardware();
+    return Backend && !Backend->Capabilities().sampleTargetAsWindow;
 }
 
 // ===========================================================================
@@ -649,12 +644,14 @@ void DrawDeviceD3D::PresentToWindow()
     if (!spr)
         return;
 
-    if (IsSoftwareBackend())
+    if (NeedsWindowUpload())
     {
         // 软件后端：回读合成目标 → SDL 纹理上屏（SW 保底路径）
         if (!WindowTexture)
             WindowTexture = Backend->CreateWindowTexture(Width, Height);
         if (!WindowTexture)
+            return;
+        if (!Backend->Capabilities().cpuTarget)
             return;
         int pitch = 0;
         uint8_t* pixels = Backend->LockTarget(CompositeTarget, pitch);
@@ -664,19 +661,15 @@ void DrawDeviceD3D::PresentToWindow()
                                          Height);
             Backend->UnlockTarget(CompositeTarget);
         }
-        spr->texture.swTexture = WindowTexture;
-        spr->width = Width;
-        spr->height = Height;
-        spr->isVisible = true;
+        else
+            return;
+        windowLoan.Bind(*spr, WindowTexture, Width, Height);
     }
     else
     {
         // GPU 后端：合成目标直接作为窗口贴图（零拷贝；TVPRenderOnce 绘制之）
         void* t = Backend->GetTargetTexture(CompositeTarget);
-        spr->texture.swTexture = t;
-        spr->width = Width;
-        spr->height = Height;
-        spr->isVisible = true;
+        windowLoan.Bind(*spr, t, Width, Height);
     }
 }
 

@@ -73,6 +73,7 @@ class DrawDeviceD3D : public iTVPDrawDevice
     // ---- 合成目标 ----
     tjs_int LayerDrawIndex = 1;           // back<->fore 切换索引 通过Trans进行 1<->2切换
     void* CompositeTarget = nullptr;      // 后端离屏目标（合成结果）
+    WindowTextureLoan windowLoan;
     void* WindowTexture = nullptr;        // 窗口贴图（SW 后端用 SDL 纹理；GPU 后端为 CompositeTarget）
     void* PrevCompositeTarget = nullptr;  // 转场快照（crossfade 用）
     void* ScratchTexture = nullptr;       // 软件 DrawBuffer 上传用的一般贴图
@@ -195,7 +196,7 @@ private:
     void RenderFrame();
     void ComposeLayerManager(int index, void* target);
     void PresentToWindow();
-    bool IsSoftwareBackend() const;
+    bool NeedsWindowUpload() const;
     void DrawQuadTo(void* target, void* srcTexture, float x, float y, float w, float h,
                     int blendMode, float opacity, const float matrix[16] = nullptr);
 };

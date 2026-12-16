@@ -527,6 +527,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
     @Override
     protected void onPause() {
         Log.v(TAG, "onPause()");
+        if (isFinishing()) cancelMessage();
         super.onPause();
 
         if (mHIDDeviceManager != null) {
@@ -687,10 +688,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
     @Override
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
-        destroying = true;
-        DialogResult<Integer> request = messageRequest;
-        if (request != null) request.complete(-1);
-        if (activeMessage != null) activeMessage.dismiss();
+        cancelMessage();
 
         if (mHIDDeviceManager != null) {
             HIDDeviceManager.release(mHIDDeviceManager);
@@ -1587,6 +1585,13 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
     }
 
     // Messagebox
+
+    private void cancelMessage() {
+        destroying = true;
+        DialogResult<Integer> request = messageRequest;
+        if (request != null) request.complete(-1);
+        if (activeMessage != null) activeMessage.dismiss();
+    }
 
     private volatile DialogResult<Integer> messageRequest;
     private volatile boolean destroying;

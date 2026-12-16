@@ -35,3 +35,18 @@ adb uninstall org.tvp.sessiontest
 每项用新进程检查日志哨兵，包含两种参数容器、三条渲染路径、模态循环、
 启动期与定时器退出，以及输入框和消息框等待时销毁。首帧像素、实际存档、混淆、
 TYN 宿主与旧版 Java 回调另测。保持新旧 SDK 与运行库配对。
+
+## R4 输出、借用与触摸
+
+在主机执行，clang++ 使用主机工具链。Rust 仅用于测试资源表与首帧模型。
+
+```sh
+clang++ -std=c++17 -pthread -fsanitize=address,undefined -Icpp/environ tests/session/output_contract.cpp -o "$TEST_BUILD/output"
+"$TEST_BUILD/output"
+rustc +1.96.0 --edition 2024 --test tests/session/resources.rs -o "$TEST_BUILD/resources"
+"$TEST_BUILD/resources"
+```
+
+独立宿主卸载前执行 `python3 -B tests/session/touch.py --isolated`。
+在宿主 Surface 内按 640×360 居中视口生成四组按下及抬起，逐个检查 TJS
+onMouseDown 坐标，允许两像素误差。不要在测试时触摸设备。

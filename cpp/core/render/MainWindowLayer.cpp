@@ -166,11 +166,8 @@ public:
 
         if (pSprite != NULL)
         {
-            if (pSprite->texture.gpuTexture != 0)
-            {
-                krkrsdl3::TVPDepartTexture(pSprite);
-                krkrsdl3::TVPDestroyTexture(pSprite);
-            }
+            krkrsdl3::TVPDepartTexture(pSprite);
+            krkrsdl3::TVPDestroyTexture(pSprite);
             delete pSprite;
         }
     }

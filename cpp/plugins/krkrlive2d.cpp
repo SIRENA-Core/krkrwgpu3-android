@@ -2378,16 +2378,24 @@ public:
         krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
         if (!rb || !g_screenTarget || w <= 0 || h <= 0)
             return false;
-        if (rb->IsHardware())
-        {
-            void* tex = rb->GetTargetTexture(g_screenTarget);
-            if (!tex || g_winW <= 0 || g_winH <= 0)
-                return false;
+        auto draw = [&](void* texture) {
             rb->SetMask(nullptr);
             rb->SetMaskInverted(false);
-            rb->DrawWindowTexturePremultiplied(tex, x / (float)g_winW, y / (float)g_winH,
-                                               w / (float)g_winW, h / (float)g_winH);
+            if (rb->Capabilities().normalizedWindow)
+            {
+                if (g_winW <= 0 || g_winH <= 0)
+                    return false;
+                rb->DrawWindowTexturePremultiplied(texture, x / g_winW, y / g_winH,
+                                                   w / g_winW, h / g_winH);
+            }
+            else
+                rb->DrawWindowTexturePremultiplied(texture, x, y, w, h);
             return true;
+        };
+        if (rb->Capabilities().sampleTargetAsWindow)
+        {
+            void* tex = rb->GetTargetTexture(g_screenTarget);
+            return tex && draw(tex);
         }
         // 软件后端：DrawWindowTexture 只接受其自有贴图句柄，需把 target 回读上传
         if (!g_overlayTex || g_overlayTexW != g_screenTargetW || g_overlayTexH != g_screenTargetH)
@@ -2406,10 +2414,9 @@ public:
             rb->UpdateTexture(g_overlayTex, px, g_screenTargetW, g_screenTargetH, pitch);
             rb->UnlockTarget(g_screenTarget);
         }
-        rb->SetMask(nullptr);
-        rb->SetMaskInverted(false);
-        rb->DrawWindowTexturePremultiplied(g_overlayTex, x, y, w, h);
-        return true;
+        else
+            return false;
+        return draw(g_overlayTex);
     }
 #endif
 };
@@ -2529,7 +2536,7 @@ bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
     if (dst && dstPitch > 0)
     {
         // GL 后端 LockTarget 回读自下而上；软件后端本就是自上而下。
-        const bool flipV = rb->IsHardware();
+        const bool flipV = rb->Capabilities().bottomUpReadback;
         // 目标图层（motionWorkLayer）尺寸未必等于模型画布（scWidth×pxHeight vs
         // canvas），最近邻缩放铺满整层。
         const float sx = (float)g_screenTargetW / (float)dstW;

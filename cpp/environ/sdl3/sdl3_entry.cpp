@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "EngineSession.h"
+#include "OutputSnapshot.h"
 #include "TVPApplication.h"
 #include "RenderManager.h"
 #include "WindowIntf.h"
@@ -44,6 +45,25 @@ static SDL_Window* tvp_window;
 static SDL_Renderer* tvp_renderer = NULL;
 static SDL_GLContext tvp_glContext = NULL;
 static int winWidth = 1280, winHeight = 720;
+static std::atomic<uint64_t> outputGeneration{1};
+static krkrsdl3::OutputSnapshot displayed;
+
+static bool QuerySize(krkrsdl3::OutputSize& size)
+{
+    return SDL_GetWindowSize(tvp_window, &size.logicalW, &size.logicalH) &&
+           SDL_GetWindowSizeInPixels(tvp_window, &size.pixelsW, &size.pixelsH);
+}
+
+static bool MapFinger(float x, float y, int& px, int& py)
+{
+    auto sprite = krkrsdl3::KRKR_Get_Current_Sprite();
+    krkrsdl3::OutputSize current;
+    return sprite && QuerySize(current) && current == displayed.size &&
+           sprite->width == displayed.gameW && sprite->height == displayed.gameH &&
+           sprite->scale == displayed.scale && sprite->xPos == displayed.left &&
+           sprite->yPos == displayed.top && displayed.Map(outputGeneration.load(), x, y, px, py);
+}
+
 static std::atomic<bool> inBackground{false};
 // Only the SDL render thread touches this state, including nested modal loops.
 static constexpr unsigned int MAX_PRESENT_FAILURES = 9;
@@ -326,10 +346,10 @@ void handleFingerUp(const SDL_TouchFingerEvent& e)
     if (it == fingers.end())
         return;
 
-    Finger& f = it->second;
-    f.active = false;
+    const Finger f = it->second;
+    fingers.erase(it);
 
-    if (fingers.size() == 1)
+    if (fingers.empty())
     {
         if (_state == STATE_SINGLE_FINGER)
         {
@@ -345,8 +365,6 @@ void handleFingerUp(const SDL_TouchFingerEvent& e)
         }
         _state = STATE_IDLE;
     }
-
-    fingers.erase(it);
 }
 void handleFingerMotion(const SDL_TouchFingerEvent& e)
 {
@@ -377,10 +395,9 @@ void handleFingerMotion(const SDL_TouchFingerEvent& e)
 
 void sendMouseEvent(int button, int eventType, float pX, float pY)
 {
-    int windowWidth, windowHeight;
-    SDL_GetWindowSize(tvp_window, &windowWidth, &windowHeight);
-    int pixelX = static_cast<int>(pX * windowWidth);
-    int pixelY = static_cast<int>(pY * windowHeight);
+    int pixelX, pixelY;
+    if (!MapFinger(pX, pY, pixelX, pixelY))
+        return;
 
     tTVPMouseButton tmp = mbX1;
     switch (button)
@@ -412,10 +429,9 @@ void sendMouseEvent(int button, int eventType, float pX, float pY)
 }
 void sendMouseMotion(float pX, float pY)
 {
-    int windowWidth, windowHeight;
-    SDL_GetWindowSize(tvp_window, &windowWidth, &windowHeight);
-    int pixelX = static_cast<int>(pX * windowWidth);
-    int pixelY = static_cast<int>(pY * windowHeight);
+    int pixelX, pixelY;
+    if (!MapFinger(pX, pY, pixelX, pixelY))
+        return;
     krkrsdl3::KRKR_Trig_MouseMove(pixelX,pixelY);
 }
 
@@ -431,8 +447,13 @@ SDL_AppResult krkrsdl3::HandleEngineEvent(SDL_Event* event)
             deviceLost.store(true);
             break;
 #endif
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            ++outputGeneration;
+            break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
             inBackground.store(true);
+            ++outputGeneration;
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
             inBackground.store(false);
@@ -532,12 +553,14 @@ SDL_AppResult krkrsdl3::TickEngine()
         return FailOutput("GLES context changed");
 
     // Android may expose a portrait logical window with a landscape drawable.
-    int RW = 0, RH = 0;
-    const bool sized = (gl || TVPSettings.renderer == "vulkan") ? SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH)
-                          : SDL_GetWindowSize(tvp_window, &RW, &RH);
-    if (!sized)
+    const auto generation = outputGeneration.load();
+    const bool drawable = gl || TVPSettings.renderer == "vulkan";
+    OutputSize size;
+    if (!QuerySize(size))
         return RetryPresent("SDL window size");
-    if (RW <= 0 || RH <= 0)
+    const int RW = drawable ? size.pixelsW : size.logicalW;
+    const int RH = drawable ? size.pixelsH : size.logicalH;
+    if (!size.Valid())
     {
         krkrsdl3::TVPRequestPresent();
         SDL_Delay(16);
@@ -555,6 +578,14 @@ SDL_AppResult krkrsdl3::TickEngine()
         if (gl && SDL_GL_GetCurrentContext() != tvp_glContext)
             return FailOutput("GLES context changed");
     }
+    OutputSize current;
+    if (!QuerySize(current) || !(current == size) || generation != outputGeneration.load())
+    {
+        TVPRequestPresent();
+        return SDL_APP_CONTINUE;
+    }
+    if (!(size == displayed.size) || generation != displayed.generation)
+        TVPRequestPresent();
     struct PresentScope
     {
         PresentScope() { presenting = true; }
@@ -562,14 +593,6 @@ SDL_AppResult krkrsdl3::TickEngine()
     } scope;
     iTVPTexture2D::RecycleProcess();
 
-    static int lastPresenterWidth = 0;
-    static int lastPresenterHeight = 0;
-    if (RW != lastPresenterWidth || RH != lastPresenterHeight)
-    {
-        lastPresenterWidth = RW;
-        lastPresenterHeight = RH;
-        krkrsdl3::TVPRequestPresent();
-    }
 #ifdef KR_ENABLE_VULKAN
     if (TVPSettings.renderer == "vulkan")
     {
@@ -699,6 +722,15 @@ SDL_AppResult krkrsdl3::TickEngine()
             presents = 0;
             skippedPresents = 0;
         }
+    }
+    displayed = {generation, size, drawable};
+    if (auto sprite = KRKR_Get_Current_Sprite())
+    {
+        displayed.gameW = sprite->width;
+        displayed.gameH = sprite->height;
+        displayed.left = sprite->xPos;
+        displayed.top = sprite->yPos;
+        displayed.scale = sprite->scale;
     }
     if (failedPresents)
     {

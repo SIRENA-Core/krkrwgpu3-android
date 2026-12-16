@@ -23,12 +23,20 @@ struct TVPSceneProbeStats
     float meanAlpha = -1.0f;
 };
 
+struct RenderCapabilities
+{
+    bool normalizedWindow = false;
+    bool bottomUpReadback = false;
+    bool sampleTargetAsWindow = false;
+    bool cpuTarget = true;
+};
+
 class iTVPRenderBackend
 {
 public:
     virtual ~iTVPRenderBackend() = default;
     virtual const char* GetName() const = 0;
-    virtual bool IsHardware() const { return false; }
+    virtual RenderCapabilities Capabilities() const { return {}; }
     virtual void BeginFrame(int winWidth, int winHeight) = 0;
     virtual void EndFrame() = 0;
     virtual void* CreateWindowTexture(int width, int height) = 0;
