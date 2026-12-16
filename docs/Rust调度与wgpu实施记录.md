@@ -98,3 +98,10 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 - 实测 Vulkan，Mali-G615 MC5，v1.r44p1-01eac0，最大二维纹理 16384。窗口支持 Rgba8UnormSrgb、Rgba8Unorm、Rgba16Float、Rgb10a2Unorm，含 sRGB 和 Display P3，Inherit，Mailbox/Fifo。
 - 冷启 3/3，非法 WGSL 捕获、离屏采样与带跨度读回、拒绝零尺寸、私有 reader 两方向取帧丢弃重配和呈现、消费者四角 RGBA 核对、未配置的 SDL 窗口 Surface 两代重建、退出全部通过。无游戏脚本。未验证设备丢失、真实窗口取帧中销毁、显示与首帧确认。
 - 停止依据见测试说明。30.0.2 与 31.0.1 均在 Vulkan 释放交换链时等待设备空闲。未证明 UI 既不等待 GPU，又能在返回前结束全部旧窗口访问。保留隔离探针，不将私有 reader 结果计作 Activity 直呈。R0 同样未发现 B 组可复现故障或合成性能瓶颈。未进入 R6A 至 R8。
+
+### R2 至 R4 补验 · 当前双调度
+
+- 以 351c08d 为生产源码，测试宿主增加仅针对自身窗口的 UI 驱动。NDK Release、Vulkan ON、SDK Debug，设备与 SDL 同 R2。C++ 内核同 R4。Rust ON 内核 SHA-256 a65b23c44f4afbca25b73417ad43262573f512b9289220f5c2364fdc241d0601，Build ID c32e99dcc7a94261a60fc7af67128cdee66db06c。
+- 两种调度均通过 [dialogs.py、startup.py](../tests/session/README.md) 四组补验。输入连续确认与取消分别返回字符串和 void，消息框第二按钮返回 1。F1 打开父菜单并选中子项，只触发一次脚本点击。无窗口启动自动退出，宿主销毁中断启动期模态循环且只清理一次。
+- 两组设备 session_contract 通过，新增验证外层消息 A 投递 B，TVPBreathe 执行 B 并投递 E，然后返回执行 C、D，下一轮才收到 E。Rust ON 另复跑 R4 后的九项脚本、三路径十二个触摸点、渲染器和 Stage 契约，均通过。git diff --check 通过。旧宿主、混淆、真实系统文件选择器、后台重试和逐轮计数未覆盖。
+- 测试包均已卸载。未跨仓修改或发布。

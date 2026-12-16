@@ -50,3 +50,17 @@ rustc +1.96.0 --edition 2024 --test tests/session/resources.rs -o "$TEST_BUILD/r
 独立宿主卸载前执行 `python3 -B tests/session/touch.py --isolated`。
 在宿主 Surface 内按 640×360 居中视口生成四组按下及抬起，逐个检查 TJS
 onMouseDown 坐标，允许两像素误差。不要在测试时触摸设备。
+
+## 追加会话用例
+
+在同一测试包卸载前分别执行下列脚本，均须独占测试进程。
+
+```sh
+python3 -B tests/session/dialogs.py --isolated
+python3 -B tests/session/startup.py --isolated
+```
+
+前者使用 Android 10 以上测试宿主自己的窗口视图，点击输入确认与取消、
+自定义消息框第二个按钮，发送 F1 后依次点击父菜单与子项。核对 TJS 的字符串、
+void、按钮索引与一次 onClick。后者核对无窗口自动退出及宿主销毁时模态循环退栈。
+session_contract 同时检查用户消息批次内再投递，TVPBreathe 嵌套处理与下一轮顺序。

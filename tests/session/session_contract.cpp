@@ -4,6 +4,9 @@
 #undef main
 #include "sdl3/EngineSession.h"
 #include "sdl3/SessionWait.h"
+#include "tjsCommHead.h"
+#include "TVPApplication.h"
+#include "TVPEvent.h"
 
 #include <cassert>
 #include <string>
@@ -28,6 +31,24 @@ int main()
     worker.join();
     request.Complete(third, "late");
     assert(!request.Begin());
+
+    // The outer batch has already been swapped out. Only TVPBreathe may
+    // drain the second batch here. The third stays pending until the next run.
+    std::string order;
+    Application->PostUserMessage([&] {
+        order += 'A';
+        Application->PostUserMessage([&] {
+            order += 'B';
+            Application->PostUserMessage([&] { order += 'E'; });
+        });
+        TVPBreathe();
+        order += 'C';
+    });
+    Application->PostUserMessage([&] { order += 'D'; });
+    Application->ProcessMessages();
+    assert(order == "ABCD");
+    Application->ProcessMessages();
+    assert(order == "ABCDE");
 
     // No video subsystem, script engine or plugin should be touched on this path.
     void* state = nullptr;

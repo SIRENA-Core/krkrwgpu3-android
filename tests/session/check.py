@@ -24,12 +24,13 @@ def run(name, script, renderer="opengl", destroy=False, expected=(), touch=False
     shell("run-as", PACKAGE, "tee", "files/fixture/startup.tjs", data=script)
     shell("am", "start", "-W", "-n", PACKAGE + "/.Probe", "--es", "renderer", renderer,
           "--ez", "array", str(renderer == "software").lower(),
-          "--ez", "touch", str(touch).lower(),
+          "--es", "test", name, "--ez", "touch", str(touch).lower(),
           "--ez", "destroy", str(destroy).lower())
     pid = shell("pidof", PACKAGE)
     if not pid.isdigit():
         raise SystemExit(f"{name}: missing test process")
-    time.sleep(7 if touch else 8 if name == "timeout" else 4 if destroy else 2)
+    timeout = 8 if name in ("timeout", "dialogs", "submenu") else 4
+    time.sleep(7 if touch else timeout if destroy else 2)
     logs = shell("logcat", "-d", "--pid=" + pid)
     for marker in expected:
         if logs.count(marker) != 1:

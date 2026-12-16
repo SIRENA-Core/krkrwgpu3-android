@@ -1,6 +1,12 @@
 package org.tvp.sessiontest;
 
 import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.Button;
+import android.widget.TextView;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -26,6 +32,19 @@ public final class Probe extends KRKRActivity {
             getIntent().putStringArrayListExtra(EXTRA_GAME_ARGS, new ArrayList<>(Arrays.asList(arguments)));
         }
         super.onCreate(state);
+        String test = getIntent().getStringExtra("test");
+        Handler ui = new Handler(Looper.getMainLooper());
+        if ("dialogs".equals(test)) {
+            ui.postDelayed(() -> drive(new String[] {"OK", "Cancel", "Right"}, 0), 1000);
+        }
+        if ("submenu".equals(test)) {
+            ui.postDelayed(() -> {
+                if (isFinishing()) return;
+                onNativeKeyDown(KeyEvent.KEYCODE_F1);
+                onNativeKeyUp(KeyEvent.KEYCODE_F1);
+                drive(new String[] {"Parent", "Leaf"}, 0);
+            }, 2500);
+        }
         if (getIntent().getBooleanExtra("touch", false)) {
             for (int i = 0; i < 4; i++) {
                 final int index = i;
@@ -46,7 +65,46 @@ public final class Probe extends KRKRActivity {
             }
         }
         if (getIntent().getBooleanExtra("destroy", false)) {
-            new Handler(Looper.getMainLooper()).postDelayed(this::finish, getIntent().getBooleanExtra("touch", false) ? 4600 : 2500);
+            boolean extended = "dialogs".equals(test) || "submenu".equals(test);
+            int timeout = getIntent().getBooleanExtra("touch", false) ? 4600 : 2500;
+            ui.postDelayed(this::finish, extended ? 5500 : timeout);
         }
+    }
+
+    private boolean click(View view, String label) {
+        if (!view.isShown()) return false;
+        if (view instanceof TextView && label.contentEquals(((TextView) view).getText())) {
+            if (view instanceof Button) return view.performClick();
+            View row = view;
+            while (row.getParent() instanceof View) {
+                if (row.getParent() instanceof AdapterView) {
+                    AdapterView<?> list = (AdapterView<?>) row.getParent();
+                    int index = list.getPositionForView(row);
+                    return index >= 0 && list.performItemClick(row, index, list.getItemIdAtPosition(index));
+                }
+                row = (View) row.getParent();
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (click(group.getChildAt(i), label)) return true;
+            }
+        }
+        return false;
+    }
+
+    private void drive(String[] labels, int index) {
+        if (isFinishing() || index == labels.length) return;
+        if (android.os.Build.VERSION.SDK_INT < 29) return;
+        boolean clicked = false;
+        for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            if (click(root, labels[index])) {
+                clicked = true;
+                break;
+            }
+        }
+        int next = clicked ? index + 1 : index;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> drive(labels, next), 180);
     }
 }
