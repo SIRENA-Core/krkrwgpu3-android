@@ -129,7 +129,7 @@ cmake --build "$TEST_BUILD" --target renderer_contract stage_contract
 ## R0 同轮采样
 
 只在空闲测试机上使用。按前文安装已核验两库的 Vulkan 隔离 APK，并写入原版自建脚本。
-以下命令会反复停止和启动测试包，依次测 GLES、SDL_GPU 和软件合成三轮，每次预热 6 秒、采样 60 秒。
+以下命令会反复停止和启动测试包，依次测 GLES、SDL_GPU 和软件合成三轮，每次最多等 30 秒确认实际后端，再预热 6 秒、采样 60 秒。
 传入从 APK 运行库包解出的内核 SHA-256，另行登记 APK 与 SDL3 身份。保持前台，不操作设备。
 用 force-stop 隔离各轮，退出正确性需另测。
 

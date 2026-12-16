@@ -44,14 +44,26 @@ def main():
             device("am", "force-stop", PACKAGE)
             try:
                 device("am", "start", "-W", "-n", PACKAGE + "/probe.RenderTest", *extras)
-                time.sleep(6)
-                pid = device("pidof", PACKAGE + ":krkrsdl3")
-                if not pid.isdigit():
-                    raise SystemExit("Missing isolated engine process")
-                verify(KERNEL, args.kernel_sha256)
-                logs = device("logcat", "-d", "--pid=" + pid, "-s", "SDL/APP")
-                if "Render backend initialized: " + backend not in logs:
+                # Initial runtime extraction can outlast a fixed warm-up delay.
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    try:
+                        pid = device("pidof", PACKAGE + ":krkrsdl3")
+                    except subprocess.CalledProcessError as error:
+                        if error.returncode != 1:
+                            raise
+                        time.sleep(0.5)
+                        continue
+                    if not pid.isdigit():
+                        raise SystemExit("Ambiguous isolated engine process")
+                    logs = device("logcat", "-d", "--pid=" + pid, "-s", "SDL/APP")
+                    if "Render backend initialized: " + backend in logs:
+                        break
+                    time.sleep(0.5)
+                else:
                     raise SystemExit(f"Unverified backend for {group}, discard run")
+                verify(KERNEL, args.kernel_sha256)
+                time.sleep(6)
                 if group == "B" and "KR Vulkan ready: driver=vulkan filter=direct" not in logs:
                     raise SystemExit("Vulkan direct output not confirmed")
                 if group == "G":
