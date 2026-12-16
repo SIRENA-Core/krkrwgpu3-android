@@ -13,6 +13,8 @@ use wgpu::{
 };
 
 unsafe extern "C" {
+    fn probe_current(id: u64) -> bool;
+    fn probe_checkpoint(id: u64, point: i32) -> bool;
     fn probe_log(message: *const std::ffi::c_char);
 }
 
@@ -173,7 +175,7 @@ extern "C" fn probe_create() -> *mut Probe {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn probe_surface(probe: *const Probe, ptr: *mut c_void) -> i32 {
     // SAFETY: SDLThread owns the probe and holds a live ANativeWindow
-    // reference plus a lease until the unconfigured surface is dropped.
+    // reference to the child until the unconfigured surface is dropped.
     let Some(p) = (unsafe { probe.as_ref() }) else {
         return -1;
     };
@@ -210,12 +212,23 @@ unsafe extern "C" fn probe_destroy(probe: *mut Probe) {
     }
 }
 
-// Only accepts the SDLThread-owned image reader, never the Activity window.
-fn present(p: &Probe, window: NonNull<c_void>, width: u32, height: u32) -> Result<(), String> {
+// Only the private reader and owned child layer reach here. The holder's
+// Surface is never passed to Vulkan. Zero identifies the private reader.
+fn revoked(id: u64, point: i32) -> bool {
+    // SAFETY: the callbacks exchange only atomic test state.
+    unsafe { !probe_current(id) || probe_checkpoint(id, point) || !probe_current(id) }
+}
+fn present(
+    p: &Probe,
+    window: NonNull<c_void>,
+    width: u32,
+    height: u32,
+    id: u64,
+) -> Result<(), String> {
     if width == 0 || height == 0 || width.max(height) > p.device.limits().max_texture_dimension_2d {
         return Err("invalid size".into());
     }
-    // SAFETY: the reader is destroyed after this function returns. No UI
+    // SAFETY: the owned native window is released after this function returns. No UI
     // callback can revoke it while configure, present or drop is in flight.
     let surface = unsafe {
         p.instance
@@ -253,20 +266,32 @@ fn present(p: &Probe, window: NonNull<c_void>, width: u32, height: u32) -> Resul
     let blitter = TextureBlitter::new(device, format);
     // Exercise both discarding an acquired frame and reconfiguring with no
     // outstanding image before the consumer sees the final pattern.
-    for pass in 0..2 {
+    for pass in 0..3 {
+        if revoked(id, 0) {
+            return Ok(());
+        }
         let mut attempts = 0;
         let frame = loop {
             use CurrentSurfaceTexture::*;
+            if revoked(id, 0) {
+                return Ok(());
+            }
             attempts += 1;
             match surface.get_current_texture() {
                 Success(f) | Suboptimal(f) => break f,
                 Timeout if attempts < 3 => std::thread::sleep(Duration::from_millis(10)),
-                Outdated if attempts < 3 => surface.configure(device, &config),
+                Outdated if attempts < 3 && !revoked(id, 0) => surface.configure(device, &config),
                 other => return Err(format!("reader acquire {other:?}")),
             }
         };
+        if pass == 2 && revoked(id, 1) {
+            return Ok(());
+        }
         if pass == 0 {
             drop(frame);
+            if revoked(id, 0) {
+                return Ok(());
+            }
             surface.configure(device, &config);
             continue;
         }
@@ -277,16 +302,41 @@ fn present(p: &Probe, window: NonNull<c_void>, width: u32, height: u32) -> Resul
             &p.source.create_view(&Default::default()),
             &frame.texture.create_view(&Default::default()),
         );
+        if revoked(id, 0) {
+            return Ok(());
+        }
         let index = queue
             .submit([encoder.finish()])
             .ok_or("reader submit rejected")?;
+        if revoked(id, if pass == 2 { 3 } else { 0 }) {
+            return Ok(());
+        }
         queue.present(frame);
+        if pass == 2 && revoked(id, 4) {
+            return Ok(());
+        }
         device
             .poll(PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(Duration::from_secs(5)),
             })
             .map_err(|e| format!("{e:?}"))?;
+        if id == 0 {
+            break;
+        }
+        if pass == 1 {
+            log(format!("visible candidate {id}"));
+            std::thread::sleep(Duration::from_millis(if id == 1 { 3000 } else { 550 }));
+            if revoked(id, 0) {
+                return Ok(());
+            }
+            if id == 2 {
+                surface.configure(device, &config);
+                if revoked(id, 2) {
+                    return Ok(());
+                }
+            }
+        }
     }
     drop(surface);
     if p.failed.load(Ordering::Acquire) {
@@ -296,7 +346,13 @@ fn present(p: &Probe, window: NonNull<c_void>, width: u32, height: u32) -> Resul
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn probe_reader(probe: *const Probe, ptr: *mut c_void, w: u32, h: u32) -> i32 {
+unsafe extern "C" fn probe_present(
+    probe: *const Probe,
+    ptr: *mut c_void,
+    w: u32,
+    h: u32,
+    id: u64,
+) -> i32 {
     // SAFETY: borrowed synchronously from the sole SDLThread owner.
     let Some(p) = (unsafe { probe.as_ref() }) else {
         return -1;
@@ -304,10 +360,11 @@ unsafe extern "C" fn probe_reader(probe: *const Probe, ptr: *mut c_void, w: u32,
     let Some(window) = NonNull::new(ptr) else {
         return -1;
     };
-    match present(p, window, w, h) {
-        Ok(()) => 0,
+    match present(p, window, w, h, id) {
+        Ok(()) if !p.failed.load(Ordering::Acquire) => 0,
+        Ok(()) => -3,
         Err(e) => {
-            log(format!("reader result: {e}"));
+            log(format!("output result: {e}"));
             -2
         }
     }

@@ -151,3 +151,8 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
   Res 无变更。[独立验证步骤](tests/session/README.md)
 
 [wgpu 隔离探针](tests/wgpu/README.md) 仅用于本地验证，未开放游戏渲染参数。
+
+R5 探针仅在 API 29 以上使用独立 SurfaceControl 子图层。SDK 的 SDLActivity
+增加受保护的 joinSDLThreadOnDestroy()，默认行为不变，仅测试宿主关闭 UI 等待。
+当前 TYN 无须新增 JNI 或资源。未来如采用该模式须同步 SDLActivity 和子图层
+生命周期、原生引用管理与混淆规则，不能只关闭等待。

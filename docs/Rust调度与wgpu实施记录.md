@@ -105,3 +105,9 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 - 两种调度均通过 [dialogs.py、startup.py](../tests/session/README.md) 四组补验。输入连续确认与取消分别返回字符串和 void，消息框第二按钮返回 1。F1 打开父菜单并选中子项，只触发一次脚本点击。无窗口启动自动退出，宿主销毁中断启动期模态循环且只清理一次。
 - 两组设备 session_contract 通过，新增验证外层消息 A 投递 B，TVPBreathe 执行 B 并投递 E，然后返回执行 C、D，下一轮才收到 E。Rust ON 另复跑 R4 后的九项脚本、三路径十二个触摸点、渲染器和 Stage 契约，均通过。git diff --check 通过。旧宿主、混淆、真实系统文件选择器、后台重试和逐轮计数未覆盖。
 - 测试包均已卸载。未跨仓修改或发布。
+
+### R5 补验 · Activity 销毁同步
+
+- 基于 3638d50。既有阻塞来自直接把宿主 Surface 与交换链绑定。[复现与实现](../tests/wgpu/README.md)改为 API 29+ 独立子图层，撤销输出与 GPU 资源回收分离。没有修改上游 wgpu 或删除等待 GPU 空闲的操作。只变更测试宿主和 SDLActivity 可选等待策略，TYN 同步范围见 README。
+- 同 R5 工具链、设备、驱动与 SDL。探针 SHA-256 2048ab794cb01077e2d14db9ef6e4325479d58e87e0de65ee213dbcf31f9fb2e，Build ID 32797d0cadfb7938dab34fc98a17b06cadef2b04。探针 Debug APK、SDK 双 ABI Release AAR 及资源检查通过，主机 Clippy 与 git diff --check 通过。
+- TB375FC Android 16 真机四次冷启 4/4，十代输出均按序撤销、摘除与回收。取帧后、重配后、提交后和呈现后分别 finish，摘除耗时 0–2 ms，super.onDestroy 耗时依次 2、2、1、1 ms。每轮最后的交换链均留到宿主销毁返回后再延迟 200 ms 释放。屏幕 RGB、离屏 RGBA、两方向 reader 均通过。检查停点间的时序，不宣称驱动内部挂死或跨设备验证通过。无游戏脚本。

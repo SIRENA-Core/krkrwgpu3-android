@@ -685,6 +685,12 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
         }
     }
 
+    // Hosts with independently owned outputs can retire them on SDLThread
+    // without blocking Activity teardown. Preserve the existing SDK default.
+    protected boolean joinSDLThreadOnDestroy() {
+        return true;
+    }
+
     @Override
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
@@ -714,7 +720,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
                 // C SDLmain() thread might have started (mSDLThread.start() called)
                 // while the SDL_Init() might not have been called yet,
                 // and so the previous QUIT event will be discarded by SDL_Init() and app is running, not exiting.
-                engine.join(1000);
+                if (joinSDLThreadOnDestroy()) engine.join(1000);
             } catch(Exception e) {
                 Log.v(TAG, "Problem stopping SDLThread: " + e);
             }

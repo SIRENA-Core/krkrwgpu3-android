@@ -4,7 +4,7 @@
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。是否长期维护两条 Vulkan 路径，等 R8 对照结果再决定。
 
-**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 在 Activity 交换链销毁同步处停止，未满足 R6A 准入。
+**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 已通过独立子图层的 Activity 销毁同步验证。R6A 仍须有实际故障或性能目标。
 
 ## 1. R0 现有能力与实验目标
 
@@ -115,6 +115,8 @@ R2、R3 先保持以下行为，并记录各轮 `Run`、消息、定时器和呈
 [TVPSprite](../cpp/environ/PlatformView.h#L21) 用联合体存放不同类型的纹理，`borrowedTexture` 不能单独证明所有权。[D3D 析构](../cpp/plugins/DrawDeviceD3D/DrawDeviceD3D.cpp#L74)手动解除外部目标别名。C++ 适配器须区分窗口纹理、离屏目标、采样视图与借用关系。Rust 资源表校验会话、设备代际、槽位、槽位代际和类型。释放别名不得销毁原目标，原目标退役后拒绝新引用，等所有相关提交完成再回收。测试窗口先销毁、插件先销毁、读回中销毁、重复释放和槽位复用。
 
 ### 4.2 Surface 与输入
+
+**R5 实测调整**　[隔离探针](../tests/wgpu/README.md)使用 API 29+ 独立 SurfaceControl 子图层。第 2、3 项的直接借用方案仅保留为风险说明。实际交换链使用子图层自有 Surface，父窗口只负责挂载和输入。先撤销代际并脱离父级，SDLThread 独立回收，禁止对 SurfaceHolder 原窗口采用延迟释放策略。旧系统仍使用现有后端。
 
 1. 分别维护会话、输出和设备代际。旋转不自动废弃全部设备纹理。以 SDK [SDLSurface](../android/sdk/java/org/libsdl3/app/SDLSurface.java#L100) 的创建、尺寸改变、暂停及销毁顺序核对原生通知。先模拟连续重建、同地址复用和迟到事件。
 2. 在与销毁互斥的有效期内查询 [SDL 窗口属性](https://wiki.libsdl.org/SDL3/SDL_GetWindowProperties)。使用 `SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER` 取得 `ANativeWindow`，`SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER` 指向 EGLSurface。跨出借用期前用 [ANativeWindow_acquire](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_acquire) 取得额外引用。创建通知、有效尺寸、当前代际和前台条件齐备后才允许取帧。
