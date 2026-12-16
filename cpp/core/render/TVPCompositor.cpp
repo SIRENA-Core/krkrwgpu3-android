@@ -5,6 +5,7 @@
 #endif
 
 #include "TVPCompositor.h"
+#include "SceneTrace.h"
 #include "krkrsdl3_stage.h"
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Presenter.h"

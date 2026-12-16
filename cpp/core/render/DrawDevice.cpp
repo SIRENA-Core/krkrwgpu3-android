@@ -12,6 +12,7 @@
 #include "tjsCommHead.h"
 
 #include "DrawDevice.h"
+#include "SceneTrace.h"
 #include "TVPMsg.h"
 #include "LayerManager.h"
 #include "WindowIntf.h"
@@ -574,7 +575,7 @@ void tTVPBasicDrawDevice::Update()
     if (Manager)
     {
         const tjs_uint64 begin = TVPGetRoughTickCount();
-        Manager->UpdateToDrawDevice();
+        KR_SCENE_TIME(compose, Manager->UpdateToDrawDevice());
         if (TVPSettings.renderer != "opengl")
             TVPSoftwareUploadStats.composeMs += TVPGetRoughTickCount() - begin;
     }
@@ -603,7 +604,7 @@ void tTVPBasicDrawDevice::Show()
                         if (fullUpload)
                             updateRect = tTVPRect(0, 0, buf->GetWidth(), buf->GetHeight());
                         const tjs_uint64 begin = TVPGetRoughTickCount();
-                        form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                        KR_SCENE_TIME(upload, form->UpdateDrawBuffer(buf->GetTexture(), updateRect));
                         auto& stats = TVPSoftwareUploadStats;
                         ++stats.uploads;
                         stats.uploadMs += TVPGetRoughTickCount() - begin;
@@ -621,7 +622,7 @@ void tTVPBasicDrawDevice::Show()
                 }
                 else if (hasDirtyRect)
                 {
-                    form->UpdateDrawBuffer(buf->GetTexture(), updateRect);
+                    KR_SCENE_TIME(upload, form->UpdateDrawBuffer(buf->GetTexture(), updateRect));
                 }
             }
         }

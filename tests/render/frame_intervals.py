@@ -16,11 +16,11 @@ def shell(serial, *args):
     ).strip()
 
 
-def find_layer(serial):
+def find_layer(serial, surface=SURFACE):
     layers = shell(serial, "dumpsys", "SurfaceFlinger", "--list").splitlines()
     matches = []
     for line in layers:
-        if SURFACE not in line or "(BLAST)" not in line:
+        if surface not in line or "(BLAST)" not in line:
             continue
         name = line.removeprefix("RequestedLayerState{").split(" parentId=")[0]
         matches.append(name)
@@ -50,19 +50,23 @@ def main():
     args = parser.parse_args()
     if args.seconds < 2:
         parser.error("Use at least two seconds")
-    layer = find_layer(args.serial)
-    previous = sample(args.serial, layer)
+    measure(args.serial, args.seconds)
+
+
+def measure(serial, seconds, surface=SURFACE):
+    layer = find_layer(serial, surface)
+    previous = sample(serial, layer)
     start = max(previous)
     frames = set()
-    deadline = time.monotonic() + args.seconds
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         time.sleep(min(1, max(0, deadline - time.monotonic())))
-        current = sample(args.serial, layer)
+        current = sample(serial, layer)
         if not previous.intersection(current):
             raise SystemExit("Frame history lost or replaced. Discard this run.")
         frames.update(t for t in current if t > start)
         previous = current
-    if find_layer(args.serial) != layer or len(frames) < 2:
+    if find_layer(serial, surface) != layer or len(frames) < 2:
         raise SystemExit("Surface changed or insufficient frames. Discard this run.")
     times = sorted(frames)
     gaps = sorted((b - a) / 1e6 for a, b in zip(times, times[1:]))

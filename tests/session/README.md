@@ -73,3 +73,25 @@ SDL_GPU Vulkan 直出和 CAS。每组按 Home 再恢复原任务十次。检查�
 一次脚本启动、Surface 销毁与重建、真实驱动和滤镜。前台恢复命令返回一秒后开始
 检查日志与画面。原始 RGBA/RGBX 截图只在内存采样红块、蓝块和背景，每通道允许
 误差 5。检查点不能排除更短的黑闪或证明动画持续更新，也不验证滤镜锐化效果。
+
+## 隔离场景计时
+
+另用空白的测试安装。按上面的契约构建配置加上 `-DKR_SCENE_TRACE=ON`，
+重新构建、打包两库并组装调试宿主。该开关由 tests/render/contracts.cmake
+注入，仅限单 SDLThread、无模态重入的 Android 场景。用自建脚本或获准使用的
+样本副本填充私有 files/fixture，另建空 savedata，不复制原档。不要同时运行
+会写入 startup.tjs 的其他测试。设定 ANDROID_SERIAL 后从仓库根目录执行
+
+```sh
+adb shell am start -W -n org.tvp.sessiontest/.Probe --es renderer vulkan
+# 到达目标场景、确认实际后端后
+python3 -B tests/session/scene.py --seconds 10
+```
+
+重复时先停止测试进程，保持场景、显示和滤镜条件相同。结束后卸载测试宿主。
+帧间隔来自 SurfaceFlinger 的同一 BLAST 层。KRScene 统计使用该时窗内完整的
+约一秒周期，单位为微秒，按实际提交调用次数折算毫秒。两组帧数不必相等。
+run 包含图层更新 compose 和窗口更新 upload，cpu 仅为 compose 的当前线程
+CPU 时间。mirror、bytes 仅计 Vulkan 后端请求 SDL_UpdateTexture 的时间和
+字节数，可能包含其他纹理。begin 仅计 Vulkan，draw 含钩子，present 为呈现
+调用耗时。各项有包含关系，不能直接加总，也不代表 GPU 执行时间。

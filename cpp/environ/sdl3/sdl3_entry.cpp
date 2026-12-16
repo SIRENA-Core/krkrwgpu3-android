@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "EngineSession.h"
+#include "SceneTrace.h"
 #include "OutputSnapshot.h"
 #include "TVPApplication.h"
 #include "RenderManager.h"
@@ -535,7 +536,7 @@ SDL_AppResult krkrsdl3::TickEngine()
     // Let the normal termination path run even while presentation is suspended.
     if (::Application->IsTarminate())
     {
-        ::Application->Run();
+        KR_SCENE_TIME(run, ::Application->Run());
         return SDL_APP_SUCCESS;
     }
     if (presenting)
@@ -569,7 +570,7 @@ SDL_AppResult krkrsdl3::TickEngine()
 
     if (!failedPresents)
     {
-        ::Application->Run();
+        KR_SCENE_TIME(run, ::Application->Run());
         // Run may enter a nested modal event loop and lose the surface.
         if (outputFailed)
             return SDL_APP_FAILURE;
@@ -604,10 +605,10 @@ SDL_AppResult krkrsdl3::TickEngine()
             SDL_Delay(1);
             return SDL_APP_CONTINUE;
         }
-        if (!krkrsdl3::vk::Begin(RW, RH))
+        if (!KR_SCENE_TIME(begin, krkrsdl3::vk::Begin(RW, RH)))
             return RetryPresent("Vulkan begin");
-        krkrsdl3::TVPRenderOnce(RW, RH);
-        if (!krkrsdl3::vk::Present())
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
+        if (!KR_SCENE_TIME(present, krkrsdl3::vk::Present()))
             return RetryPresent("Vulkan present");
         lastPresent = SDL_GetTicks();
     }
@@ -644,8 +645,8 @@ SDL_AppResult krkrsdl3::TickEngine()
         }
 
         const Uint64 presentBegin = SDL_GetTicks();
-        krkrsdl3::TVPRenderOnce(RW, RH);
-        if (!SDL_GL_SwapWindow(tvp_window))
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
+        if (!KR_SCENE_TIME(present, SDL_GL_SwapWindow(tvp_window)))
             return RetryPresent("SDL_GL_SwapWindow");
         lastGLPresent = SDL_GetTicks();
         presentMs += lastGLPresent - presentBegin;
@@ -705,9 +706,9 @@ SDL_AppResult krkrsdl3::TickEngine()
         SDL_SetRenderDrawColor(tvp_renderer, 0, 0, 0, 0);
         SDL_RenderClear(tvp_renderer);
         // 合成器完成渲染
-        krkrsdl3::TVPRenderOnce(RW, RH);
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
         // 渲染
-        if (!SDL_RenderPresent(tvp_renderer))
+        if (!KR_SCENE_TIME(present, SDL_RenderPresent(tvp_renderer)))
             return RetryPresent("SDL_RenderPresent");
         lastSoftwarePresent = SDL_GetTicks();
         presentMs += SDL_GetTicks() - presentBegin;
@@ -723,6 +724,9 @@ SDL_AppResult krkrsdl3::TickEngine()
             skippedPresents = 0;
         }
     }
+#ifdef KR_SCENE_TRACE
+    kr_scene::Flush();
+#endif
     displayed = {generation, size, drawable};
     if (auto sprite = KRKR_Get_Current_Sprite())
     {

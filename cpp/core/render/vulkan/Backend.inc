@@ -71,7 +71,10 @@ public:
             std::memcpy(dst + size_t(y+i) * stride + x * 4, src + size_t(i) * pitch, dw * 4);
         UnlockTarget(handle);
         SDL_Rect rect{x, y, dw, dh};
-        if (!SDL_UpdateTexture(it->second, &rect, src, pitch))
+#ifdef KR_SCENE_TRACE
+        kr_scene::stats.mirrorBytes += int64_t(dw) * dh * 4;
+#endif
+        if (!KR_SCENE_TIME(mirror, SDL_UpdateTexture(it->second, &rect, src, pitch)))
             vk::Failed();
     }
 
