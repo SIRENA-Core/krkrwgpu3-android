@@ -19,8 +19,11 @@ public final class Probe extends SDLActivity {
     private static native void endOutput(long generation);
     private static native int checkpoint();
     private static native void activityGone();
+    private static native void fallbackReady();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private Runnable detach;
+    private boolean fallback;
     private int completed;
     private int finishAt;
 
@@ -36,12 +39,14 @@ public final class Probe extends SDLActivity {
 
     @Override
     protected boolean joinSDLThreadOnDestroy() {
-        return false;
+        return fallback;
     }
 
     @Override
     protected SDLSurface createSDLSurface(Context context) {
         return new SDLSurface(context) {
+            { detach = this::revoke; }
+
             private long generation;
             private SurfaceControl child;
             private int width, height;
@@ -64,7 +69,7 @@ public final class Probe extends SDLActivity {
             public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
                 if (w != width || h != height || w <= 0 || h <= 0) revoke();
                 super.surfaceChanged(holder, format, w, h);
-                if (child != null || !mIsSurfaceReady || w <= 0 || h <= 0) return;
+                if (fallback || child != null || !mIsSurfaceReady || w <= 0 || h <= 0) return;
                 width = w;
                 height = h;
                 child = new SurfaceControl.Builder().setName("R5 Vulkan")
@@ -94,6 +99,12 @@ public final class Probe extends SDLActivity {
     private void advance() {
         if (isFinishing() || isDestroyed()) return;
         int phase = checkpoint();
+        if (phase == -1) {
+            fallback = true;
+            detach.run();
+            fallbackReady();
+            return;
+        }
         if (phase > completed) {
             completed = phase;
             if (phase == finishAt) {
@@ -109,7 +120,7 @@ public final class Probe extends SDLActivity {
     @Override
     protected void onCreate(Bundle state) {
         finishAt = getIntent().getIntExtra("finishAt", 4);
-        if (finishAt < 1 || finishAt > 4) finishAt = 4;
+        if (finishAt < 1 || finishAt > 9) finishAt = 4;
         super.onCreate(state);
         if (mBrokenLibraries || mSurface == null) return;
         ui.postDelayed(this::advance, 100);

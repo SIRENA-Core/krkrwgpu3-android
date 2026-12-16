@@ -19,7 +19,7 @@ def shell(*args):
     return adb("shell", "-T", shlex.join(args))
 
 
-def check_screen():
+def check_screen(stop):
     # Inspect four RGB triples in memory. Never persist screenshots.
     if PACKAGE not in shell("dumpsys", "activity", "top", "-s"):
         raise SystemExit("probe no longer active")
@@ -29,6 +29,8 @@ def check_screen():
     if fmt not in (1, 2) or start not in (12, 16):
         raise SystemExit("requires raw RGBA or RGBX screencap")
     expected = ((255, 0, 0), (0, 128, 0), (0, 0, 0), (0, 0, 255))
+    if stop > 4:
+        expected = ((255, 0, 255) if stop != 6 else (0, 255, 255),) * 4
     for i, rgb in enumerate(expected):
         x, y = (1 + 2 * (i % 2)) * w // 4, (1 + 2 * (i // 2)) * h // 4
         offset = start + 4 * (y * w + x)
@@ -43,6 +45,7 @@ def run(stop):
     if not pid.isdigit():
         raise SystemExit("missing probe process")
     deadline = time.monotonic() + 25
+    visible = "visible candidate 1" if stop <= 4 else ("visible software" if stop == 6 else "visible GLES")
     screen = False
     while True:
         logs = shell("logcat", "-d", "--pid=" + pid, "-s", "SurfaceProbe", "SDL",
@@ -51,15 +54,33 @@ def run(stop):
                         "failed", "ANR in"):
             if failure in logs:
                 raise SystemExit(f"probe {stop} failed with {failure}")
-        if not screen and "visible candidate 1" in logs:
+        if not screen and visible in logs:
             time.sleep(0.3)
-            check_screen()
+            check_screen(stop)
             screen = True
         if "SDLActivity thread ends" in logs:
             break
         if time.monotonic() >= deadline:
             raise SystemExit("probe did not finish")
         time.sleep(0.25)
+    if not screen:
+        raise SystemExit("no screen verification")
+    if stop > 4:
+        reason = {7: "adapter unavailable", 8: "device rejected", 9: "configuration rejected"}
+        markers = [reason.get(stop, "startup shader rejected"), "output closed", "detach 1",
+                   "output retired", "Vulkan window released", "trying GLES"]
+        if stop == 6:
+            markers.extend(["injected GLES rejection", "trying software"])
+        markers.extend([visible, "fallback passed", "Finished main function"])
+        position = 0
+        for marker in markers:
+            if logs.count(marker) != 1:
+                raise SystemExit(f"unexpected count for {marker}")
+            position = logs.index(marker, position) + len(marker)
+        if "visible candidate" in logs:
+            raise SystemExit("preflight presented to the window")
+        print(f"case {stop}: {visible} fallback passed", flush=True)
+        return
     for marker, count in (("backend: Vulkan", 1), ("offscreen passed", 1),
                           ("invalid size", 2), ("reader passed", 1), ("surface passed", stop),
                           ("output closed", stop), ("output retired", stop), ("rebuild passed", 1),
@@ -89,7 +110,7 @@ if __name__ == "__main__":
     if "Success" not in adb("install", str(APK)):
         raise SystemExit("installation failed")
     try:
-        for stop in (1, 2, 3, 4):
+        for stop in (7, 8, 9, 5, 6, 1, 2, 3, 4):
             run(stop)
     finally:
         adb("uninstall", PACKAGE)

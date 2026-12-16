@@ -13,7 +13,7 @@ bash tests/wgpu/build.sh
 python3 -B tests/wgpu/check.py --isolated
 ```
 
-检查脚本拒绝已有同名包。临时安装后冷启四次，每次检查独立 PID 的日志，最后卸载。
+检查脚本拒绝已有同名包。临时安装后冷启九次，每次检查独立 PID 的日志，最后卸载。
 测试时显示四象限色块，不启动游戏。分三层验证。
 
 1. 仅启用 Vulkan、std、WGSL，使用 wgpu 自带 TextureBlitter。注入非法着色器并检查
@@ -28,6 +28,24 @@ python3 -B tests/wgpu/check.py --isolated
    挂载独立的缓冲图层。每代从该图层构造 Surface，ANativeWindow_fromSurface 取得原生引用，
    JNI 全局引用保留 Java 包装。wgpu 从不访问 SurfaceHolder 的 Surface。脚本仅在探针
    前台时通过 adb 原始 RGBA/RGBX 截图在内存检查四象限 RGB，容差 4，不保存截图。
+
+## 启动回退
+
+测试宿主的 finishAt 参数 1–4 选择销毁停点，5–9 选择启动故障。故障仅在首次
+请求呈现前允许回退。wgpu 先释放交换链，UI 摘掉子图层，SDLThread 收回独立窗口
+引用、设备、Vulkan 窗口，再创建 GLES 窗口。每条路径至多一次。检查脚本核对唯一
+日志序列和真实屏幕颜色。回退成功仍记为 wgpu 路径未启动。
+
+| 参数 | 注入 | 预期 |
+| --- | --- | --- |
+| 5 | 配置后创建非法 WGSL | GLES 品红 |
+| 6 | 同 5，另拒绝 GLES 上下文 | 销毁上下文，重建普通 SDL 窗口，软件合成路径青色 |
+| 7 | 清空可枚举后端 | GLES 品红 |
+| 8 | 请求不可能的二维纹理上限 | GLES 品红 |
+| 9 | 配置预检输入超限宽度 | GLES 品红 |
+
+软件路径与内核一致，SDL 呈现器可使用硬件。测试只验证启动和呈现资源，
+不启动脚本或测试混合，不处理 panic 后回退。
 
 ## 销毁同步
 

@@ -11,6 +11,6 @@ compiler=("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-andro
 "${compiler[0]}" -std=c++17 -O2 -fPIC -shared -static-libstdc++ -I../../cpp/environ \
     -I"$SDL_PREFIX/include" probe.cpp -L"$jni" -lSDL3 -lm \
     "$PROBE_BUILD/cargo/aarch64-linux-android/release/libkr_surface_probe.a" \
-    -Wl,--build-id=sha1 -lmediandk -landroid -llog -ldl -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
+    -Wl,--build-id=sha1 -lGLESv3 -lmediandk -landroid -llog -ldl -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
     -o "$jni/libsurfaceprobe.so"
 ../../android/gradlew -p host assembleDebug --no-daemon

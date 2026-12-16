@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <jni.h>
+#include <GLES3/gl3.h>
 #include <android/hardware_buffer.h>
 #include <media/NdkImageReader.h>
 #include <memory>
@@ -46,6 +47,7 @@ std::atomic<bool> gone{false};
 uint64_t serial = 0;
 bool stopped = false;
 int finishAt = 4;
+bool started = false;
 
 bool Take(Output& output)
 {
@@ -193,9 +195,80 @@ static bool CheckReader(Probe* probe, int w, int h)
     return false;
 }
 
+extern "C" void probe_started()
+{
+    started = true;
+}
+
+extern "C" int32_t probe_case()
+{
+    return finishAt;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgputest_Probe_fallbackReady(JNIEnv*, jclass)
+{
+    phase.store(-2);
+}
+
+// Exercise the same one-way startup order as the engine. No script runs and
+// no frame has been presented on the child when validation rejects it.
+static bool Fallback(bool rejectGL)
+{
+    probe_log("trying GLES");
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_Window* window = SDL_CreateWindow("GLES", 1280, 720, SDL_WINDOW_OPENGL);
+    SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
+    bool ready = context && SDL_GL_MakeCurrent(window, context);
+    if (ready && rejectGL)
+    {
+        probe_log("injected GLES rejection");
+        ready = false;
+    }
+    if (ready)
+    {
+        glClearColor(1, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ready = glGetError() == GL_NO_ERROR && SDL_GL_SwapWindow(window);
+    }
+    SDL_Renderer* renderer = nullptr;
+    if (!ready)
+    {
+        if (context)
+            SDL_GL_DestroyContext(context);
+        context = nullptr;
+        if (window)
+            SDL_DestroyWindow(window);
+        probe_log("trying software");
+        window = SDL_CreateWindow("Software", 1280, 720, SDL_WINDOW_RESIZABLE);
+        renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
+        ready = renderer && SDL_SetRenderDrawColor(renderer, 0, 255, 255, 255) &&
+                SDL_RenderClear(renderer) && SDL_RenderPresent(renderer);
+    }
+    if (ready)
+    {
+        probe_log(renderer ? "visible software" : "visible GLES");
+        const auto end = SDL_GetTicks() + 3000;
+        while (SDL_GetTicks() < end)
+        {
+            SDL_Event event;
+            if (SDL_WaitEventTimeout(&event, 20) && event.type == SDL_EVENT_QUIT)
+                break;
+        }
+    }
+    if (renderer)
+        SDL_DestroyRenderer(renderer);
+    if (context)
+        SDL_GL_DestroyContext(context);
+    if (window)
+        SDL_DestroyWindow(window);
+    return ready;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc == 2 && argv[1][0] >= '1' && argv[1][0] <= '4')
+    if (argc == 2 && argv[1][0] >= '1' && argv[1][0] <= '9')
         finishAt = argv[1][0] - '0';
     __android_log_print(ANDROID_LOG_INFO, "SurfaceProbe", "finish phase %d", finishAt);
     if (!SDL_Init(SDL_INIT_VIDEO))
@@ -205,21 +278,17 @@ int main(int argc, char** argv)
     }
     SDL_Window* window =
         SDL_CreateWindow("SurfaceProbe", 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-    if (!window)
-    {
-        probe_log(SDL_GetError());
-        SDL_Quit();
-        return 2;
-    }
-    // Adapter discovery, device work and readback are outside the lease.
-    auto* probe = probe_create();
-    if (probe)
-        probe_log("offscreen passed");
+    auto* probe = window ? probe_create() : nullptr;
     const bool verified = probe && CheckReader(probe, 128, 64) && CheckReader(probe, 64, 128);
-    probe_log(verified ? "reader passed" : "reader failed");
+    if (probe)
+    {
+        probe_log("offscreen passed");
+        probe_log(verified ? "reader passed" : "reader failed");
+    }
+    bool rejected = false;
     unsigned checked = 0;
     auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-    bool running = probe != nullptr;
+    bool running = true;
     Output output{};
     while (running)
     {
@@ -233,11 +302,20 @@ int main(int argc, char** argv)
         {
             if (probe_current(output.id))
             {
-                int result = probe_surface(probe, output.window);
+                int result = verified ? probe_surface(probe, output.window) : -1;
                 if (!result && probe_current(output.id))
                     result =
                         probe_present(probe, output.window, output.width, output.height, output.id);
-                if (result || probe_current(output.id))
+                if (result && !started && probe_current(output.id))
+                {
+                    running = false;
+                    phase.store(-1);
+                    const auto until = SDL_GetTicks() + 3000;
+                    while (phase.load() != -2 && SDL_GetTicks() < until)
+                        SDL_Delay(5);
+                    rejected = phase.load() == -2 && !probe_current(output.id);
+                }
+                else if (result || probe_current(output.id))
                 {
                     probe_log("surface failed");
                     running = false;
@@ -259,7 +337,16 @@ int main(int argc, char** argv)
     while (Take(output))
         Release(env, output);
     probe_destroy(probe);
-    SDL_DestroyWindow(window);
+    if (window)
+        SDL_DestroyWindow(window);
+    if (rejected)
+    {
+        probe_log("Vulkan window released");
+        const bool ready = Fallback(finishAt == 6);
+        SDL_Quit();
+        probe_log(ready ? "fallback passed" : "fallback failed");
+        return ready ? 0 : 4;
+    }
     SDL_Quit();
     probe_log(checked == unsigned(finishAt) ? "rebuild passed" : "rebuild failed");
     return verified && checked == unsigned(finishAt) ? 0 : 3;

@@ -111,3 +111,9 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 - 基于 3638d50。既有阻塞来自直接把宿主 Surface 与交换链绑定。[复现与实现](../tests/wgpu/README.md)改为 API 29+ 独立子图层，撤销输出与 GPU 资源回收分离。没有修改上游 wgpu 或删除等待 GPU 空闲的操作。只变更测试宿主和 SDLActivity 可选等待策略，TYN 同步范围见 README。
 - 同 R5 工具链、设备、驱动与 SDL。探针 SHA-256 2048ab794cb01077e2d14db9ef6e4325479d58e87e0de65ee213dbcf31f9fb2e，Build ID 32797d0cadfb7938dab34fc98a17b06cadef2b04。探针 Debug APK、SDK 双 ABI Release AAR 及资源检查通过，主机 Clippy 与 git diff --check 通过。
 - TB375FC Android 16 真机四次冷启 4/4，十代输出均按序撤销、摘除与回收。取帧后、重配后、提交后和呈现后分别 finish，摘除耗时 0–2 ms，super.onDestroy 耗时依次 2、2、1、1 ms。每轮最后的交换链均留到宿主销毁返回后再延迟 200 ms 释放。屏幕 RGB、离屏 RGBA、两方向 reader 均通过。检查停点间的时序，不宣称驱动内部挂死或跨设备验证通过。无游戏脚本。
+
+### R5 补验 · 启动失败与单向回退
+
+- 基于 88f695b。测试层注入无适配器、设备限额超限、配置预检超限、已配置交换链后 WGSL 验证失败、再叠加 GLES 拒绝。首次呈现请求后关闭回退。按序解绑子图层、收回引用、销毁 Vulkan 窗口再创建新路径。新依赖 libGLESv3 仅用于独立测试 APK。
+- 同一平板与工具链，SDL 同 R5，探针 SHA-256 bdfe9014126aa1412e6c276962a43ec008b296858bbce32ac71d66c77bfa535b，Build ID be26a63d87d01eb6ba7909d65d4b05a7a8a445a6。Debug APK 与 Rust Release 构建通过，Clippy、差异、arm64 LOAD 0x4000、JNI 导出检查通过。
+- [check.py](../tests/wgpu/check.py) 冷启 9/9。四种失败各一次回退 GLES，额外拒绝 GLES 时一次回退软件，四个象限均读到预期品红或青色。另四次销毁路径重跑通过，十代输出摘除 0–2 ms，宿主销毁 1–2 ms。没有启动游戏、没有改变默认后端。仍缺多设备、驱动内部失效、长期资源压力验证。

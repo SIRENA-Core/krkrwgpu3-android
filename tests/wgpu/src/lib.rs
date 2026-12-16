@@ -13,6 +13,8 @@ use wgpu::{
 };
 
 unsafe extern "C" {
+    fn probe_started();
+    fn probe_case() -> i32;
     fn probe_current(id: u64) -> bool;
     fn probe_checkpoint(id: u64, point: i32) -> bool;
     fn probe_log(message: *const std::ffi::c_char);
@@ -27,9 +29,26 @@ fn log(message: String) {
     }
 }
 
+fn scenario() -> i32 {
+    // SAFETY: only SDLThread reads its own test selector.
+    unsafe { probe_case() }
+}
+
+fn reject_shader(device: &Device) -> bool {
+    let invalid = device.push_error_scope(ErrorFilter::Validation);
+    let _ = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("intentional invalid shader"),
+        source: ShaderSource::Wgsl("invalid shader".into()),
+    });
+    block_on(invalid.pop()).is_some()
+}
+
 fn check(instance: Instance, adapter: Adapter) -> Result<Probe, String> {
-    let (device, queue) =
-        block_on(adapter.request_device(&Default::default())).map_err(|e| e.to_string())?;
+    let mut desc = DeviceDescriptor::default();
+    if scenario() == 8 {
+        desc.required_limits.max_texture_dimension_2d = u32::MAX;
+    }
+    let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|_| "device rejected")?;
     let failed = Arc::new(AtomicBool::new(false));
     let errors = failed.clone();
     device.on_uncaptured_error(Arc::new(move |err: Error| {
@@ -43,14 +62,7 @@ fn check(instance: Instance, adapter: Adapter) -> Result<Probe, String> {
             log(format!("device lost {reason:?}"));
         }
     });
-    // Inject a shader failure before any Surface exists. It must be scoped,
-    // and the subsequent valid offscreen pipeline must still work.
-    let invalid = device.push_error_scope(ErrorFilter::Validation);
-    let _ = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("intentional invalid shader"),
-        source: ShaderSource::Wgsl("invalid shader".into()),
-    });
-    if block_on(invalid.pop()).is_none() {
+    if !reject_shader(&device) {
         return Err("invalid shader accepted".into());
     }
     let scope = device.push_error_scope(ErrorFilter::Validation);
@@ -150,11 +162,15 @@ struct Probe {
 #[unsafe(no_mangle)]
 extern "C" fn probe_create() -> *mut Probe {
     let instance = Instance::new(InstanceDescriptor {
-        backends: Backends::VULKAN,
+        backends: if scenario() == 7 {
+            Backends::empty()
+        } else {
+            Backends::VULKAN
+        },
         ..InstanceDescriptor::new_without_display_handle()
     });
     let result = block_on(instance.request_adapter(&Default::default()))
-        .map_err(|e| e.to_string())
+        .map_err(|_| "adapter unavailable".to_string())
         .and_then(|adapter| {
             log(format!(
                 "adapter {:?}, max2d {}",
@@ -166,7 +182,7 @@ extern "C" fn probe_create() -> *mut Probe {
     match result {
         Ok(probe) => Box::into_raw(Box::new(probe)),
         Err(e) => {
-            log(format!("probe failed {e}"));
+            log(format!("startup error: {e}"));
             std::ptr::null_mut()
         }
     }
@@ -225,8 +241,18 @@ fn present(
     height: u32,
     id: u64,
 ) -> Result<(), String> {
+    let width = if id != 0 && scenario() == 9 {
+        u32::MAX
+    } else {
+        width
+    };
     if width == 0 || height == 0 || width.max(height) > p.device.limits().max_texture_dimension_2d {
-        return Err("invalid size".into());
+        return Err(if id == 0 {
+            "invalid size"
+        } else {
+            "configuration rejected"
+        }
+        .into());
     }
     // SAFETY: the owned native window is released after this function returns. No UI
     // callback can revoke it while configure, present or drop is in flight.
@@ -263,6 +289,12 @@ fn present(
     if let Some(error) = block_on(scope.pop()) {
         return Err(error.to_string());
     }
+    if id != 0 && matches!(scenario(), 5 | 6) {
+        if reject_shader(device) {
+            return Err("startup shader rejected".into());
+        }
+        return Err("invalid shader accepted".into());
+    }
     let blitter = TextureBlitter::new(device, format);
     // Exercise both discarding an acquired frame and reconfiguring with no
     // outstanding image before the consumer sees the final pattern.
@@ -281,7 +313,7 @@ fn present(
                 Success(f) | Suboptimal(f) => break f,
                 Timeout if attempts < 3 => std::thread::sleep(Duration::from_millis(10)),
                 Outdated if attempts < 3 && !revoked(id, 0) => surface.configure(device, &config),
-                other => return Err(format!("reader acquire {other:?}")),
+                other => return Err(format!("output acquire {other:?}")),
             }
         };
         if pass == 2 && revoked(id, 1) {
@@ -307,9 +339,15 @@ fn present(
         }
         let index = queue
             .submit([encoder.finish()])
-            .ok_or("reader submit rejected")?;
+            .ok_or("output submit rejected")?;
         if revoked(id, if pass == 2 { 3 } else { 0 }) {
             return Ok(());
+        }
+        if id != 0 {
+            // SAFETY: SDLThread owns the one-way startup flag.
+            unsafe {
+                probe_started();
+            }
         }
         queue.present(frame);
         if pass == 2 && revoked(id, 4) {
