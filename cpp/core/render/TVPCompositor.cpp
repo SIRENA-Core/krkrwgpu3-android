@@ -910,6 +910,9 @@ public:
                   float opacity,
                   const float* colorModulation = nullptr) override
     {
+#ifdef KR_SCENE_TRACE
+        kr_scene::Timer timer{kr_scene::stats.mesh};
+#endif
         if (SkipDraw || !CurrentTarget || !vertices || !indices || vertexCount <= 0 ||
             indexCount <= 0)
             return;
@@ -1051,6 +1054,9 @@ public:
                        float u1 = 1.0f,
                        float v1 = 1.0f) override
     {
+#ifdef KR_SCENE_TRACE
+        kr_scene::Timer timer{kr_scene::stats.rect};
+#endif
         if (!CurrentTarget || w <= 0.0f || h <= 0.0f)
             return;
         Texture* texture = FindTexture(handle);
@@ -1995,6 +2001,9 @@ public:
                   float opacity,
                   const float* colorModulation = nullptr) override
     {
+#ifdef KR_SCENE_TRACE
+        kr_scene::Timer timer{kr_scene::stats.mesh};
+#endif
         if (SkipDraw || !CurrentTarget || !vertices || !indices || vertexCount <= 0 ||
             indexCount <= 0)
             return;
@@ -2125,6 +2134,9 @@ public:
                        float u1 = 1.0f,
                        float v1 = 1.0f) override
     {
+#ifdef KR_SCENE_TRACE
+        kr_scene::Timer timer{kr_scene::stats.rect};
+#endif
         if (!CurrentTarget || !handle)
             return;
         Texture* texture = FindTexture(handle);

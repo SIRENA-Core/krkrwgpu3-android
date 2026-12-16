@@ -20,7 +20,7 @@ struct Counter
 struct Period
 {
     Clock::time_point start = Clock::now();
-    Counter run, compose, upload, mirror, begin, draw, present;
+    Counter run, compose, before, layers, mesh, rect, upload, mirror, begin, draw, present;
     int64_t mirrorBytes = 0;
 };
 inline thread_local Period stats;
@@ -46,6 +46,23 @@ struct Timer
     }
 };
 
+// Compare one successful output-generation change with the prior displayed frame.
+// Include only work within this tick, even after a long pause between ticks.
+inline void FirstFrame(const Period& initial)
+{
+    const auto& s = stats;
+    auto delta = [](const Counter& a, const Counter& b)
+    { return static_cast<long long>((a.wall - b.wall) / 1000); };
+    __android_log_print(ANDROID_LOG_INFO, "KRFirst",
+                        "run=%lld compose=%lld before=%lld layers=%lld upload=%lld "
+                        "mesh=%lld rect=%lld begin=%lld draw=%lld present=%lld",
+                        delta(s.run, initial.run), delta(s.compose, initial.compose),
+                        delta(s.before, initial.before), delta(s.layers, initial.layers),
+                        delta(s.upload, initial.upload), delta(s.mesh, initial.mesh),
+                        delta(s.rect, initial.rect), delta(s.begin, initial.begin),
+                        delta(s.draw, initial.draw), delta(s.present, initial.present));
+}
+
 // Inclusive totals. Run contains compose and upload, upload contains mirror.
 // This trace is for the single non-modal SDLThread test workload only.
 inline void Flush()
@@ -56,13 +73,16 @@ inline void Flush()
         return;
     __android_log_print(ANDROID_LOG_INFO, "KRScene",
                         "us=%lld frames=%u run=%lld compose=%lld cpu=%lld updates=%u "
-                        "upload=%lld mirror=%lld bytes=%lld begin=%lld draw=%lld present=%lld",
+                        "upload=%lld mirror=%lld bytes=%lld begin=%lld draw=%lld present=%lld "
+                        "before=%lld layers=%lld mesh=%lld rect=%lld",
                         (long long)us.count(), s.present.calls, (long long)s.run.wall / 1000,
                         (long long)s.compose.wall / 1000, (long long)s.compose.cpu / 1000,
                         s.upload.calls, (long long)s.upload.wall / 1000,
                         (long long)s.mirror.wall / 1000, (long long)s.mirrorBytes,
                         (long long)s.begin.wall / 1000, (long long)s.draw.wall / 1000,
-                        (long long)s.present.wall / 1000);
+                        (long long)s.present.wall / 1000, (long long)s.before.wall / 1000,
+                        (long long)s.layers.wall / 1000, (long long)s.mesh.wall / 1000,
+                        (long long)s.rect.wall / 1000);
     s = Period{};
 }
 } // namespace kr_scene

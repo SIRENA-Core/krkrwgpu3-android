@@ -95,3 +95,25 @@ run 包含图层更新 compose 和窗口更新 upload，cpu 仅为 compose 的�
 CPU 时间。mirror、bytes 仅计 Vulkan 后端请求 SDL_UpdateTexture 的时间和
 字节数，可能包含其他纹理。begin 仅计 Vulkan，draw 含钩子，present 为呈现
 调用耗时。各项有包含关系，不能直接加总，也不代表 GPU 执行时间。
+
+## 恢复时的短暂黑帧
+
+只在空闲、横屏、无敏感通知的专用测试机使用。按上节启动时追加
+`--ez traceResume true`。选择中央非黑的静态图和动画页，分别执行
+
+```sh
+python3 -B tests/session/flash.py --isolated --cycles 3
+adb logcat -d --pid="$(adb shell pidof org.tvp.sessiontest)" -s KRResume KRFirst
+```
+
+每轮 Home 后回到同一进程并检查 Surface 销毁与重建。需 adb、ffmpeg 及支持
+screenrecord 原始 H.264 输出的设备。5 秒全屏录制仅在内存中处理，统计整屏和
+中央半宽半高内至少 98% 灰度不超过 8 的解码帧。包含桌面和系统切换动画，不能
+把帧数换算成毫秒。结束时仍在游戏前台，测试后停止并卸载独立宿主。
+
+KRResume 在再次 onResume 返回后对 SDL SurfaceView 异步 PixelCopy 约 1.5 秒。
+first 和 firstLit 是第一次成功、第一次中央有内容的回调延迟（毫秒），-1 表示
+未观测到。empty 为暂时无数据，invalid 含 Surface 未就绪，dark 才是读到近黑。
+KRFirst 是测试内核输出代际改变后首次成功呈现所在 tick 的耗时（微秒），
+不保证已经上屏。before 含 onPaint，layers 计 InternalComplete2，mesh 和 rect
+分别计后端 DrawMesh 和 LayerDrawRect，可能嵌在上述阶段内。采样会扰动时序。

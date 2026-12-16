@@ -20,6 +20,20 @@ import java.util.Arrays;
 
 /** Debug-only SDK host. Only run files in the test package's private directory. */
 public final class Probe extends KRKRActivity {
+    private boolean traceResume;
+    private boolean resumedOnce;
+
+    @Override
+    protected void onResume() {
+        long start = SystemClock.elapsedRealtime();
+        super.onResume();
+        if (traceResume && resumedOnce && mSurface != null) {
+            android.util.Log.i("KRResume", "resumeMs=" + (SystemClock.elapsedRealtime() - start));
+            new ResumeTrace(mSurface).run();
+        }
+        resumedOnce = true;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         String renderer = getIntent().getStringExtra("renderer");
@@ -35,6 +49,7 @@ public final class Probe extends KRKRActivity {
         } else {
             getIntent().putStringArrayListExtra(EXTRA_GAME_ARGS, new ArrayList<>(Arrays.asList(arguments)));
         }
+        traceResume = getIntent().getBooleanExtra("traceResume", false);
         super.onCreate(state);
         String test = getIntent().getStringExtra("test");
         Handler ui = new Handler(Looper.getMainLooper());

@@ -20,7 +20,8 @@ option(KR_SCENE_TRACE "Time non-modal Android scene stages on SDLThread" OFF)
 if(KR_SCENE_TRACE)
     function(enable_scene_trace)
         set_property(SOURCE cpp/core/render/DrawDevice.cpp cpp/core/render/TVPCompositor.cpp
-            cpp/environ/sdl3/sdl3_entry.cpp APPEND PROPERTY COMPILE_DEFINITIONS KR_SCENE_TRACE=1)
+            cpp/core/script/tjsNativeLayer.cpp cpp/environ/sdl3/sdl3_entry.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS KR_SCENE_TRACE=1)
     endfunction()
     cmake_language(DEFER CALL enable_scene_trace)
 endif()

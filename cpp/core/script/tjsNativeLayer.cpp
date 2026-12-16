@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "tjsNativeLayer.h"
+#include "SceneTrace.h"
 
 #include "TVPMsg.h"
 #include "TVPColor.h"
@@ -7328,7 +7329,7 @@ void tTJSNI_BaseLayer::InternalComplete(tTVPComplexRect& updateregion, tTVPDrawa
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::CompleteForWindow(tTVPDrawable* drawable)
 {
-    BeforeCompletion();
+    KR_SCENE_TIME(before, BeforeCompletion());
 
     if (Manager)
         Manager->NotifyUpdateRegionFixed();
@@ -7339,7 +7340,7 @@ void tTJSNI_BaseLayer::CompleteForWindow(tTVPDrawable* drawable)
         Manager->GetLayerTreeOwner()->StartBitmapCompletion(Manager);
     try
     {
-        InternalComplete2(Manager->GetUpdateRegionForCompletion(), drawable);
+        KR_SCENE_TIME(layers, InternalComplete2(Manager->GetUpdateRegionForCompletion(), drawable));
     }
     catch (...)
     {

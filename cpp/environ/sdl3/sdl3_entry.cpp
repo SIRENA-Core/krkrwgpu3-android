@@ -568,6 +568,9 @@ SDL_AppResult krkrsdl3::TickEngine()
         return SDL_APP_CONTINUE;
     }
 
+#ifdef KR_SCENE_TRACE
+    const auto initial = kr_scene::stats;
+#endif
     if (!failedPresents)
     {
         KR_SCENE_TIME(run, ::Application->Run());
@@ -725,6 +728,8 @@ SDL_AppResult krkrsdl3::TickEngine()
         }
     }
 #ifdef KR_SCENE_TRACE
+    if (generation != displayed.generation)
+        kr_scene::FirstFrame(initial);
     kr_scene::Flush();
 #endif
     displayed = {generation, size, drawable};
