@@ -26,6 +26,7 @@ TYN 接入时核对两份库的身份和接口，更新下载锁与图形桥，�
 默认使用 OpenGL ES，可用 `-render=software` 选择软件合成。软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于对照测试，内核暂未实现原生 Vulkan 后端。
 
 - [实施方案及阶段条件](docs/Android渲染兼容性与Vulkan后端实施方案.md)
+- [Rust 调度与 wgpu 渲染候选方案](docs/Rust调度与wgpu渲染实施方案.md)
 - [隔离宿主与渲染回归方法](tests/render/README.md)
 - [联想 TB375FC 验证结果与限制](docs/联想TB375FC渲染验证.md)
 
