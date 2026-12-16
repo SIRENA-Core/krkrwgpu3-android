@@ -64,3 +64,12 @@ python3 -B tests/session/startup.py --isolated
 自定义消息框第二个按钮，发送 F1 后依次点击父菜单与子项。核对 TJS 的字符串、
 void、按钮索引与一次 onClick。后者核对无窗口自动退出及宿主销毁时模态循环退栈。
 session_contract 同时检查用户消息批次内再投递，TVPBreathe 嵌套处理与下一轮顺序。
+
+## R6A 准入复查
+
+仅在闲置的横屏测试机、已安装的独立调试宿主上运行
+`python3 -B tests/session/resume.py --isolated`。每组启动自建色块动画，分别检查
+SDL_GPU Vulkan 直出和 CAS。每组按 Home 再恢复原任务十次。检查同一进程、
+一次脚本启动、Surface 销毁与重建、真实驱动和滤镜。前台恢复命令返回一秒后开始
+检查日志与画面。原始 RGBA/RGBX 截图只在内存采样红块、蓝块和背景，每通道允许
+误差 5。检查点不能排除更短的黑闪或证明动画持续更新，也不验证滤镜锐化效果。

@@ -26,6 +26,10 @@ public final class Probe extends KRKRActivity {
         if (!"software".equals(renderer) && !"vulkan".equals(renderer)) renderer = "opengl";
         String path = new File(getFilesDir(), "fixture").getAbsolutePath() + "/";
         String[] arguments = {path, "-render=" + renderer, "-savedir=" + path + "savedata"};
+        if ("vulkan".equals(renderer) && "B-cas".equals(getIntent().getStringExtra("test"))) {
+            arguments = Arrays.copyOf(arguments, arguments.length + 1);
+            arguments[arguments.length - 1] = "-vkfilter=cas";
+        }
         if (getIntent().getBooleanExtra("array", false)) {
             getIntent().putExtra(EXTRA_GAME_ARGS, arguments);
         } else {
