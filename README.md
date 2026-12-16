@@ -149,3 +149,5 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
   无法中断永久阻塞的脚本，仍需宿主管理独立进程。
 - 保持 consumer-rules.pro 两包及菜单嵌套类的保留规则。在混淆宿主复测。
   Res 无变更。[独立验证步骤](tests/session/README.md)
+
+[wgpu 隔离探针](tests/wgpu/README.md) 仅用于本地验证，未开放游戏渲染参数。

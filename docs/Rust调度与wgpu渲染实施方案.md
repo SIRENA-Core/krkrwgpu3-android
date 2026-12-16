@@ -1,10 +1,10 @@
 # Android 端 Rust 调度、C++ 核心与 wgpu 渲染实施方案
 
-**状态**　2026-12-16 核对至 `cf1bbe1`，与代码基线 `a649668` 的差异仅为文档。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R1 已接入可选 Rust ABI 探针，尚未启用 Rust 调度或接入 wgpu。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 核对至 R5 隔离验证。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。wgpu 只在独立测试宿主内运行，尚未接入游戏。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。是否长期维护两条 Vulkan 路径，等 R8 对照结果再决定。
 
-**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R1 构建与双向调用独立验证，保留原游戏主循环。
+**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 在 Activity 交换链销毁同步处停止，未满足 R6A 准入。
 
 ## 1. R0 现有能力与实验目标
 
@@ -132,7 +132,7 @@ R5 在隔离宿主验证呈现与重建，用模拟事件检查离屏探测、�
 
 R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输入所需的 features，记录 Rust 最低版本、Cargo.lock 与 Android 目标。仅启用所需的 Vulkan 图形后端。[本仓库固定的 SDL 3.4.12](../vcpkg/ports/sdl3/vcpkg.json#L3) 在 [Android 只允许一个 SDL 窗口](https://github.com/libsdl-org/SDL/blob/release-3.4.12/src/video/android/SDL_androidwindow.c#L32-L89)。测试进程不启动游戏，以 `SDL_WINDOW_VULKAN` 创建唯一窗口，按第 4 节取得原生句柄，由 wgpu 创建 Surface。[原生句柄](https://docs.rs/wgpu/latest/wgpu/enum.SurfaceTargetUnsafe.html#variant.RawHandle) 须有效至 Surface 释放完毕。同一窗口不创建 SDL_GPU 呈现器或 EGLSurface。验证适配器与 Surface 兼容性、格式、颜色空间、透明度、呈现模式、限额和实际驱动。
 
-先离屏验证纹理上传、采样、着色器、透明边缘与读回，再显示方向色块。本次核对的 [wgpu 文档版本为 31.0.1](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html)，下表链接随上游更新，项目尚未选定依赖版本。锁版后按实际 API 复核下表，故障注入区分可返回的失败、异步错误和进程终止。
+先离屏验证纹理上传、采样、着色器、透明边缘与读回，再显示方向色块。本次核对的 [wgpu 文档版本为 31.0.1](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html)，[隔离探针](../tests/wgpu/README.md)锁定同版本。下表保留直接呈现的验收要求，故障注入区分可返回的失败、异步错误和进程终止。
 
 | 阶段 | 行为与验收 |
 | --- | --- |

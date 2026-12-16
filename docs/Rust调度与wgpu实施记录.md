@@ -90,3 +90,11 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 - 构建和静态检查通过，离线双 ABI Release AAR 含双库和资源。主机 ASan/UBSan 检查窗口先销毁、借用者先销毁、阻塞中撤销、旧代际、四角、黑边及逻辑/像素尺寸不同。Rust 资源退役与首帧模型 2/2，尚未绑定生产 GPU。SurfaceGate 仅允许有限 CPU 操作，不能包围等待 GPU 的释放操作。
 - 同 R2 设备、配置和 SDL。内核 SHA-256 249b213ee5c919441bfee047afb7fade7af3993cf9de009c8699a3dd783e1ee7，Build ID c7f871bddbb78549af6a93b53ee5c07ff04d74aa。复测独立脚本 9/9。未测商业插件、竖屏、真实异步 GPU 退役、压缩纹理及宿主首帧确认，不能推断完整游戏兼容性。
 - 触摸初测软件首帧附近两个点未命中。将四点注入起始时刻从 1.4 秒延后到 3.2 秒，三路径横屏共 12 点全部通过。这里只验证已有稳定画面的坐标，不保证首帧前接收触摸。
+
+### R5 · 隔离 Vulkan 探针，停止 Activity 直呈接入
+
+- [运行方法](../tests/wgpu/README.md)。单独 Debug APK，无游戏、内核或 TYN 依赖。Rust 1.96.0，aarch64-linux-android，NDK 28 API 28，Release staticlib，wgpu 31.0.1，raw-window-handle 0.6.2，pollster 0.4.0。已查锁定 Android 依赖许可。Cargo locked、主机 stable Clippy、差异检查通过。未新增生产构建开关或 CI 发布任务。
+- TB375FC，Android 16，arm64，2944×1840。探针 SHA-256 0fe849970d78a23879d74a6a38e0de6880a102bcc00d969f19ba1a1df3e1b792，Build ID 950b8d545263b11c388c9a7b4604a73d06a9fdde，LOAD 对齐 0x4000。直接取 vcpkg SDL3，未经发布剥离，SHA-256 7108a4408bf2d5ff874e460e1b84f2513020d64e7ac6c3d8085660c1fe9c69df，Build ID 与 R2 相同。
+- 实测 Vulkan，Mali-G615 MC5，v1.r44p1-01eac0，最大二维纹理 16384。窗口支持 Rgba8UnormSrgb、Rgba8Unorm、Rgba16Float、Rgb10a2Unorm，含 sRGB 和 Display P3，Inherit，Mailbox/Fifo。
+- 冷启 3/3，非法 WGSL 捕获、离屏采样与带跨度读回、拒绝零尺寸、私有 reader 两方向取帧丢弃重配和呈现、消费者四角 RGBA 核对、未配置的 SDL 窗口 Surface 两代重建、退出全部通过。无游戏脚本。未验证设备丢失、真实窗口取帧中销毁、显示与首帧确认。
+- 停止依据见测试说明。30.0.2 与 31.0.1 均在 Vulkan 释放交换链时等待设备空闲。未证明 UI 既不等待 GPU，又能在返回前结束全部旧窗口访问。保留隔离探针，不将私有 reader 结果计作 Activity 直呈。R0 同样未发现 B 组可复现故障或合成性能瓶颈。未进入 R6A 至 R8。
