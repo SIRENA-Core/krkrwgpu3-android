@@ -38,6 +38,7 @@ public:
     tTVPApplication();
     ~tTVPApplication();
     bool StartApplication();
+    bool StartupAborted() const;
     void Run();
     void ProcessMessages();
 

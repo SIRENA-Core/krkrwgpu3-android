@@ -1,6 +1,8 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
+#include "EngineSession.h"
+#include "SessionWait.h"
 #include "TVPDebug.h"
 
 #include <SDL3/SDL_log.h>
@@ -92,99 +94,50 @@ int TVPShowSimpleMessageBox(const ttstr& text,
     return buttonid;
 }
 
-std::string TVPShowFileSelector(const std::string& title,
-                                const std::string& filename,
-                                std::string initdir,
-                                bool issave)
+namespace
 {
-    std::string result = "";
-    const SDL_DialogFileFilter filters[] = {{"All files", "*"}};
-    const char* dialog_title =
-        title.empty() ? (issave ? "Save File" : "Select File") : title.c_str();
-    const char* initial_path = initdir.empty() ? NULL : initdir.c_str();
-    struct DialogData
-    {
-        std::string* result_ptr;
-        bool completed;
-    };
-    DialogData data = {&result, false};
-    auto callback = [](void* userdata, const char* const* files, int filter)
-    {
-        DialogData* data = static_cast<DialogData*>(userdata);
-        if (files && files[0])
-        {
-            *(data->result_ptr) = files[0];
-        }
-        data->completed = true;
-    };
+krkrsdl3::SessionWait<std::string> selection;
 
-    if (issave)
-    {
-        const char* default_name = filename.empty() ? "untitled" : filename.c_str();
-        SDL_ShowSaveFileDialog(callback, &data, NULL, filters, 1, default_name);
-    }
-    else
-    {
-        const char* default_path = initial_path ? initial_path : "";
-        SDL_ShowOpenFolderDialog(callback, &data, NULL, default_path, false);
-    }
-
-    while (!data.completed)
-    {
-        SDL_PumpEvents();
-        SDL_Delay(10);
-    }
-
-    return result;
+void SDLCALL FileSelected(void* userdata, const char* const* files, int)
+{
+    selection.Complete(reinterpret_cast<uintptr_t>(userdata), files && files[0] ? files[0] : "");
 }
 
-std::string TVPShowDirectorySelector(const std::string& title,
-                                     std::string initdir,
-                                     std::string rootdir)
+std::string SelectPath(bool save, const std::string& initial)
 {
-    std::string result = "";
-    const char* dialog_title = title.empty() ? "Select Folder" : title.c_str();
-    const char* initial_path = initdir.empty() ? NULL : initdir.c_str();
-    const char* root_path = rootdir.empty() ? NULL : rootdir.c_str();
-    struct DialogData
-    {
-        std::string* result_ptr;
-        bool completed;
-    };
-    DialogData data = {&result, false};
-    auto callback = [](void* userdata, const char* const* files, int filter)
-    {
-        DialogData* data = static_cast<DialogData*>(userdata);
-        if (files && files[0])
-        {
-            *(data->result_ptr) = files[0];
-        }
-        data->completed = true;
-    };
-
-    SDL_ShowOpenFolderDialog(callback, &data, NULL, initial_path ? initial_path : "", false);
-
-    if (root_path && root_path[0])
-    {
-        while (!data.completed)
-        {
-            SDL_PumpEvents();
-            SDL_Delay(10);
-        }
-
-        if (!result.empty() && result.find(root_path) != 0)
-        {
-            result.clear();
-        }
-    }
+    const uintptr_t token = selection.Begin();
+    if (!token)
+        return {};
+    void* context = reinterpret_cast<void*>(token);
+    static const SDL_DialogFileFilter filters[] = {{"All files", "*"}};
+    if (save)
+        SDL_ShowSaveFileDialog(FileSelected, context, nullptr, filters, 1,
+                               initial.empty() ? "untitled" : initial.c_str());
     else
-    {
-        while (!data.completed)
-        {
-            SDL_PumpEvents();
-            SDL_Delay(10);
-        }
-    }
+        SDL_ShowOpenFolderDialog(FileSelected, context, nullptr, initial.c_str(), false);
 
+    const auto start = SDL_GetTicks();
+    return selection.Wait([&] {
+        return krkrsdl3::CancelDialogWait() || SDL_GetTicks() - start >= 300000;
+    }).value_or("");
+}
+} // namespace
+
+void krkrsdl3::StopFileWait()
+{
+    selection.Stop();
+}
+
+std::string TVPShowFileSelector(const std::string&, const std::string& filename,
+                                std::string initdir, bool issave)
+{
+    return SelectPath(issave, issave ? filename : initdir);
+}
+
+std::string TVPShowDirectorySelector(const std::string&, std::string initdir, std::string rootdir)
+{
+    auto result = SelectPath(false, initdir);
+    if (!rootdir.empty() && result.find(rootdir) != 0)
+        result.clear();
     return result;
 }

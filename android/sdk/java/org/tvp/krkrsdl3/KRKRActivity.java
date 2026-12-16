@@ -87,5 +87,20 @@ public class KRKRActivity extends SDLActivity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
     }
 
+    @Override
+    protected void onDestroy() {
+        if (SDLActivity.getContext() == this) {
+            try {
+                nativeRequestStop();
+            } catch (UnsatisfiedLinkError legacy) {
+                Log.d("KRKRActivity", "Legacy kernel without nativeRequestStop");
+            }
+            KRKRCall.cancelDialogs(this);
+        }
+        super.onDestroy();
+    }
+
+    private static native void nativeRequestStop();
+
     public native void setNativeAssetManager(AssetManager assetManager);
 }

@@ -1,3 +1,4 @@
+#define SDL_MAIN_NOIMPL
 #define SDL_MAIN_USE_CALLBACKS
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_init.h>
@@ -14,6 +15,7 @@
 #include <map>
 #include <vector>
 
+#include "EngineSession.h"
 #include "TVPApplication.h"
 #include "RenderManager.h"
 #include "WindowIntf.h"
@@ -74,7 +76,11 @@ static SDL_AppResult RetryPresent(const char* operation)
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
+static bool applicationEntered = false;
+static bool videoReady = false;
+static bool presenting = false;
+
+SDL_AppResult krkrsdl3::StartEngine(int argc, char* argv[])
 {
     inBackground.store(false);
     outputFailed = false;
@@ -108,10 +114,18 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     }
 
     // SDL_GetNumRenderDrivers is only reliable after SDL_INIT_VIDEO.
+    videoReady = true;
     TVPSelectRenderer();
 
     // 窗口
-    SDL_PropertiesID props = SDL_CreateProperties();
+    struct WindowProperties
+    {
+        SDL_PropertiesID id = SDL_CreateProperties();
+        ~WindowProperties() { SDL_DestroyProperties(id); }
+    } properties;
+    const auto props = properties.id;
+    if (!props)
+        return SDL_APP_FAILURE;
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "TVP Engine");
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
@@ -225,15 +239,20 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 
     // 初始化时不显示
     SDL_HideWindow(tvp_window);
-    SDL_DestroyProperties(props);
+
 
     // 启动游戏
+    if (SessionStopping())
+        return SDL_APP_SUCCESS;
+    applicationEntered = true;
     if (!::Application->StartApplication())
     {
         SDL_Log("Game Start Failed.");
         return SDL_APP_FAILURE;
     }
 
+    if (SessionStopping() || ::Application->StartupAborted())
+        return SDL_APP_SUCCESS;
     SDL_ShowWindow(tvp_window);
 
     // 初始帧数
@@ -400,7 +419,7 @@ void sendMouseMotion(float pX, float pY)
     krkrsdl3::KRKR_Trig_MouseMove(pixelX,pixelY);
 }
 
-SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
+SDL_AppResult krkrsdl3::HandleEngineEvent(SDL_Event* event)
 {
     switch (event->type)
     {
@@ -488,7 +507,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult SDL_AppIterate(void* appstate)
+SDL_AppResult krkrsdl3::TickEngine()
 {
     if (outputFailed)
         return SDL_APP_FAILURE;
@@ -498,6 +517,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         ::Application->Run();
         return SDL_APP_SUCCESS;
     }
+    if (presenting)
+        return SDL_APP_CONTINUE;
     if (inBackground.load() || (retryPresentAt && SDL_GetTicks() < retryPresentAt))
     {
         SDL_Delay(8);
@@ -529,11 +550,16 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         // Run may enter a nested modal event loop and lose the surface.
         if (outputFailed)
             return SDL_APP_FAILURE;
-        if (inBackground.load() || failedPresents)
+        if (SessionStopping() || inBackground.load() || failedPresents)
             return SDL_APP_CONTINUE;
         if (gl && SDL_GL_GetCurrentContext() != tvp_glContext)
             return FailOutput("GLES context changed");
     }
+    struct PresentScope
+    {
+        PresentScope() { presenting = true; }
+        ~PresentScope() { presenting = false; }
+    } scope;
     iTVPTexture2D::RecycleProcess();
 
     static int lastPresenterWidth = 0;
@@ -689,10 +715,21 @@ SDL_AppResult SDL_Fail()
     return SDL_APP_FAILURE;
 }
 
-void SDL_AppQuit(void* appstate, SDL_AppResult result)
+void krkrsdl3::DestroyEngine()
 {
-    if (::Application)
-        ::Application->OnExit();
+    if (!videoReady)
+        return;
+    if (applicationEntered && ::Application)
+    {
+        try
+        {
+            ::Application->OnExit();
+        }
+        catch (...)
+        {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Application cleanup failed");
+        }
+    }
     krkrsdl3::TVPShutdownRenderBackend();
 #ifdef KR_ENABLE_VULKAN
     krkrsdl3::vk::Close();

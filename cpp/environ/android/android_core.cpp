@@ -1,5 +1,7 @@
 #include "tjsCommHead.h"
 #include "Platform.h"
+#include "sdl3/EngineSession.h"
+#include "sdl3/SessionWait.h"
 #include "PlatformFile.h"
 #include "MainWindowLayer.h"
 #include "tjsNativeMenuItem.h"
@@ -117,7 +119,7 @@ int TVPShowSimpleInputBox(ttstr& text,
                           const std::vector<ttstr>& btns)
 {
     JNIEnv* env = (JNIEnv*)SDL_GetAndroidJNIEnv();
-    if (!env) return -1;
+    if (!env || krkrsdl3::SessionStopping()) return -1;
 
     jclass cls = env->FindClass("org/tvp/krkrsdl3/KRKRCall");
     if (!cls) {
@@ -180,58 +182,63 @@ int TVPShowSimpleInputBox(ttstr& text,
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-static tTJSNI_MenuItem *sdl_current_menu = NULL;
-#ifdef _KRKRSDL3_USE_SDL3
-#define SDL_EVENT_MENU_CLICK (SDL_EVENT_USER + 1)
-#define SDL_EVENT_TYPE_QUIT SDL_EVENT_QUIT
-#else
-#define SDL_EVENT_MENU_CLICK (SDL_USEREVENT + 1)
-#define SDL_EVENT_TYPE_QUIT SDL_QUIT
-#define SDL_GetAndroidJNIEnv SDL_AndroidGetJNIEnv
-#endif
-extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_KRKRCall_nativeOnMenuItemClick(JNIEnv* env, jclass clazz, jint itemId, jstring itemCaption)
+namespace
 {
-    if(!sdl_current_menu || itemId >= sdl_current_menu->GetChildren().size()) return;
-    tTJSNI_MenuItem* subitm = static_cast<tTJSNI_MenuItem*>(sdl_current_menu->GetChildren().at(itemId));
-    SDL_Event event;
-    SDL_zero(event);
-    event.type = SDL_EVENT_MENU_CLICK;
-    event.user.data1 = subitm;
-    SDL_PushEvent(&event);
+krkrsdl3::SessionWait<int> menuResult;
+}
+
+void krkrsdl3::StopMenuWait()
+{
+    menuResult.Stop();
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_KRKRCall_nativeOnMenuDismiss(JNIEnv* env, jclass clazz)
+Java_org_tvp_krkrsdl3_KRKRActivity_nativeRequestStop(JNIEnv*, jclass)
 {
-    SDL_Event event;
-    SDL_zero(event);
-    event.type = SDL_EVENT_MENU_CLICK;
-    event.user.data1 = NULL;
-    SDL_PushEvent(&event);
+    krkrsdl3::RequestSessionStop();
 }
 
-void TVPInvokeMenu(int x, int y, void* _menu)
+extern "C" JNIEXPORT void JNICALL
+Java_org_tvp_krkrsdl3_KRKRCall_nativeMenuResult(JNIEnv*, jclass, jlong request, jint item)
 {
-    // 获取菜单们
-    if(_menu) sdl_current_menu = static_cast<tTJSNI_MenuItem*>(_menu);
-    else
+    menuResult.Complete(static_cast<uintptr_t>(request), item);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_tvp_krkrsdl3_KRKRCall_nativeOnMenuItemClick(JNIEnv*, jclass, jint item, jstring)
+{
+    menuResult.Complete(0, item);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_tvp_krkrsdl3_KRKRCall_nativeOnMenuDismiss(JNIEnv*, jclass)
+{
+    menuResult.Complete(0, -1);
+}
+
+void TVPInvokeMenu(int x, int y, void* submenu)
+{
+    auto* menu = static_cast<tTJSNI_MenuItem*>(submenu);
+    if (!menu)
     {
-        iTJSDispatch2 *menuobj = TVPGetMenuDispatch(TVPGetActiveWindow());
-        if (!menuobj) return;
-        menuobj->NativeInstanceSupport(TJS_NIS_GETINSTANCE,
-                                        tTJSNC_MenuItem::ClassID, (iTJSNativeInstance**)&sdl_current_menu);
-        if (sdl_current_menu->GetChildren().empty()) return;
+        auto* owner = TVPGetMenuDispatch(TVPGetActiveWindow());
+        if (!owner || TJS_FAILED(owner->NativeInstanceSupport(
+                          TJS_NIS_GETINSTANCE, tTJSNC_MenuItem::ClassID,
+                          reinterpret_cast<iTJSNativeInstance**>(&menu))))
+            return;
     }
-    JNIEnv* env = (JNIEnv*)SDL_GetAndroidJNIEnv();
-
+    if (!menu || menu->GetChildren().empty() || krkrsdl3::SessionStopping())
+        return;
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env)
+        return;
     // 构建java数据
-    int count = sdl_current_menu->GetChildren().size();
+    int count = menu->GetChildren().size();
     jclass dataClass = env->FindClass("org/tvp/krkrsdl3/KRKRCall$MenuItemData");
     jmethodID constructor = env->GetMethodID(dataClass, "<init>", "(ILjava/lang/String;)V");
     jobjectArray itemArray = env->NewObjectArray(count, dataClass, NULL);
     for (int i = 0; i < count; i++) {
-        tTJSNI_MenuItem *subitem = static_cast<tTJSNI_MenuItem*>(sdl_current_menu->GetChildren().at(i));
+        tTJSNI_MenuItem *subitem = static_cast<tTJSNI_MenuItem*>(menu->GetChildren().at(i));
         ttstr captions; subitem->GetCaption(captions);
         if (captions.IsEmpty() || captions == TJS_N("+")) continue;
         jstring caption = env->NewStringUTF(captions.c_str());
@@ -256,40 +263,47 @@ void TVPInvokeMenu(int x, int y, void* _menu)
         env->SetObjectArrayElement(itemArray, i, jitem);
         env->DeleteLocalRef(caption);
         env->DeleteLocalRef(jitem);
+        env->DeleteLocalRef(typeClass);
+        env->DeleteLocalRef(typeObj);
     }
 
     // 调用系统显示
     jclass cls = env->FindClass("org/tvp/krkrsdl3/KRKRCall");
-    jmethodID method = env->GetStaticMethodID(cls, "showDynamicMenu", "(II[Lorg/tvp/krkrsdl3/KRKRCall$MenuItemData;)V");
-    env->CallStaticVoidMethod(cls, method, x, y, itemArray);
+    jmethodID method = env->GetStaticMethodID(
+        cls, "showMenuRequest", "(JII[Lorg/tvp/krkrsdl3/KRKRCall$MenuItemData;)V");
+    const bool legacy = !method;
+    if (legacy)
+    {
+        env->ExceptionClear();
+        method = env->GetStaticMethodID(
+            cls, "showDynamicMenu", "(II[Lorg/tvp/krkrsdl3/KRKRCall$MenuItemData;)V");
+    }
+    const auto token = method ? menuResult.Begin(legacy) : 0;
+    if (token)
+    {
+        if (legacy)
+            env->CallStaticVoidMethod(cls, method, x, y, itemArray);
+        else
+            env->CallStaticVoidMethod(cls, method, static_cast<jlong>(token), x, y, itemArray);
+    }
     env->DeleteLocalRef(cls);
     env->DeleteLocalRef(dataClass);
     env->DeleteLocalRef(itemArray);
-
-    // 内部事件循环，阻塞等待菜单点击或关闭
-    SDL_Event event;
-    while (true)
+    if (env->ExceptionCheck())
     {
-        if (SDL_WaitEventTimeout(&event, 100) == 0)
-            continue;
-
-        if (event.type == SDL_EVENT_MENU_CLICK)
-        {
-            if (event.user.data1)
-            {
-                tTJSNI_MenuItem* subitm = static_cast<tTJSNI_MenuItem*>(event.user.data1);
-                if (!subitm->GetChildren().empty())
-                    TVPInvokeMenu(0, 0, subitm);
-                else
-                    subitm->OnClick();
-            }
-            break;
-        }
-        if (event.type == SDL_EVENT_TYPE_QUIT)
-        {
-            break;
-        }
-        SDL_PushEvent(&event);
+        env->ExceptionClear();
+        if (token)
+            menuResult.Complete(token, -1);
     }
+    if (!token)
+        return;
+    // Leave unrelated events (including QUIT) in order for the outer event loop.
+    auto choice = menuResult.Wait(krkrsdl3::CancelDialogWait);
+    if (!choice || *choice < 0 || static_cast<size_t>(*choice) >= menu->GetChildren().size())
+        return;
+    auto* selected = static_cast<tTJSNI_MenuItem*>(menu->GetChildren().at(*choice));
+    if (!selected->GetChildren().empty())
+        TVPInvokeMenu(0, 0, selected);
+    else
+        selected->OnClick();
 }
-//---------------------------------------------------------------------------

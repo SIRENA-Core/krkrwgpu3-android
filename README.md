@@ -135,3 +135,17 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 ```
 
 文件访问权限、存档目录策略、Activity 导出状态、屏幕方向和进程隔离均由宿主应用管理。
+
+## SDK 会话与宿主同步
+
+同一进程只启动一次内核，失败后也需新进程重开。SDLThread 负责脚本、输入与绘制。
+同步 R2 到 TYN 时，除更新双库身份及图形桥验证外，还需同步以下代码。
+
+- KRKRActivity 在销毁时调用 nativeRequestStop() 并取消输入和菜单请求。
+- KRKRCall 同步输入等待、showMenuRequest(long,int,int,MenuItemData[]) 及
+  nativeMenuResult(long,int)。旧 showDynamicMenu 回调保留，但无法辨别跨请求迟到点击。
+- 同步 org.libsdl3.app 的 DialogResult 和 SDLActivity 消息框与退出逻辑。
+  UI 线程等待 SDLThread 最多 1000 ms，超时后由另一线程等其结束再 nativeQuit。
+  无法中断永久阻塞的脚本，仍需宿主管理独立进程。
+- 保持 consumer-rules.pro 两包及菜单嵌套类的保留规则。在混淆宿主复测。
+  Res 无变更。[独立验证步骤](tests/session/README.md)

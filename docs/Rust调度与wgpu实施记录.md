@@ -65,3 +65,12 @@ JDK 17、Gradle 8.10、离线重新执行 `:sdk:assembleRelease --no-daemon --of
 | G | 3 | 1820 | 0 | 33.32 | 41.66 | 50.00 | 58.61 |
 
 P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无法区分两条 GPU 路径的收益。未测首帧、GPU 时间、静止耗电、商业游戏或不同设备，未锁定系统温控和刷新率。维持原后端选择及 R5 停止条件。
+
+### R2 · C++ 会话与 SDK 等待
+
+- 单进程一次启动，含失败。EngineSession 在 SDLThread 串行处理借用文本的副本与输入，嵌套退出推迟到外层清理。保留同步进程退出。菜单和文件选择只回传请求令牌，输入与消息框使用单次结果。同步项见 README，未改 TYN、Res 或发布配置。
+- SDK 销毁先请求停止。SDL 3.4.12 的 nativeQuit 会销毁活动与生命周期锁，故 join(1000) 超时后异步等线程结束。永久阻塞时不强拆这些锁。
+- 构建通过，JDK 17 离线 assembleRelease，核对 AAR 两 ABI 各两库和两个 assets。静态检查 git diff --check。Java DialogResultTest、设备 session_contract、renderer_contract、stage_contract 通过。
+- TB375FC / Android 16 / arm64，NDK 28，Release，Vulkan ON、Rust OFF，独立 Debug 宿主。内核 SHA-256 a1fac5d6d3a6b0ec9136d3faeba82efc190e680b02698d3a390e2c718d107384，Build ID 651de49d5ef9cedb5532652ef7142a5bad0c8a73。SDL3 SHA-256 5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159，Build ID 79a1d8180a0b0db480bda250f98675ca70227efb。
+- [复现](../tests/session/README.md) 9/9。三路径实际初始化、模态窗口定时关闭、启动期退出守卫、定时器 exit 不继续及 terminate 继续、输入与消息等待销毁均通过。首次 GLES 延迟脚本在 join 临界点结束，SDL 记录 EGLSurface 上下文仍可能活动，未证明 GLES 强制销毁安全。改用 Vulkan 延迟 5.5 秒确认超时路径及一次清理。
+- 仍缺真实递归菜单、系统文件选择器、消息再投递次序、后台重试退出、混淆与商业脚本验证。上述结果限已测范围。

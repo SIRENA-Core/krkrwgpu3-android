@@ -1,0 +1,37 @@
+# R2 会话回归
+
+使用 JDK 17、NDK 28.0.13004108 和空闲的 arm64 测试机。仅使用自建脚本。
+先按[契约构建说明](../render/README.md#r0-后端选择契约)配置启用 SDL_GPU 的测试目录。
+以下命令从仓库根目录执行。先设置 ANDROID_SERIAL、ANDROID_NDK_HOME 和 TEST_BUILD。
+
+```sh
+cmake --build "$TEST_BUILD" --target session_contract stage_contract renderer_contract
+bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
+javac -d "$TEST_BUILD/java-test" android/sdk/java/org/libsdl3/app/DialogResult.java tests/session/DialogResultTest.java
+java -cp "$TEST_BUILD/java-test" DialogResultTest
+```
+
+将 session_contract 和 dist 内两库放到设备独立临时目录，在该目录运行
+`LD_LIBRARY_PATH=. ./session_contract`，预期退出 0。覆盖早退、重复启动和清理、
+通知先到、过期令牌、重复通知和停止唤醒。删除本次临时目录。
+
+## SDK 宿主
+
+测试宿主使用当前 SDK Java 与 Res，不依赖 TYN。仅 Debug，启动入口要求 DUMP 权限。
+确认设备没有 `org.tvp.sessiontest` 再安装。脚本反复停止该包，覆盖它的私有测试文件。
+不复用已有安装，不将测试包或日志加入仓库。
+
+```sh
+export SESSION_LIBS="$(mktemp -d)"
+mkdir -p "$SESSION_LIBS/arm64-v8a"
+cp "$TEST_BUILD"/dist/*.so "$SESSION_LIBS/arm64-v8a/"
+android/gradlew -p tests/session/host assembleDebug --no-daemon
+adb shell pm path org.tvp.sessiontest
+adb install tests/session/host/build/outputs/apk/debug/SessionTest-debug.apk
+python3 -B tests/session/check.py --isolated
+adb uninstall org.tvp.sessiontest
+```
+
+每项用新进程检查日志哨兵，包含两种参数容器、三条渲染路径、模态循环、
+启动期与定时器退出，以及输入框和消息框等待时销毁。首帧像素、实际存档、混淆、
+TYN 宿主与旧版 Java 回调另测。保持新旧 SDK 与运行库配对。

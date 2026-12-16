@@ -687,6 +687,10 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
     @Override
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
+        destroying = true;
+        DialogResult<Integer> request = messageRequest;
+        if (request != null) request.complete(-1);
+        if (activeMessage != null) activeMessage.dismiss();
 
         if (mHIDDeviceManager != null) {
             HIDDeviceManager.release(mHIDDeviceManager);
@@ -700,7 +704,8 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
            return;
         }
 
-        if (SDLActivity.mSDLThread != null) {
+        final Thread engine = SDLActivity.mSDLThread;
+        if (engine != null) {
 
             // Send Quit event to "SDLThread" thread
             SDLActivity.nativeSendQuit();
@@ -711,13 +716,26 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
                 // C SDLmain() thread might have started (mSDLThread.start() called)
                 // while the SDL_Init() might not have been called yet,
                 // and so the previous QUIT event will be discarded by SDL_Init() and app is running, not exiting.
-                SDLActivity.mSDLThread.join(1000);
+                engine.join(1000);
             } catch(Exception e) {
                 Log.v(TAG, "Problem stopping SDLThread: " + e);
             }
         }
 
-        SDLActivity.nativeQuit();
+        if (engine != null && engine.isAlive()) {
+            // Single-session process. Never tear down SDL's locks under a live SDLThread.
+            Log.w(TAG, "Deferring nativeQuit until SDLThread exits");
+            new Thread(() -> {
+                try {
+                    engine.join();
+                    SDLActivity.nativeQuit();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "SDLQuit").start();
+        } else {
+            SDLActivity.nativeQuit();
+        }
 
         super.onDestroy();
     }
@@ -1570,8 +1588,9 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
 
     // Messagebox
 
-    /** Result of current messagebox. Also used for blocking the calling thread. */
-    protected final int[] messageboxSelection = new int[1];
+    private volatile DialogResult<Integer> messageRequest;
+    private volatile boolean destroying;
+    private AlertDialog activeMessage;
 
     /**
      * This method is called by SDL using JNI.
@@ -1592,11 +1611,11 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
             final String[] buttonTexts,
             final int[] colors) {
 
-        messageboxSelection[0] = -1;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return -1;
 
         // sanity checks
 
-        if ((buttonFlags.length != buttonIds.length) && (buttonIds.length != buttonTexts.length)) {
+        if ((buttonFlags.length != buttonIds.length) || (buttonIds.length != buttonTexts.length)) {
             return -1; // implementation broken
         }
 
@@ -1611,33 +1630,31 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
         args.putStringArray("buttonTexts", buttonTexts);
         args.putIntArray("colors", colors);
 
-        // trigger Dialog creation on UI thread
-
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                messageboxCreateAndShow(args);
-            }
-        });
-
-        // block the calling thread
-
-        synchronized (messageboxSelection) {
-            try {
-                messageboxSelection.wait();
-            } catch (InterruptedException ex) {
-                ex.printStackTrace();
-                return -1;
-            }
+        final DialogResult<Integer> request = new DialogResult<>();
+        synchronized (this) {
+            if (destroying || messageRequest != null) return -1;
+            messageRequest = request;
         }
-
-        // return selected value
-
-        return messageboxSelection[0];
+        try {
+            runOnUiThread(() -> {
+                if (request.isDone() || destroying || isFinishing() || isDestroyed()) {
+                    request.complete(-1);
+                    return;
+                }
+                try {
+                    messageboxCreateAndShow(args, request);
+                } catch (RuntimeException failure) {
+                    Log.w(TAG, "Cannot display message box", failure);
+                    request.complete(-1);
+                }
+            });
+            return request.await(-1);
+        } finally {
+            messageRequest = null;
+        }
     }
 
-    protected void messageboxCreateAndShow(Bundle args) {
-
+    private void messageboxCreateAndShow(Bundle args, DialogResult<Integer> request) {
         // TODO set values from "flags" to messagebox dialog
 
         // get colors
@@ -1671,9 +1688,8 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface unused) {
-                synchronized (messageboxSelection) {
-                    messageboxSelection.notify();
-                }
+                if (activeMessage == dialog) activeMessage = null;
+                request.complete(-1);
             }
         });
 
@@ -1703,7 +1719,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
             button.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    messageboxSelection[0] = id;
+                    request.complete(id);
                     dialog.dismiss();
                 }
             });
@@ -1766,6 +1782,7 @@ public class SDLActivity extends AppCompatActivity implements View.OnSystemUiVis
             }
         });
 
+        activeMessage = dialog;
         dialog.show();
     }
 

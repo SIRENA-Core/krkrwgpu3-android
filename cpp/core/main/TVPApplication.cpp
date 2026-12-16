@@ -88,6 +88,23 @@ tTVPApplication::~tTVPApplication()
     delete image_load_thread_;
 }
 
+// Only the owner thread enters these stages, once per process.
+enum class StartupStage
+{
+    None,
+    Script,
+    Base,
+    Plugins,
+    System,
+    Running
+};
+static StartupStage startupStage = StartupStage::None;
+
+bool tTVPApplication::StartupAborted() const
+{
+    return startupStage != StartupStage::Running;
+}
+
 bool tTVPApplication::StartApplication()
 {
     TVPTerminateCode = 0;
@@ -96,6 +113,7 @@ bool tTVPApplication::StartApplication()
     try
     {
         TVPInitScriptEngine();
+        startupStage = StartupStage::Script;
         TVPInitFontNames();
 
         // banner
@@ -104,11 +122,14 @@ bool tTVPApplication::StartApplication()
 
         // TVPInitializeBaseSystems
         TVPInitializeBaseSystems();
+        startupStage = StartupStage::Base;
         
         image_load_thread_ = new tTVPAsyncImageLoader();
 
         TVPLoadPluigins(); // load plugin module *.tpm
+        startupStage = StartupStage::Plugins;
         TVPSystemInit();
+        startupStage = StartupStage::System;
 
         TVPSetWindowTitle(TVPKirikiri.operator const tjs_char*());
         TVPSystemControl = new tTVPSystemControl();
@@ -118,6 +139,7 @@ bool tTVPApplication::StartApplication()
 
         TVPInitializeStartupScript();
         _project_startup = true;
+        startupStage = StartupStage::Running;
     }
     catch (const EAbort&)
     {
@@ -261,21 +283,30 @@ void tTVPApplication::OnDeactivate()
 
 void tTVPApplication::OnExit()
 {
-    TVPSystemUninit();
-    TVPUnloadPlugins();
+    const auto stage = startupStage;
+    startupStage = StartupStage::None;
+    if (stage == StartupStage::None)
+        return;
 
     delete image_load_thread_;
-    image_load_thread_ = NULL;
-    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+    image_load_thread_ = nullptr;
+    if (stage >= StartupStage::System)
+        TVPSystemUninit();
+    if (stage >= StartupStage::Plugins)
+        TVPUnloadPlugins();
+    if (stage >= StartupStage::Base)
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
 
-    if (TVPSystemControl)
-        delete TVPSystemControl;
-    TVPSystemControl = NULL;
+    delete TVPSystemControl;
+    TVPSystemControl = nullptr;
     TVPUninitScriptEngine();
-    TVPClearAllAutoPath();
-    TVPClearAllWindows();
-    krkrsdl3::TVPClearAllTexture();
-    iTVPTexture2D::RecycleProcess();
+    if (stage >= StartupStage::Base)
+    {
+        TVPClearAllAutoPath();
+        TVPClearAllWindows();
+        krkrsdl3::TVPClearAllTexture();
+        iTVPTexture2D::RecycleProcess();
+    }
 }
 
 void tTVPApplication::OnLowMemory()
