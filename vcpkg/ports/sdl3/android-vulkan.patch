@@ -1,0 +1,62 @@
+--- a/src/video/android/SDL_androidevents.c
++++ b/src/video/android/SDL_androidevents.c
+@@ -122,5 +122,5 @@
+      */
+ #ifdef SDL_VIDEO_OPENGL_EGL
+-    if (Android_Window && !Android_Window->external_graphics_context) {
++    if (Android_Window && (Android_Window->flags & SDL_WINDOW_OPENGL) && !Android_Window->external_graphics_context) {
+         Android_LockActivityMutex();
+         android_egl_context_backup(Android_Window);
+@@ -147,5 +147,5 @@
+ #ifdef SDL_VIDEO_OPENGL_EGL
+     // Restore the GL Context from here, as this operation is thread dependent
+-    if (Android_Window && !Android_Window->external_graphics_context && !SDL_HasEvent(SDL_EVENT_QUIT)) {
++    if (Android_Window && (Android_Window->flags & SDL_WINDOW_OPENGL) && !Android_Window->external_graphics_context && !SDL_HasEvent(SDL_EVENT_QUIT)) {
+         Android_LockActivityMutex();
+         android_egl_context_restore(Android_Window);
+--- a/src/render/gpu/SDL_render_gpu.c
++++ b/src/render/gpu/SDL_render_gpu.c
+@@ -1475,6 +1475,7 @@
+     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
++    bool submitted = false;
+     if (renderer->window) {
+-        SDL_GPUTexture *swapchain;
++        SDL_GPUTexture *swapchain = NULL;
+         Uint32 swapchain_texture_width, swapchain_texture_height;
+         bool result = SDL_WaitAndAcquireGPUSwapchainTexture(data->state.command_buffer, renderer->window, &swapchain, &swapchain_texture_width, &swapchain_texture_height);
+@@ -1484,5 +1485,5 @@
+         }
+
+-        if (swapchain != NULL) {
++        if (result && swapchain != NULL) {
+             SDL_GPUBlitInfo blit_info;
+             SDL_zero(blit_info);
+@@ -1499,5 +1500,5 @@
+             SDL_BlitGPUTexture(data->state.command_buffer, &blit_info);
+
+-            SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
++            submitted = SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
+
+             if (swapchain_texture_width != data->backbuffer.width || swapchain_texture_height != data->backbuffer.height) {
+@@ -1511,10 +1512,10 @@
+         }
+     } else {
+-        SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
++        submitted = SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
+     }
+
+     data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
+
+-    return true;
++    return submitted && data->state.command_buffer != NULL;
+ }
+
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -1337,4 +1337,5 @@
+
+         if (data->native_window) {
++            SDL_SetPointerProperty(SDL_GetWindowProperties(Android_Window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+             ANativeWindow_release(data->native_window);
+             data->native_window = NULL;

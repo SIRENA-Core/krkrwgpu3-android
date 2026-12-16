@@ -23,7 +23,9 @@ TYN 接入时核对两份库的身份和接口，更新下载锁与图形桥，�
 
 ## Android 渲染兼容性
 
-默认使用 OpenGL ES，可用 `-render=software` 选择软件合成。软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于对照测试，内核暂未实现原生 Vulkan 后端。
+默认使用 OpenGL ES，可用 `-render=software` 选择软件合成。软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于 GLES 对照测试。
+
+可选的 C++ Vulkan 后端使用 SDL_GPU 管理设备和交换链。配置 CMake 时传入 `-DKR_ENABLE_VULKAN=ON`，或在工作流中选择 `vulkan`，并配套使用同一构建的两份运行库。仅实验构建支持 `-render=vulkan`，可追加 `-vkfilter=cas`。窗口合成和锐化走 Vulkan，图层、网格与遮罩保留 CPU 实现。启动前探测失败依次尝试 GLES 和软件合成。详见[实机记录](docs/联想TB375FC渲染验证.md)。
 
 - [实施方案及阶段条件](docs/Android渲染兼容性与Vulkan后端实施方案.md)
 - [Rust 调度与 wgpu 渲染候选方案](docs/Rust调度与wgpu渲染实施方案.md)

@@ -12,6 +12,9 @@ cp "$build/libkrkrsdl3.so" "$dist/"
 {
   echo 'Android arm64-v8a · API 28 · NDK 28.0.13004108 · GLES stage ABI V1'
   echo
+  if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
+    echo 'Experimental SDL_GPU Vulkan compositor enabled (-render=vulkan). GLES remains the default.'
+  fi
   echo "Source: $(git rev-parse HEAD)"
   echo
   for lib in libkrkrsdl3.so libSDL3.so; do
@@ -26,6 +29,10 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   grep -q 'NEEDED.*\[libSDL3.so\]' "$build/libkrkrsdl3.so.elf"
   grep -q ' krkrsdl3_register_stage$' "$build/libkrkrsdl3.so.symbols"
   grep -q ' SDL_main$' "$build/libkrkrsdl3.so.symbols"
+  if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
+    grep -Eq ' SDL_GetGPURendererDevice(@@.*)?$' "$build/libSDL3.so.symbols"
+    grep -q '^Feature: vulkan$' "$build/vcpkg_installed/vcpkg/status"
+  fi
   grep -q ' SDL_GL_SwapWindow' "$build/libSDL3.so.symbols"
   echo
   echo "Licenses: [engine and bundled dependencies](https://github.com/SIRENA-Core/krsdl3-android/tree/$(git rev-parse HEAD)), [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.4.12/LICENSE.txt), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$(git rev-parse HEAD)/third_party/CubismCore/LICENSE.md)"

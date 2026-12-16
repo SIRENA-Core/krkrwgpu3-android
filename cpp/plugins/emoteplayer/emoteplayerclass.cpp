@@ -845,6 +845,8 @@ void EmotePlayer::draw(iTJSDispatch2* objthis)
 
     if (emtEngine._mainfile != nullptr && emtEngine._mainmotion != nullptr)
     {
+        if (withoutAdaptor && renderer)
+            krkrsdl3::TVPMarkEmoteLayer();
         // 渲染统一走 core/render 的 2D 渲染抽象（GL/软渲染选择在 core 内部完成）
         krkrsdl3::iTVPRenderBackend* renderer = krkrsdl3::TVPGetRenderBackend();
         if (!renderer)

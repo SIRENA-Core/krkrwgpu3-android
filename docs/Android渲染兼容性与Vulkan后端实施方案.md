@@ -1,6 +1,6 @@
 # krkrsdl3 Android 渲染兼容性与 Vulkan 后端实施方案
 
-**状态**　2026-12-15，已在联想 TB375FC 建立单机基线，第二阶段已开始。见[验证记录](联想TB375FC渲染验证.md)与[回归方法](../tests/render/README.md)。目前没有可稳定复现的设备故障，保留 GLES 默认值。已提前接入[第四阶段的 GLES 舞台接口 V1](../tests/render/README.md#gles-舞台接口-v1)，用于独立验证滤镜。原生 Vulkan 后端和资源重建仍属计划。
+**状态**　2026-12-15，已在联想 TB375FC 建立单机基线，第二阶段已开始。见[验证记录](联想TB375FC渲染验证.md)与[回归方法](../tests/render/README.md)。目前没有可稳定复现的设备故障，保留 GLES 默认值。已提前接入[第四阶段的 GLES 舞台接口 V1](../tests/render/README.md#gles-舞台接口-v1)，用于独立验证滤镜。2026-12-16 已加入可选 C++ SDL_GPU Vulkan 路径，窗口与交换链交给 SDL3，图层和插件仍使用 CPU 合成。完整 GPU 图层迁移、上下文丢失后的全部资源重建和跨设备验收尚未完成。
 
 **方案关系**　[Android 端 Rust 调度、C++ 核心与 wgpu 渲染实施方案](Rust调度与wgpu渲染实施方案.md)提出以 Rust 的 wgpu 承接本方案第三阶段的 Vulkan 后端与第四阶段的滤镜接入。若采用该方案，本方案第三、四阶段暂缓，两种 Vulkan 实现择一推进；第一、二阶段结论与第五阶段验收原则继续适用，`-render=vulkan` 的滤镜执行方以该方案为准。
 

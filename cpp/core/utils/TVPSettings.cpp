@@ -208,6 +208,10 @@ void TVPSelectRenderer()
             else if (std::find(backends.begin(), backends.end(), "opengles2") != backends.end())
                 TVPSettings.renderer = "opengl";
         }
+#ifdef KR_ENABLE_VULKAN
+        else if (str == TJS_N("vulkan"))
+            TVPSettings.renderer = "vulkan";
+#endif
         else if (str == TJS_N("software") || str == TJS_N("sw"))
             TVPSettings.renderer = "software";
         else

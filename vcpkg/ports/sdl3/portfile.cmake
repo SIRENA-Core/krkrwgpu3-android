@@ -1,3 +1,7 @@
+if(VCPKG_TARGET_IS_ANDROID AND "vulkan" IN_LIST FEATURES)
+    set(android_vulkan_patch android-vulkan.patch)
+endif()
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO libsdl-org/SDL
@@ -7,6 +11,7 @@ vcpkg_from_github(
     PATCHES
         fix-freebsd.patch
         fix-android-jni-package.patch
+        ${android_vulkan_patch}
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

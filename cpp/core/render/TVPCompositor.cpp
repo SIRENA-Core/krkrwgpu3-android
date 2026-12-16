@@ -6,6 +6,10 @@
 
 #include "TVPCompositor.h"
 #include "krkrsdl3_stage.h"
+#ifdef KR_ENABLE_VULKAN
+#include "vulkan/Presenter.h"
+#include <unordered_map>
+#endif
 
 #ifdef _KRKRSDL3_GL
 #include "glad/glad.h"
@@ -50,6 +54,11 @@ void TVPSetUnderlayPresentHook(TVPUnderlayPresentHook hook)
 }
 // 本帧下层钩子是否真的绘制了内容（每帧由钩子重置/置位）
 static bool TVPUnderlayPresented = false;
+static bool emoteLayerUsed = false;
+void TVPMarkEmoteLayer()
+{
+    emoteLayerUsed = true;
+}
 void TVPSetUnderlayPresented(bool presented)
 {
     TVPUnderlayPresented = presented;
@@ -192,7 +201,7 @@ GLuint compileShader(GLenum type, const char* src)
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &src, nullptr);
     glCompileShader(shader);
-    GLint success;
+    GLint success = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
     if (!success)
     {
@@ -210,7 +219,7 @@ GLuint createProgram()
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
     glLinkProgram(prog);
-    GLint success;
+    GLint success = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &success);
     if (!success)
     {
@@ -220,7 +229,18 @@ GLuint createProgram()
     }
     glDeleteShader(vs);
     glDeleteShader(fs);
+    if (!success)
+    {
+        glDeleteProgram(prog);
+        return 0;
+    }
     return prog;
+}
+
+bool CheckWindowProgram()
+{
+    krkrsdl3_program = createProgram();
+    return krkrsdl3_program != 0;
 }
 
 namespace
@@ -310,9 +330,9 @@ static void GL_BaseSet(int w, int h)
     glDisable(GL_BLEND);
     glClear(GL_COLOR_BUFFER_BIT);
     if (krkrsdl3_program == 0 || glIsProgram(krkrsdl3_program) != GL_TRUE)
-    {
-        // Create shader program
         krkrsdl3_program = createProgram();
+    if (!krkrsdl3_vao)
+    {
         glGenVertexArrays(1, &krkrsdl3_vao);
         glGenBuffers(1, &krkrsdl3_vbo);
         glGenBuffers(1, &krkrsdl3_ebo);
@@ -607,6 +627,7 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
         }
         return nullptr;
     }
+protected:
     Texture* FindTexture(void* handle) const
     {
         for (auto* texture : Textures)
@@ -1255,6 +1276,10 @@ void main()
 )";
 #endif
 
+#ifdef KR_ENABLE_VULKAN
+#include "vulkan/Backend.inc"
+#endif
+
 class TVPOpenGLRenderBackend : public iTVPRenderBackend
 {
     struct Texture
@@ -1346,7 +1371,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         glBindAttribLocation(prog, 0, "aPos");
         glBindAttribLocation(prog, 1, "aTexCoord");
         glLinkProgram(prog);
-        GLint success;
+        GLint success = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &success);
         if (!success)
         {
@@ -1384,7 +1409,7 @@ class TVPOpenGLRenderBackend : public iTVPRenderBackend
         glBindAttribLocation(prog, 0, "aPos");
         glBindAttribLocation(prog, 1, "aTexCoord");
         glLinkProgram(prog);
-        GLint success;
+        GLint success = 0;
         glGetProgramiv(prog, GL_LINK_STATUS, &success);
         if (!success)
         {
@@ -1505,12 +1530,14 @@ public:
         static int frameCounter = 0;
         static TVPSceneProbeStats cached;
         static bool cachedHasBlack = false;
-        if (++frameCounter % 6 != 0)
+        static GLuint lastProbeTexture = 0;
+        if (lastProbeTexture == texId && ++frameCounter % 6 != 0)
         {
             stats = cached;
             return cachedHasBlack;
         }
 
+        lastProbeTexture = texId;
         if (!ProbeFBO)
             glGenFramebuffers(1, &ProbeFBO);
         GLint prevFbo = 0;
@@ -2232,6 +2259,7 @@ iTVPRenderBackend* TVPGetRenderBackend()
 
 void TVPShutdownRenderBackend()
 {
+    emoteLayerUsed = false;
     if (TVPCurrentRenderBackend)
     {
         if (stageHost.invalidate && TVPCurrentRenderBackendName == "opengl")
@@ -2251,6 +2279,10 @@ void TVPInitializeRenderBackend()
     TVPShutdownRenderBackend();
     if (TVPSettings.renderer == "opengl")
         TVPCurrentRenderBackend = new TVPOpenGLRenderBackend();
+#ifdef KR_ENABLE_VULKAN
+    else if (TVPSettings.renderer == "vulkan")
+        TVPCurrentRenderBackend = new TVPVulkanRenderBackend();
+#endif
     else
         TVPCurrentRenderBackend = new TVPSoftwareRenderBackend();
     TVPCurrentRenderBackendName = TVPCurrentRenderBackend->GetName();
@@ -2384,8 +2416,12 @@ void TVPRenderOnce(int winWidth, int winHeight)
         //   - 静态 CG 等正常场景（alpha 通道可用）走普通 alpha，不做键控。
         // 关键：判定依据是**内容**而非"游戏是否在驱动 Live2D"——切到静态 CG 后
         // 驱动还会残留约 1.4s，用驱动判定会让静态 CG 被键成透明（过渡黑屏）。
+        // Emote can switch to a scene with only RGB after opening a menu.
+        // Check the main scene only; ordinary transparent overlays must stay transparent.
+        const bool rgbOnly = emoteLayerUsed && sceneProbe.meanAlpha == 0.0f &&
+                             sceneProbe.colorOnlyRatio > 0.0f;
         const bool useAlphaScene =
-            TVPUnderlayPresentHookFn && sceneNeedsKeyedAlpha && retSpr &&
+            sceneNeedsKeyedAlpha && (TVPUnderlayPresentHookFn || rgbOnly) && retSpr &&
             retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0;
         if (retSpr && useAlphaScene)
         {

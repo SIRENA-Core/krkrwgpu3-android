@@ -20,6 +20,12 @@
             "platform": "android"
         }
     ],
+    "features": {
+        "vulkan": {
+            "description": "SDL3 native Vulkan presentation",
+            "dependencies": [{ "name": "sdl3", "features": ["vulkan"] }]
+        }
+    },
     "builtin-baseline": "8e8dfb4ba483886936ded5ca201b500b8d8b0096",
     "overrides": []
 }

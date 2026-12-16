@@ -3,6 +3,18 @@
 
 extern "C"
 {
+    SDL_Renderer* __real_SDL_CreateRenderer(SDL_Window*, const char*);
+    SDL_Renderer* __wrap_SDL_CreateRenderer(SDL_Window* window, const char* driver)
+    {
+        if ((RENDER_FAULT == 7 || RENDER_FAULT == 8) && driver &&
+            SDL_strcmp(driver, SDL_GPU_RENDERER) == 0)
+        {
+            SDL_SetError("Simulated unavailable Vulkan device");
+            return nullptr;
+        }
+        return __real_SDL_CreateRenderer(window, driver);
+    }
+
     bool __real_SDL_GL_MakeCurrent(SDL_Window*, SDL_GLContext);
     bool __real_SDL_GL_SwapWindow(SDL_Window*);
     bool __real_SDL_RenderPresent(SDL_Renderer*);
@@ -11,7 +23,8 @@ extern "C"
 
     bool __wrap_SDL_GL_MakeCurrent(SDL_Window* window, SDL_GLContext context)
     {
-        return RENDER_FAULT != 1 && __real_SDL_GL_MakeCurrent(window, context);
+        return RENDER_FAULT != 1 && RENDER_FAULT != 8 &&
+               __real_SDL_GL_MakeCurrent(window, context);
     }
 
     bool __wrap_SDL_GL_SwapWindow(SDL_Window* window)

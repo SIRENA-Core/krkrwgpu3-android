@@ -22,6 +22,7 @@ public final class RenderTest extends Activity {
         File script = new File(dir, archive ? "data.xp3" : "startup.tjs");
         File save = new File(dir, "savedata");
         boolean software = getIntent().getBooleanExtra("sw", false);
+        boolean vulkan = !software && getIntent().getBooleanExtra("vk", false);
         boolean filter = !software && getIntent().getBooleanExtra("cas", false);
         String entry = archive || getIntent().getBooleanExtra("direct", false)
                 ? script.getAbsolutePath() : dir.getAbsolutePath() + "/";
@@ -34,11 +35,16 @@ public final class RenderTest extends Activity {
             }
             Intent launch = new Intent(this, Krkrsdl3Activity.class);
             launch.putStringArrayListExtra(LaunchContract.GAME_ARGS, new ArrayList<>(Arrays.asList(
-                    entry, software ? "-render=software" : "-render=opengl", "-savedir=" + save)));
+                    entry, software ? "-render=software" : vulkan ? "-render=vulkan" : "-render=opengl",
+                    "-savedir=" + save)));
+            if (vulkan && filter) {
+                ArrayList<String> args = launch.getStringArrayListExtra(LaunchContract.GAME_ARGS);
+                args.add("-vkfilter=cas");
+            }
             launch.putExtra(LaunchContract.GAME_PATH, entry);
             launch.putExtra(LaunchContract.PATH, dir.getAbsolutePath());
             launch.putExtra(LaunchContract.FOCUS, "true");
-            if (filter) {
+            if (filter && !vulkan) {
                 launch.putExtra(LaunchContract.GRAPHICS_FILTER_CHAIN, "v1:cas");
                 launch.putExtra(LaunchContract.GRAPHICS_FILTER_ENABLED, true);
                 launch.putExtra(LaunchContract.GRAPHICS_FILTER_ANALYZER, true);

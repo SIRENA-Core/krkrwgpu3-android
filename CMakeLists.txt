@@ -56,6 +56,11 @@ set(USE_SDL3 ON CACHE BOOL "Use SDL3" FORCE)
 # 感觉没必要禁用，OFF的实现基本没用༼ ༎ຶ ෴ ༎ຶ༽
 option(USE_FFMPEG "Use FFmpeg for video/audio decoding" ON)
 
+option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
+if(KR_ENABLE_VULKAN)
+    list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
+endif()
+
 # 建立项目
 project(krkrsdl3 VERSION "0.0.6" LANGUAGES C CXX)
 

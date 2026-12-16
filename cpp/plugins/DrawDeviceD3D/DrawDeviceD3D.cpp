@@ -111,7 +111,7 @@ void DrawDeviceD3D::EnsureBackend()
 
 bool DrawDeviceD3D::IsSoftwareBackend() const
 {
-    return Backend && std::string(Backend->GetName()) == "software";
+    return Backend && !Backend->IsHardware();
 }
 
 // ===========================================================================

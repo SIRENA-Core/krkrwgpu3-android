@@ -23,6 +23,10 @@
 #include "TVPSettings.h"
 #include "TVPCompositor.h"
 #include "TVPDebug.h"
+#ifdef KR_ENABLE_VULKAN
+#include "vulkan/Presenter.h"
+static std::atomic<bool> deviceLost{false};
+#endif
 
 static SDL_Window* tvp_window;
 static SDL_Renderer* tvp_renderer = NULL;
@@ -93,11 +97,32 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, winWidth);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, winHeight);
+#ifdef KR_ENABLE_VULKAN
+    if (TVPSettings.renderer == "vulkan")
+    {
+        deviceLost.store(false);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
+                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+        tvp_window = SDL_CreateWindowWithProperties(props);
+        tTJSVariant filter;
+        bool cas = TVPGetCommandLine(TJS_N("-vkfilter"), &filter) && ttstr(filter) == TJS_N("cas");
+        if (!krkrsdl3::vk::Open(tvp_window, cas))
+        {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Vulkan initialization failed, trying GLES: %s",
+                        SDL_GetError());
+            if (tvp_window)
+                SDL_DestroyWindow(tvp_window);
+            tvp_window = nullptr;
+            TVPSettings.renderer = "opengl";
+        }
+    }
+#endif
     if (TVPSettings.renderer == "opengl")
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
-    else
+    else if (!tvp_window)
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_RESIZABLE);
-    tvp_window = SDL_CreateWindowWithProperties(props);
+    if (!tvp_window)
+        tvp_window = SDL_CreateWindowWithProperties(props);
 
     auto initSoftwareRenderer = [&]() -> bool {
         if (!tvp_window)
@@ -153,6 +178,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         if (glReady)
             glReady = gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #endif
+        if (glReady && !krkrsdl3::CheckWindowProgram())
+        {
+            SDL_SetError("GLES window shader unavailable");
+            glReady = false;
+        }
         if (!glReady)
         {
             SDL_Log("Failed to create or initialize the OpenGL context: %s", SDL_GetError());
@@ -167,7 +197,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             krkrsdl3::fetchGLInfo();
         }
     }
-    else
+    else if (TVPSettings.renderer == "software")
     {
         if (!initSoftwareRenderer())
             return SDL_APP_FAILURE;
@@ -356,6 +386,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     {
         // SDL restores the EGL binding before DID_ENTER_FOREGROUND. Lifecycle
         // callbacks may run off-thread, so leave all graphics work to AppIterate.
+#ifdef KR_ENABLE_VULKAN
+        case SDL_EVENT_RENDER_DEVICE_LOST:
+        case SDL_EVENT_RENDER_DEVICE_RESET:
+            deviceLost.store(true);
+            break;
+#endif
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
             inBackground.store(true);
             break;
@@ -456,7 +492,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
 
     // Android may expose a portrait logical window with a landscape drawable.
     int RW = 0, RH = 0;
-    const bool sized = gl ? SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH)
+    const bool sized = (gl || TVPSettings.renderer == "vulkan") ? SDL_GetWindowSizeInPixels(tvp_window, &RW, &RH)
                           : SDL_GetWindowSize(tvp_window, &RW, &RH);
     if (!sized)
         return RetryPresent("SDL window size");
@@ -488,6 +524,26 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         lastPresenterHeight = RH;
         krkrsdl3::TVPRequestPresent();
     }
+#ifdef KR_ENABLE_VULKAN
+    if (TVPSettings.renderer == "vulkan")
+    {
+        static Uint64 lastPresent = 0;
+        if (deviceLost.load())
+            return FailOutput("Vulkan device lost");
+        if (!krkrsdl3::TVPConsumePresentRequest() && lastPresent && SDL_GetTicks()-lastPresent < 500)
+        {
+            SDL_Delay(1);
+            return SDL_APP_CONTINUE;
+        }
+        if (!krkrsdl3::vk::Begin(RW, RH))
+            return RetryPresent("Vulkan begin");
+        krkrsdl3::TVPRenderOnce(RW, RH);
+        if (!krkrsdl3::vk::Present())
+            return RetryPresent("Vulkan present");
+        lastPresent = SDL_GetTicks();
+    }
+    else
+#endif
     if (gl)
     {
         static Uint64 perfPeriodStart = 0;
@@ -618,6 +674,9 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result)
     if (::Application)
         ::Application->OnExit();
     krkrsdl3::TVPShutdownRenderBackend();
+#ifdef KR_ENABLE_VULKAN
+    krkrsdl3::vk::Close();
+#endif
     if (TVPSettings.renderer == "opengl")
     {
         if (tvp_glContext)

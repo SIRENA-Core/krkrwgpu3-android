@@ -99,3 +99,22 @@ set(KRKRSDL_CORE_FFMPEG_SRC
     ${KRKRSDL_CORE_PATH}/media/movie/VideoPlayerVideo.cpp
     ${KRKRSDL_CORE_PATH}/media/movie/VideoReferenceClock.cpp
 )
+
+if(KR_ENABLE_VULKAN)
+    set(kr_vk_dir "${KRKRSDL_CORE_PATH}/render/vulkan")
+    file(GLOB kr_glslc "${CMAKE_ANDROID_NDK}/shader-tools/*/glslc"
+                       "${CMAKE_ANDROID_NDK}/shader-tools/*/glslc.exe")
+    list(GET kr_glslc 0 kr_glslc)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sharpen.inc"
+        COMMAND "${kr_glslc}" -O -mfmt=c "${kr_vk_dir}/sharpen.frag"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/sharpen.inc"
+        DEPENDS "${kr_vk_dir}/sharpen.frag" VERBATIM)
+    list(APPEND KRKRSDL_CORE_SRC "${kr_vk_dir}/Presenter.cpp"
+                                 "${CMAKE_CURRENT_BINARY_DIR}/sharpen.inc")
+    set_source_files_properties("${kr_vk_dir}/Presenter.cpp"
+        PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+    set_source_files_properties("${KRKRSDL_CORE_PATH}/render/TVPCompositor.cpp"
+        "${KRKRSDL_CORE_PATH}/utils/TVPSettings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/sdl3/sdl3_entry.cpp"
+        PROPERTIES COMPILE_DEFINITIONS KR_ENABLE_VULKAN=1)
+endif()

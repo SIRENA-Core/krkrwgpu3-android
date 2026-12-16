@@ -206,6 +206,7 @@ void TVPInitializeRenderBackend();
 void TVPShutdownRenderBackend();
 iTVPRenderBackend* TVPGetRenderBackend();
 
+bool CheckWindowProgram();
 void fetchGLInfo();
 TVPSprite* KRKR_Get_Current_Sprite();
 // 贴图管理
@@ -234,6 +235,7 @@ void TVPSetUnderlayPresentHook(TVPUnderlayPresentHook hook);
 // 仅当为 true 时，场景贴图才按「纯黑视为透明」绘制（露出下方模型）；
 // 否则场景按不透明绘制，避免普通场景的黑色区域被误当透明。
 void TVPSetUnderlayPresented(bool presented);
+void TVPMarkEmoteLayer();
 // Live2D 插件合成帧计数（诊断用：门控 FBO0 截屏在 CG 场景触发）
 extern int g_l2dCompositeCount;
 // Live2D 插件最近一次把模型帧回填进游戏 KAG 图层的时间戳（TVPGetRoughTickCount）。

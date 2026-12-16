@@ -81,9 +81,11 @@ adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev
 | 1 | 初始化绑定失败 | 启动脚本前回退到软件合成 |
 | 2 | 前三次交换失败 | 同场景恢复，另测静态场景 |
 | 3 | 第 32 次交换后持续失败 | 有限重试后显示错误，可退出 |
-| 4 | 软件呈现前两次失败 | 用 `--ez sw true` 启动后恢复 |
+| 4 | SDL_RenderPresent 前两次失败 | 用 `--ez sw true` 或 `--ez vk true` 启动后恢复 |
 | 5 | 2 秒后读不到当前上下文 | 报错退出，停止使用旧资源 |
 | 6 | 初始 700 ms 像素尺寸为零 | 等待有效尺寸后呈现 |
+| 7 | 创建 SDL_GPU 渲染器失败 | Vulkan 请求回退到 GLES |
+| 8 | SDL_GPU 与 GL 绑定均失败 | Vulkan 请求回退到软件合成 |
 
 ## GLES 舞台接口 V1
 
@@ -102,3 +104,7 @@ adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev
 # 设备临时目录内
 LD_LIBRARY_PATH=. ./stage_contract
 ```
+
+## Vulkan 候选
+
+用 `-DKR_ENABLE_VULKAN=ON` 构建配对运行库，按 TYN 的候选构建说明打包到隔离宿主。启动 `probe.RenderTest` 时附加 `--ez vk true`，再加 `--ez cas true` 可测 Vulkan 锐化。软件开关优先。检查 `KR Vulkan ready: driver=vulkan`、实际后端、色块方向和移动白条。故障 7、8 要求同时传入 Vulkan 开关。每次切换候选后检查两库身份，故障版验收后恢复无注入构建。

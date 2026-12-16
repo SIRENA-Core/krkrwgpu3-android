@@ -2,6 +2,10 @@ name: TYN Android runtime
 on:
   workflow_dispatch:
     inputs:
+      vulkan:
+        description: Build the experimental SDL_GPU Vulkan backend
+        type: boolean
+        default: false
       publish:
         description: Publish a new GitHub Release after verification
         type: boolean
@@ -58,6 +62,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DANDROID=ON -DANDROID_ABI=arm64-v8a \
             -DCUBISM_CORE_ROOT="$GITHUB_WORKSPACE/.cubism-sdk/CubismCore" \
+            -DKR_ENABLE_VULKAN=${{ inputs.vulkan && 'ON' || 'OFF' }} \
             -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target krkrsdl3 --parallel 4
       - name: Check runtime ABI and package
