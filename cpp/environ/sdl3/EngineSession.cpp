@@ -1,5 +1,6 @@
 #define SDL_MAIN_USE_CALLBACKS
 #include "EngineSession.h"
+#include "RustBridge.h"
 #include "SessionWait.h"
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_log.h>
@@ -43,23 +44,16 @@ struct Session
         if (destroyRequested && !depth && !destroyed)
         {
             destroyed = true;
-            try
-            {
+            Dispatch(KR_DESTROY, [] {
                 krkrsdl3::DestroyEngine();
-            }
-            catch (...)
-            {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Engine cleanup failed");
-            }
+                return SDL_APP_SUCCESS;
+            });
         }
     }
 
     template <typename Callback>
-    SDL_AppResult Invoke(Callback callback)
+    static SDL_AppResult Guard(Callback callback) noexcept
     {
-        if (stopping.load())
-            return failed ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
-        ++depth;
         auto result = SDL_APP_FAILURE;
         try
         {
@@ -77,6 +71,45 @@ struct Session
         {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Unhandled exception in engine callback");
         }
+        return result;
+    }
+
+    template <typename Callback>
+    SDL_AppResult Dispatch(uint32_t phase, Callback callback)
+    {
+        const bool pump = phase == KR_EVENT || phase == KR_TICK;
+#ifdef KR_ENABLE_RUST
+        static_assert(SDL_APP_CONTINUE == 0 && SDL_APP_SUCCESS == 1 && SDL_APP_FAILURE == 2);
+        struct Call
+        {
+            Session* session;
+            Callback* callback;
+        } call{this, &callback};
+        KrStep drain = [](void* ctx) noexcept -> int32_t {
+            auto owner = static_cast<Call*>(ctx)->session;
+            return Guard([&] { return owner->Drain(); });
+        };
+        return static_cast<SDL_AppResult>(kr_rust_dispatch(
+            KR_RUST_ABI_VERSION, phase, &call, pump ? drain : nullptr,
+            [](void* ctx) noexcept -> int32_t { return Guard(*static_cast<Call*>(ctx)->callback); }));
+#else
+        if (pump)
+        {
+            auto result = Guard([&] { return Drain(); });
+            if (result != SDL_APP_CONTINUE)
+                return result;
+        }
+        return Guard(callback);
+#endif
+    }
+
+    template <typename Callback>
+    SDL_AppResult Invoke(uint32_t phase, Callback callback)
+    {
+        if (stopping.load())
+            return failed ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
+        ++depth;
+        const auto result = Dispatch(phase, callback);
         --depth;
         failed |= result == SDL_APP_FAILURE;
         if (result != SDL_APP_CONTINUE)
@@ -138,7 +171,7 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv)
         return SDL_APP_FAILURE;
     session.owner = std::this_thread::get_id();
     *state = &session;
-    return session.Invoke([&] { return krkrsdl3::StartEngine(argc, argv); });
+    return session.Invoke(KR_START, [&] { return krkrsdl3::StartEngine(argc, argv); });
 }
 
 SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
@@ -186,18 +219,12 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
         krkrsdl3::TVPRequestPresent();
         return SDL_APP_CONTINUE;
     }
-    return session.Invoke([&] {
-        auto result = session.Drain();
-        return result == SDL_APP_CONTINUE ? krkrsdl3::HandleEngineEvent(event) : result;
-    });
+    return session.Invoke(KR_EVENT, [&] { return krkrsdl3::HandleEngineEvent(event); });
 }
 
 SDL_AppResult SDL_AppIterate(void*)
 {
-    return session.Invoke([] {
-        auto result = session.Drain();
-        return result == SDL_APP_CONTINUE ? krkrsdl3::TickEngine() : result;
-    });
+    return session.Invoke(KR_TICK, krkrsdl3::TickEngine);
 }
 
 void SDL_AppQuit(void* state, SDL_AppResult)

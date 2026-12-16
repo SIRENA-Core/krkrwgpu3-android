@@ -74,3 +74,11 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 - TB375FC / Android 16 / arm64，NDK 28，Release，Vulkan ON、Rust OFF，独立 Debug 宿主。内核 SHA-256 a1fac5d6d3a6b0ec9136d3faeba82efc190e680b02698d3a390e2c718d107384，Build ID 651de49d5ef9cedb5532652ef7142a5bad0c8a73。SDL3 SHA-256 5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159，Build ID 79a1d8180a0b0db480bda250f98675ca70227efb。
 - [复现](../tests/session/README.md) 9/9。三路径实际初始化、模态窗口定时关闭、启动期退出守卫、定时器 exit 不继续及 terminate 继续、输入与消息等待销毁均通过。首次 GLES 延迟脚本在 join 临界点结束，SDL 记录 EGLSurface 上下文仍可能活动，未证明 GLES 强制销毁安全。改用 Vulkan 延迟 5.5 秒确认超时路径及一次清理。
 - 仍缺真实递归菜单、系统文件选择器、消息再投递次序、后台重试退出、混淆与商业脚本验证。上述结果限已测范围。
+
+### R3 · 实验性 Rust 调度
+
+- R2 之上增加无状态调度，Rust 决定先排空事件再执行当前事件或迭代，终止时短路。C++ 保留会话、异常处理及 SDLThread 归属。无结构体传递，仅同步借用 opaque 指针和函数。退出无须 Rust 析构。
+- 同 R2 设备和构建，Rust ON，SDL 身份不变。内核 SHA-256 995a184f602fcb312b8fc199e15704e526bc1a3514a9a9bae209e1ae791ea1d6，Build ID 4a0c9cef05bfd81c70d51b42604e5490641eafad。NDK 构建、打包、git diff --check、stable 主机 Clippy 与设备四项契约通过。
+- rust_contract 每组百万轮，七组中位数每轮直接 0.39 ns、Rust 3.88 ns，包含一次 19.90 ns 离群。允许直接调用内联，仅估算无业务调度成本。从 onDestroy 到内核清理日志各单次，A/C 为 30/27 ms，B/D 为 58/53 ms，软件为 34/30 ms。样本不足以判断加速。
+- 价值限于验证跨语言嵌套与停止短路。增加双侧状态码与调度次序的维护成本，无实测收益支持默认启用，R4 采用 C++。关闭 KR_ENABLE_RUST 可独立回退。
+- 同一套独立宿主脚本 9/9 通过，未覆盖项同 R2。

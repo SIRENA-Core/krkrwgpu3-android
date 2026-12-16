@@ -103,9 +103,9 @@ out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libkrkrsdl3.so
 默认同时构建 `arm64-v8a` 与 `armeabi-v7a`。AAR 包含 SDL3 Java glue、
 `KRKRActivity/KRKRCall`、引擎 assets 和对应 Native 库。
 
-## 可选 Rust ABI 验证
+## 可选 Rust 调度验证
 
-R1 仅验证 arm64 C++ → Rust → C++ 调用。默认关闭，未接管调度，未接入 wgpu。
+R3 在 arm64 通过 Rust 调用启动、事件、迭代和清理，事件和迭代先排空跨线程队列。默认关闭，未接入 wgpu。
 SDK 和 Release 默认构建无需 Rust。实验构建需 rustup，版本和目标见
 [rust-toolchain.toml](rust/rust-toolchain.toml)。在已配置的 arm64 Android Ninja 构建目录使用以下命令。
 
