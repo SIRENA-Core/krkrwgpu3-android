@@ -108,3 +108,31 @@ LD_LIBRARY_PATH=. ./stage_contract
 ## Vulkan 候选
 
 用 `-DKR_ENABLE_VULKAN=ON` 构建配对运行库，按 TYN 的候选构建说明打包到隔离宿主。启动 `probe.RenderTest` 时附加 `--ez vk true`，再加 `--ez cas true` 可测 Vulkan 锐化。软件开关优先。检查 `KR Vulkan ready: driver=vulkan`、实际后端、色块方向和移动白条。故障 7、8 要求同时传入 Vulkan 开关。每次切换候选后检查两库身份，故障版验收后恢复无注入构建。
+
+## R0 后端选择契约
+
+在独立的 arm64 原生构建目录里追加以下配置，分别测默认构建和 Vulkan 构建。与故障注入分开使用。
+
+```sh
+cmake -S "$KR" -B "$TEST_BUILD" \
+  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$KR/tests/render/contracts.cmake"
+cmake --build "$TEST_BUILD" --target renderer_contract stage_contract
+```
+
+将这两个程序和该构建的配对库放入设备独立临时目录。默认构建运行
+`LD_LIBRARY_PATH=. ./renderer_contract default`，启用 SDL_GPU 时改传 `vulkan`。
+再运行 `LD_LIBRARY_PATH=. ./stage_contract`。均应退出 0。测试结束后删除该临时目录。
+
+选择测试直接调用 TVPSetCommandLine 和 TVPSelectRenderer，使用 SDL 编译进库的驱动列表。
+它不启动 Activity、解析完整 argv 或创建窗口。实际呈现、启动回退和帧间隔须用隔离宿主另测。
+
+## R0 同轮采样
+
+只在空闲测试机上使用。按前文安装已核验两库的 Vulkan 隔离 APK，并写入原版自建脚本。
+以下命令会反复停止和启动测试包，依次测 GLES、SDL_GPU 和软件合成三轮，每次预热 6 秒、采样 60 秒。
+传入从 APK 运行库包解出的内核 SHA-256，另行登记 APK 与 SDL3 身份。保持前台，不操作设备。
+用 force-stop 隔离各轮，退出正确性需另测。
+
+```sh
+python3 -B "$KR/tests/render/baseline.py" --serial "$ANDROID_SERIAL" --kernel-sha256 "$KERNEL_SHA256"
+```
