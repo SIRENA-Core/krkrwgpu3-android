@@ -1724,10 +1724,12 @@ public:
     {
         if (self)
             LIVE2D_LOG("Live2DModel.show id=%d", self->modelId_);
+#if defined(__aarch64__)
         // 游戏显示模型时置为当前活动模型；由插件侧常驻（AddRef），
         // 避免脚本变量被 GC 后模型对象析构 → 每帧只能推静态缓存帧。
         if (self)
             self->RetainAsActive();
+#endif
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
@@ -2413,6 +2415,7 @@ public:
 };
 
 // ---- Phase 5：跨插件显示入口（krkrgles 的 makeCurrent / Live2DDevice.render 调用）----
+#if defined(__aarch64__)
 namespace
 {
 // pre-present 钩子：在 BeginFrame 之前把模型渲染进独立 target（不碰窗口贴图）
@@ -2448,10 +2451,13 @@ void Live2DUnderlayPresentHook(int winWidth, int winHeight, float x, float y, fl
 }
 } // namespace
 
+#endif
+
 namespace krkrsdl3
 {
 bool Live2DCompositeToScreen()
 {
+#if defined(__aarch64__)
     // 注册钩子（幂等）：pre-present 渲染模型到离屏 target，
     // underlay 在场景之前上屏（模型是 CG 层，对话框等 UI 应在它之上）
     static bool registered = false;
@@ -2463,6 +2469,9 @@ bool Live2DCompositeToScreen()
         LIVE2D_LOG("Live2D hooks registered (pre-present + underlay)");
     }
     return true;
+#else
+    return false;
+#endif
 }
 
 // krkrgles 图层桥入口：游戏脚本（AffineSourceLive2D → _window.glesCapture /

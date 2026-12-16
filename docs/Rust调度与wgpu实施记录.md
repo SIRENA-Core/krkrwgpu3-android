@@ -18,3 +18,9 @@
 同轮 A/B/G 使用上述同一 APK 的自建动画，关闭滤镜，每组 3 次独立冷启动，预热后各采 60 秒。以 SurfaceFlinger 帧间隔 P95 的三轮中位数为基线。采用原渲染方案的 10% 退化警戒线，出现新增黑屏、退出卡死或重复启动即暂停推广。这个场景用于回归检查，尚无可稳定复现的目标故障或需要 wgpu 解决的性能瓶颈，按方案最多推进至 R5 隔离原型。
 
 **前台采样待补。** 测试机正在运行正式游戏，本次先完成不占用前台的检查。新增[三轮采样程序](../tests/render/README.md#r0-同轮采样)。在取得同轮数据之前不作性能结论，不开始 R2 生命周期改造。
+
+## R1 前置修复 · SDK 双 ABI
+
+关闭 Rust 的 `:sdk:assembleRelease` 首次在 armeabi-v7a 失败。Live2D 的 show 和呈现钩子调用了仅在 `__aarch64__` 定义的方法，产生 5 处编译错误。按现有边界保护这些调用及注册，非 arm64 的合成入口返回 false。未改变 arm64 钩子和绑定。
+
+JDK 17、Gradle 8.10、离线重新执行 `:sdk:assembleRelease --no-daemon --offline` 成功。AAR 含两个 ABI 各自的内核与 SDL3、classes.jar、D3DEmote.tjs 和字体。未在 32 位设备运行，未验证 Live2D 动画。
