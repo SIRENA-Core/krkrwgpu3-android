@@ -32,3 +32,4 @@ ohos/.idea/
 /.cubism-sdk/
 /third_party/CubismCore/include/
 /third_party/CubismCore/lib/
+/rust/target/

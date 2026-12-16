@@ -15,6 +15,12 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
     echo 'Experimental SDL_GPU Vulkan compositor enabled (-render=vulkan). GLES remains the default.'
   fi
+  if grep -q '^KR_ENABLE_RUST:BOOL=ON$' "$build/CMakeCache.txt"; then
+    echo 'Experimental Rust ABI probe enabled. Test only.'
+    "$bin/llvm-nm" --defined-only "$build/libkrkrsdl3.so.sym" > "$build/kernel.symbols"
+    grep -q ' kr_rust_version$' "$build/kernel.symbols"
+    grep -q ' kr_rust_probe$' "$build/kernel.symbols"
+  fi
   echo "Source: $(git rev-parse HEAD)"
   echo
   for lib in libkrkrsdl3.so libSDL3.so; do
@@ -28,6 +34,10 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   done
   grep -q 'NEEDED.*\[libSDL3.so\]' "$build/libkrkrsdl3.so.elf"
   grep -q ' krkrsdl3_register_stage$' "$build/libkrkrsdl3.so.symbols"
+  if grep -q ' kr_rust_' "$build/libkrkrsdl3.so.symbols"; then
+    echo 'Internal Rust symbols leaked into the public ABI' >&2
+    exit 1
+  fi
   grep -q ' SDL_main$' "$build/libkrkrsdl3.so.symbols"
   if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
     grep -Eq ' SDL_GetGPURendererDevice(@@.*)?$' "$build/libSDL3.so.symbols"

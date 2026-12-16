@@ -56,6 +56,13 @@ set(USE_SDL3 ON CACHE BOOL "Use SDL3" FORCE)
 # 感觉没必要禁用，OFF的实现基本没用༼ ༎ຶ ෴ ༎ຶ༽
 option(USE_FFMPEG "Use FFmpeg for video/audio decoding" ON)
 
+option(KR_ENABLE_RUST "Enable experimental arm64 Rust scheduler ABI probe" OFF)
+set(KR_RUST_ACTIVE OFF)
+if(KR_ENABLE_RUST AND ANDROID_ABI STREQUAL "arm64-v8a")
+    set(KR_RUST_ACTIVE ON)
+endif()
+message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust scheduler ABI probe = ${KR_RUST_ACTIVE}")
+
 option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
 if(KR_ENABLE_VULKAN)
     list(APPEND VCPKG_MANIFEST_FEATURES vulkan)

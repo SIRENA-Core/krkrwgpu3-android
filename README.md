@@ -103,6 +103,22 @@ out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libkrkrsdl3.so
 默认同时构建 `arm64-v8a` 与 `armeabi-v7a`。AAR 包含 SDL3 Java glue、
 `KRKRActivity/KRKRCall`、引擎 assets 和对应 Native 库。
 
+## 可选 Rust ABI 验证
+
+R1 仅验证 arm64 C++ → Rust → C++ 调用。默认关闭，未接管调度，未接入 wgpu。
+SDK 和 Release 默认构建无需 Rust。实验构建需 rustup，版本和目标见
+[rust-toolchain.toml](rust/rust-toolchain.toml)。在已配置的 arm64 Android Ninja 构建目录使用以下命令。
+
+```sh
+cmake -S . -B "$TEST_BUILD" -DKR_ENABLE_RUST=ON
+cmake --build "$TEST_BUILD" --target krkrsdl3 rust_contract
+```
+
+Cargo 以 `--locked` 构建 staticlib 并静态链接进内核。可与 `KR_ENABLE_VULKAN` 组合，其他 ABI 保持纯 C++。
+将 `rust_contract` 推送至设备独立临时目录执行，期望退出 0。实验内核在 SDL_AppInit 开始时执行同版探针，成功输出 `Rust scheduler ABI v1 probe passed`。
+工作流的 `rust_probe` 选项仅验证构建，禁止与发布同时使用。
+详见[阶段记录](docs/Rust调度与wgpu实施记录.md)。
+
 ## SDK 宿主集成示例
 
 SDK 不向宿主应用注入 Activity、存储权限、FileProvider 或界面资源。宿主需要在

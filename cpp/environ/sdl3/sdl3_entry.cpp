@@ -28,6 +28,16 @@
 static std::atomic<bool> deviceLost{false};
 #endif
 
+#ifdef KR_ENABLE_RUST
+#include "RustBridge.h"
+extern "C" {
+static uint32_t RustProbeIncrement(uint32_t value) noexcept
+{
+    return value + 1;
+}
+}
+#endif
+
 static SDL_Window* tvp_window;
 static SDL_Renderer* tvp_renderer = NULL;
 static SDL_GLContext tvp_glContext = NULL;
@@ -70,6 +80,16 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     outputFailed = false;
     failedPresents = 0;
     retryPresentAt = 0;
+#ifdef KR_ENABLE_RUST
+    if (kr_rust_version() != KR_RUST_ABI_VERSION ||
+        kr_rust_probe(KR_RUST_ABI_VERSION, 41, RustProbeIncrement) != 0)
+    {
+        SDL_Log("Rust scheduler ABI probe failed");
+        return SDL_APP_FAILURE;
+    }
+    SDL_Log("Rust scheduler ABI v%u probe passed", KR_RUST_ABI_VERSION);
+#endif
+
     // exeName gameNamey args
     if (argc < 2)
     {

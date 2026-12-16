@@ -136,6 +136,10 @@ foreach(_ftd bz2 brotlicommon brotlidec brotlienc)
     endif()
 endforeach()
 
+if(KR_RUST_ACTIVE)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/rust.cmake)
+endif()
+
 #
 # 3. 完事后拷贝资源
 #

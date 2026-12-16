@@ -24,3 +24,26 @@
 关闭 Rust 的 `:sdk:assembleRelease` 首次在 armeabi-v7a 失败。Live2D 的 show 和呈现钩子调用了仅在 `__aarch64__` 定义的方法，产生 5 处编译错误。按现有边界保护这些调用及注册，非 arm64 的合成入口返回 false。未改变 arm64 钩子和绑定。
 
 JDK 17、Gradle 8.10、离线重新执行 `:sdk:assembleRelease --no-daemon --offline` 成功。AAR 含两个 ABI 各自的内核与 SDL3、classes.jar、D3DEmote.tjs 和字体。未在 32 位设备运行，未验证 Live2D 动画。
+
+## R1 · 2026-12-16 · arm64 可选构建和内部 C ABI
+
+基于 `fb9fe85` 加本阶段修改。工具链沿用 R0，vcpkg `a1cae005c39be7b18ba319fced856b68d7276271`，Rust 1.96.0，aarch64-linux-android，scheduler feature，panic=abort。Cargo.lock 仅含本地 crate，无第三方 crate、wgpu 或新增运行库。关闭 `KR_ENABLE_RUST` 可撤销探针。未调整 JNI、Java、资源或主循环。实验库不发布。
+
+### 本地构建与产物
+
+- 从 PATH 移除 Cargo 后，Gradle 离线执行默认 Release，两个 ABI 的配置与构建任务通过。额外向 armeabi-v7a 传 ON，实际开关仍为 OFF，生成的 Ninja 文件不含 Rust 定义或归档。
+- 以下是 arm64 Ninja Release 经过打包脚本检查的本地产物，选项顺序为 Rust / SDL_GPU。两组 SDL_GPU 的 SDL3 完全相同。库身份随工具链和源码变化，不作为 TYN 白名单。
+
+| 开关 | 库 | 字节 | Build ID | SHA-256 |
+| --- | --- | ---: | --- | --- |
+| 关 / 开 | libkrkrsdl3.so | 28368680 | `ffd7a8cdf8d38a86c937e6e763aa4e85503e9f7d` | `c93123789cd2f24773985e84c23849b46049276ebe79d1ac9a7990d011828e20` |
+| 关 / 开 | libSDL3.so | 2360592 | `79a1d8180a0b0db480bda250f98675ca70227efb` | `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159` |
+| 开 / 开 | libkrkrsdl3.so | 28369352 | `319bb29026bb1e75ec43d271f5e15f72a57f7630` | `150d9be73836e3aa6afe49f1e27f3f16274e3c632168942c2946ba3afb0fe1c0` |
+| 开 / 关 | libkrkrsdl3.so | 28353976 | `69193459edd86f2f585180bc7b9926f3030aa7b3` | `7cafdf0f03715a5413bf88a2844e195a37d799f0cc1a74d4669938f5a44a69ea` |
+| 开 / 关 | libSDL3.so | 2053272 | `c6ae4383b991cdf2c14bc5555f7273923e47581a` | `9b1ae950c5b90168193f474c3f53dbcf7eba7230729ae025dcdba83f34def790` |
+
+### 静态与真机验证
+
+- 初版链接中 Rust 归档抢先解析数学函数及 `__emutls_get_address`。优先链接 NDK libm 和 compiler builtins 后，SDL_GPU 组开启探针增加 672 字节。两内核 `llvm-nm -D` 的名称和类型排序后完全一致，NEEDED 相同，无新增 `_Unwind_*` 或 `libc++_shared`。三组均通过 AArch64、LOAD 对齐、Build ID、SDL_main、Stage V1 和内部符号可见性检查。
+- 在 R0 同一设备独立进程中，三组均通过后端选择、Stage V1 和 SDL_AppInit 缺参早退检查。开启 Rust 的两组均在早退前打印 ABI v1 成功日志，独立 rust_contract 检查版本、空回调、错误结果、无符号回绕与调用次数，均退出 0。
+- 工作流增加仅构建选项，已在本地检查 YAML 语法、打包脚本和 Rust 格式。未触发远端 CI。以上未创建游戏窗口，不能说明真实呈现、游戏或 TYN 滤镜兼容性。R2 前补齐 R0 同轮基线。
