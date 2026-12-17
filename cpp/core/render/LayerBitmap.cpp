@@ -930,6 +930,8 @@ bool iTVPBaseBitmap::Blt(tjs_int x,
         return CopyRect(x, y, ref, refrect);
     }
 
+    hda = hda || HoldsAlpha();
+
     if (!Is32BPP())
         TVPThrowExceptionMessage(TVPInvalidOperationFor8BPP);
 

@@ -439,6 +439,9 @@ public:
 
     bool FillMask(tTVPRect rect, tjs_int value);
 
+    // Destination alpha must be preserved by blends (e.g. window draw buffer).
+    virtual bool HoldsAlpha() const { return false; }
+
     virtual bool CopyRect(tjs_int x,
                           tjs_int y,
                           const iTVPBaseBitmap* ref,

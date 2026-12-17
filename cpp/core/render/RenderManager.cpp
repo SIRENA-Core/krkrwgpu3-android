@@ -2542,7 +2542,7 @@ struct tRenderMethodCache
 
     tRenderMethodCache(iTVPRenderManager* mgr)
     {
-        Info[bmCopy].Init(mgr, "Copy", "CopyColor", "ConstAlphaBlend", "ConstAlphaBlend");
+        Info[bmCopy].Init(mgr, "Copy", "CopyColor", "ConstAlphaBlend", "ConstAlphaBlend_HDA");
         Info[bmCopyOnAlpha].Init(mgr, "CopyOpaqueImage", "CopyColor", "ConstAlphaBlend_d",
                                  "ConstAlphaBlend_d");
         Info[bmAlpha].Init(mgr, nullptr, nullptr, "AlphaBlend", "AlphaBlend");
@@ -2886,6 +2886,10 @@ public:
         {
             static tTVPRenderMethod_BltWithOpa<59, TVPConstAlphaBlend> method;
             RegisterRenderMethod("ConstAlphaBlend", &method);
+        }
+        {
+            static tTVPRenderMethod_BltWithOpa<59, TVPConstAlphaBlend_HDA> method;
+            RegisterRenderMethod("ConstAlphaBlend_HDA", &method);
         }
         {
             static tTVPRenderMethod_BltWithOpa<59, TVPConstAlphaBlend_a> method;
@@ -3326,6 +3330,38 @@ public:
             {
                 tjs_int opa =
                     static_cast<tTVPRenderMethod_BltWithOpa<59, TVPConstAlphaBlend>*>(method)->opa;
+                if (TVP_BILINEAR_FORCE_COND || StretchType >= stFastLinear)
+                { // bilinear interpolation
+                    return [opa](tjs_int sxs, tjs_int sys, tjs_uint8* dest, tjs_int l, tjs_int len,
+                                 const tjs_uint8* src, tjs_int srcpitch, tjs_int sxl, tjs_int syl,
+                                 const tTVPRect& srccliprect, const tTVPRect& srcrect)
+                    {
+                        TVPDoBilinearAffineLoop(
+                            tTVPInterpStretchConstAlphaBlendFunctionObject(opa),
+                            tTVPInterpLinTransConstAlphaBlendFunctionObject(opa),
+                            TVP_DoBilinearAffineLoop_ARGS);
+                    };
+                }
+                else
+                {
+                    return [opa](tjs_int sxs, tjs_int sys, tjs_uint8* dest, tjs_int l, tjs_int len,
+                                 const tjs_uint8* src, tjs_int srcpitch, tjs_int sxl, tjs_int syl,
+                                 const tTVPRect& srccliprect, const tTVPRect& srcrect)
+                    {
+                        TVPDoAffineLoop(tTVPStretchWithOpacityFunctionObject(
+                                            TVPStretchConstAlphaBlend_HDA, opa),
+                                        tTVPAffineWithOpacityFunctionObject(
+                                            TVPLinTransConstAlphaBlend_HDA, opa),
+                                        TVP_DoAffineLoop_ARGS);
+                    };
+                }
+            };
+            _stretchMethodFactory[GetRenderMethod("ConstAlphaBlend_HDA")] =
+                [this](tTVPRenderMethod_Software* method) -> TAffuncFunc
+            {
+                tjs_int opa =
+                    static_cast<tTVPRenderMethod_BltWithOpa<59, TVPConstAlphaBlend_HDA>*>(method)
+                        ->opa;
                 if (TVP_BILINEAR_FORCE_COND || StretchType >= stFastLinear)
                 { // bilinear interpolation
                     return [opa](tjs_int sxs, tjs_int sys, tjs_uint8* dest, tjs_int l, tjs_int len,

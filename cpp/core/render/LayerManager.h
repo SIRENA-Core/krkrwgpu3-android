@@ -251,6 +251,7 @@ public:
                           tTVPRect refrect,
                           tjs_int plane = (TVP_BB_COPY_MAIN | TVP_BB_COPY_MASK));
 
+    bool HoldsAlpha() const override { return HoldAlpha; }
     void SetHoldAlpha(bool b) { HoldAlpha = b; }
 };
 

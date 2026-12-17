@@ -460,3 +460,63 @@ P50/P95/P99 为 16.85/33.53/516.50 ms，长间隔同为 10 个。该场景以叙
 无崩溃或呈现失败。强制结束后重开新游戏，两后端均能正常进入剧情。读档异常在两种后端
 重现，当前不能据此归因渲染后端，需进一步查存档格式或游戏启动参数，完成前不计入 R6A
 通过。测试包仍安装，隔离私有游戏副本和其测试存档暂留平板，以便继续诊断。
+
+## 2026-12-17 · G2 读档黑屏定位与窗口合成器 alpha 修复
+
+承接上项《猫娘乐园1》读档黑屏。沿用其隔离测试包与 fixture，设备仍为 TB375FC、
+Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项修改。
+
+- 复现：宿主参数固定为 fixture 目录、`-savedir=<fixture>/savedata` 与
+  `-render=opengl|wgpu|software`。OpenGL 与 wgpu 均表现为标题 → DATA LOAD →
+  槽位 01 → LOAD 后整屏黑；进程存活，`GLRender present` 持续，无 TJS 异常，
+  `krkrsdl3-scn` 显示已恢复进入 `01_01.ks.scn`。
+- 存档格式排查：同一存档以 `-render=software` 读档正常显示店铺外墙和存档记录的
+  英文文本，与 `bookMarkInfo.lastText` 一致。存档文件为 185×104 24bpp BMP 缩略图
+  （57878 字节）后追加带 BOM 的 UTF-16LE `(const) %[...]` 结构（saveStruct 偏移
+  模式），`id`、`currentStorage`、`mainConductor`、`playTime` 等字段完整，恢复流程
+  正常。同参数下新游戏与软件后端读档均正常，排除存档格式与启动参数。
+- 渲染侧定位：读档后 `Live2D scene probe` 采样为
+  `clear=100% / opaque=0% / colorOnly=100% / meanA=0`，即 RGB 是正确画面而 alpha
+  全 0；新游戏对照为 `opaque=100% / meanA=255`。`TVPRenderOnce` 中
+  `sceneNeedsKeyedAlpha=yes`，但 `useAlphaScene` 需要 Live2D underlay 钩子（本游戏
+  未注册）或 `rgbOnly`（需 `emoteLayerUsed`，只在 EmotePlayer 绘制普通图层时置位）。
+  标题直接读档/序章尚无 Emote 绘制，启发式未启用，回退到直通 alpha 绘制即黑屏；
+  software 上屏不过滤 alpha，所以同一存档正常。
+- 图层对比与注入验证：读档场景的可见图层与新游戏几乎一致，只多出 `obi` 层（上下
+  黑边、中部 RGB 白且 alpha 0）；隐藏 `obi` 并强制整屏失效后 alpha 仍为 0，排除该
+  层内容本身。用 `AfterInit.tjs` 覆盖注入（UTF-16LE + 原内容）把
+  `loadTrigger.instance.fadein` 改为不淡出、直接删除淡出层后，读档探针变为
+  `opaque=100% / meanA=255` 且画面完整显示。`loadTrigger.fadein` 会创建全屏
+  `type=ltOpaque`、opacity 255→0（300 ms）的旧场景 `piledCopy` 层；淡出期间该层经
+  `BltImage` 以 `bmCopy、opa<255、hda=false` 选中非 HDA 的 `ConstAlphaBlend`
+  （`const_alpha_blend_functor` 输出 alpha=0），把窗口 DrawBuffer 全屏 alpha 清零；
+  层删除后静态场景不再整屏重绘，alpha 保持 0。此前“打开存档界面后场景 alpha≈0”
+  的记录属同一机制。
+- 修复：`iTVPBaseBitmap` 增加 `HoldsAlpha()`（默认 false），`tTVPDestTexture` 按
+  `HoldAlpha` 覆盖；`iTVPBaseBitmap::Blt` 对持 alpha 目标强制 `hda=true`
+  （`opa==255` 的 `bmCopy` 仍走 `CopyRect`）。注册 `ConstAlphaBlend_HDA`
+  （`const_alpha_blend_hda_functor`，混合 RGB、保留目标 alpha），接入 `bmCopy` 的
+  HDA 槽与软件拉伸/仿射工厂，避免 stretch 路径回退。`HoldAlpha=false`（如
+  DrawDeviceD3D）行为不变，RGB 混合结果与修复前一致，仅目标 alpha 由清零改为保持。
+- 构建：基于 `fa2fec9` 加本项。默认 RelWithDebInfo 双 ABI `:sdk:assembleRelease`
+  通过，AAR SHA-256 `30b80dc9ef3cf4711f66c59a45f0b5479eed73d07af963f1483f19b1cd333c77`
+  （27617040 字节）。AAR 内 arm64 内核 SHA-256
+  `08024727bada19ad4f114155d73b123651e0f46383c20f92db7a0fec6f9ab057`，
+  Build ID `dd69fa2ea0a826432d33e3609f82100327ad3fb3`；SDL3 同 R1 默认库
+  `9b1ae950…` / `c6ae4383…`。独立 wgpu 实验构建（Release，`KR_ENABLE_WGPU=ON`，
+  Rust 与 SDL_GPU 关）通过，内核 SHA-256
+  `0af07c0f275e4c925b91a2817f161f74fe48ef129a0170278eff7324c553c57d`，
+  Build ID `5bdba7c480b86b7e13e82ca0b3340b3536944727`；SDL3 SHA-256
+  `7108a440…`、Build ID `79a1d818…`（vcpkg Release，同 R5）；`libkr_presenter.a`
+  42,201,788 字节。Debug 测试宿主按 `SESSION_LIBS` 打包两库安装，fixture 与存档保留。
+- 真机验证：OpenGL 标题读档正常显示，`scene probe` 为 `opaque=100% / meanA=255`，
+  继续点按推进文本正常，标题页、新游戏、游戏内 LOAD 页打开/返回无回归。wgpu 标题
+  读档与游戏内读档（含 YES 确认）均正常显示，日志报告 `KR wgpu ready: Vulkan`、
+  `Render backend initialized: wgpu`；`wgpu.py --isolated` 全部通过（四角触摸、静态
+  恢复三代、纯黑帧、无输出回退 GLES）。software 同一存档读档正常。`git diff --check`
+  通过，默认构建开关未变。诊断脚本与导出的层图像已从测试包清除，未读写
+  `/sdcard/galgame/猫娘乐园1` 原档。
+- 未覆盖：SDL_GPU Vulkan 构建、CAS、Live2D/Emote 叠加场景、其他游戏、旋转/IME、
+  长稳、混淆宿主与 TYN 同步。修复只改变写入窗口 DrawBuffer 的 alpha 保留语义，
+  RGB 结果不变，仍需在 R6A 剩余回归与 R6B/R6C 中复核。测试包（wgpu 修复内核，
+  Rust 关）仍安装在平板，隔离 fixture 与测试存档保留。
