@@ -1,10 +1,10 @@
 # Android 端 Rust 调度、C++ 核心与 wgpu 渲染实施方案
 
-**状态**　2026-12-17 核对至 R5 隔离验证。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。wgpu 只在独立测试宿主内运行，尚未接入游戏。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 核对至 R6A 准入复查。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。wgpu 只在独立测试宿主内运行，尚未接入游戏。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。是否长期维护两条 Vulkan 路径，等 R8 对照结果再决定。
 
-**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 已在 TB375FC 通过独立子图层的 Activity 销毁同步与启动回退验证。R6A 准入复查中 SDL_GPU 直出与 CAS 各恢复 10 次，未复现稳定黑屏。尚无可复现的目标故障或明确性能预算，按第 1、2 节停在 R5。
+**当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 已在 TB375FC 通过独立子图层的 Activity 销毁同步与启动回退验证。G1 真机复查定位到 B 组恢复时静态画面可能等待一个保活周期。现有 SDL_GPU 补帧后，直出与 CAS 共 16 次恢复未再出现整屏近黑，切换中的短暂中央暗区仍可观察到。动态页主要耗时在软件网格绘制。按第 1、2 节保留 R5 隔离原型，未开启 R6A。
 
 ## 1. R0 现有能力与实验目标
 
@@ -15,7 +15,7 @@
 | [参数解析](../cpp/core/utils/TVPSettings.cpp#L196)和 [SDL 入口](../cpp/environ/sdl3/sdl3_entry.cpp#L77) | 视频初始化后选择后端。未指定时优先可用 GLES，显式未知值落到软件。启用 `KR_ENABLE_VULKAN` 后识别 `vulkan` | 保留 `opengl/gl/gpu` 和 `software/sw`。记录原始请求、编译能力、每次尝试、最终后端及失败原因 |
 | [Vulkan 呈现](../cpp/core/render/vulkan/Presenter.cpp#L64)和 [锐化着色器](../cpp/core/render/vulkan/sharpen.frag) | SDL_GPU 管理设备与交换链。启动前验证 Vulkan 驱动及 2×2 离屏上传、采样和读回。支持 `-vkfilter=cas`，部分滤镜失败可直出 | wgpu 需要与这条路径同负载对比。分别记录设备初始化、真实呈现、滤镜是否生效 |
 | [后端工厂](../cpp/core/render/TVPCompositor.cpp#L2274)、[Vulkan 后端](../cpp/core/render/vulkan/Backend.inc#L4)与 [图层管理器](../cpp/core/render/RenderManager.cpp#L5557) | Vulkan 继承软件后端，窗口纹理保留 CPU 副本，按脏矩形更新 GPU 镜像。默认图层管理器仍为 software，插件网格和掩码可在 CPU 处理 | 分开测量窗口呈现与图层合成。动态底层、D3D 合成及视频可能发生整幅上传，不能按普通窗口的脏矩形估算 |
-| [逐帧入口](../cpp/environ/sdl3/EngineSession.cpp) | 三条路径均有 500 ms 静态保活。尺寸查询失败、Vulkan Begin 失败、交换或呈现失败共用 [RetryPresent](../cpp/environ/sdl3/sdl3_entry.cpp#L66)。前两次各等至少 16 ms，之后 500 ms，第 9 次失败进入 `FailOutput` | 查询成功但尺寸为零不计失败。GLES 上下文改变、Vulkan 收到设备丢失或重置事件直接报错。各类故障分别统计 |
+| [逐帧入口](../cpp/environ/sdl3/EngineSession.cpp) | 三条路径均有 500 ms 静态保活。SDL_GPU 从后台恢复后会补一次呈现。尺寸查询失败、Vulkan Begin 失败、交换或呈现失败共用 [RetryPresent](../cpp/environ/sdl3/sdl3_entry.cpp#L66)。前两次各等至少 16 ms，之后 500 ms，第 9 次失败进入 `FailOutput` | 查询成功但尺寸为零不计失败。GLES 上下文改变、Vulkan 收到设备丢失或重置事件直接报错。各类故障分别统计 |
 | [Android SDL 补丁](../vcpkg/ports/sdl3/android-vulkan.patch) | Vulkan 窗口跳过 EGL 备份与恢复，SDL_GPU 将提交失败传给上层，释放原生窗口前清空属性 | 补丁有构建条件。属性清空不能消除查询与销毁的竞态，SDL_GPU 的提交补丁也不覆盖 wgpu |
 
 [联想实机记录](联想TB375FC渲染验证.md)已有 G1、G2 和 SDL_GPU 故障注入。G2 在 GLES 和初版 Vulkan 都出现过黑屏，修复涉及 Emote 主场景的 Alpha 处理。最终配对库验证了 Vulkan 下存档与读档界面的显示和操作，未验证实际存取。GLES 对照的 SDL3 版本不同。10 次后台恢复中曾有一次采样全黑。上述结果不能证明通用驱动故障、跨设备稳定性或 wgpu 收益。
@@ -43,6 +43,8 @@ R0 用同一份启用 SDL_GPU 的配对库和隔离 APK 重采本文第 6 节的
 **调度与渲染分开决策。** R3 用 C 对 A、D 对 B 核对脚本顺序、停止延迟和每轮调度成本。R2 已解决的问题计入 C++ 基线，不能归为 Rust 收益。R3 即使通过等价性测试，仍需独立说明保留调度层的收益和维护成本。E 组可以单独验证 wgpu。
 
 若 R5 后的目标是兼容性，先用当前 B 组证明问题仍存在，再将最小复现带入 R6A。若目标是性能，先用相同的合成负载验证有改善空间。R6A 后若问题仍存在且测量指向图层或上传环节，可按表进入相应实验，不能凭色块或平均 FPS 推进全量迁移。
+
+**本轮判定**　[实测记录](Rust调度与wgpu实施记录.md)区分了 Surface 无数据、读到黑帧和整屏录制中的过渡暗区。[静态回归](../tests/session/README.md#静态恢复回归)可复现修复前的半秒等待，后续用修复后的 B 作为对照。若仍有兼容性问题，需带入可在该版本复现的场景和时点。G1 动态页每次呈现的窗口绘制和提交约 0.61 ms，软件 [DrawMesh](../cpp/core/render/TVPCompositor.cpp#L905) 约 73 ms（独立细分采样）。R6A 保留该路径。不能将网格耗时列为更换窗口呈现能获得的收益。
 
 ## 3. 调度边界与内部 C ABI
 
@@ -87,7 +89,7 @@ SDLThread 驱动唯一主循环。C++ 持有脚本、插件和图层对象。R2 
 
 R2、R3 先保持以下行为，并记录各轮 `Run`、消息、定时器和呈现次数。
 
-- [SDL_AppIterate](../cpp/environ/sdl3/EngineSession.cpp) 在检查输出失败后优先处理终止。后台、退避、零尺寸以及失败后的重试帧跳过常规 `Run()`。成功呈现清零后下一轮才恢复。正常静止时仍先执行 `Run()` 再判断是否需要呈现。不能把 500 ms 保活当成脚本节拍。
+- [SDL_AppIterate](../cpp/environ/sdl3/EngineSession.cpp) 在检查输出失败后优先处理终止。后台、退避、零尺寸以及失败后的重试帧跳过常规 `Run()`。成功呈现清零后下一轮才恢复。SDL_GPU 恢复时若输出尺寸未变且有上次有效画面，先用现有场景重绘并在下一轮补帧，两次均通过正常取帧与呈现检查后再恢复常规更新。正常静止时仍先执行 `Run()` 再判断是否需要呈现。不能把 500 ms 保活当成脚本节拍。
 - [ProcessMessages](../cpp/core/main/TVPApplication.cpp#L189) 在锁内换出队列，锁外执行回调，再推进定时器。回调中新投递的消息留到下一次处理，可能由 [TVPBreathe](../cpp/core/main/TVPEvent.cpp#L1220) 嵌套触发。测试回调内再次投递、打开模态窗口和请求退出的顺序。
 
 **线程要求**　[SDL_AppEvent](https://wiki.libsdl.org/SDL3/SDL_AppEvent) 可能与迭代或退出并发。[SDL 3.4.12 的事件分发](https://github.com/libsdl-org/SDL/blob/release-3.4.12/src/main/SDL_main_callbacks.c#L65-L105) 在 AppInit 返回 `SDL_APP_CONTINUE` 后才安装监听器，遇到即时生命周期事件还会先分发已排队的事件。当前[事件入口](../cpp/environ/sdl3/EngineSession.cpp) 直接处理关窗和输入。R2 要让 SDLThread 独占脚本、输入分发和 GPU 提交，异线程回调只更新原子状态或投递自有载荷，复制文本等借用数据。覆盖启动脚本阻塞期间销毁、输入排队时切后台、退出与回调并发。停止请求必须能直接唤醒阻塞点，不能只排队等下一轮迭代。

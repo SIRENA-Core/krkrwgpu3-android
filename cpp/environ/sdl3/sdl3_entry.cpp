@@ -30,6 +30,7 @@
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Presenter.h"
 static std::atomic<bool> deviceLost{false};
+static std::atomic<uint64_t> resumeGeneration{0};
 #endif
 
 #ifdef KR_ENABLE_RUST
@@ -457,6 +458,9 @@ SDL_AppResult krkrsdl3::HandleEngineEvent(SDL_Event* event)
             ++outputGeneration;
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
+#ifdef KR_ENABLE_VULKAN
+            resumeGeneration.store(outputGeneration.load());
+#endif
             inBackground.store(false);
             break;
         // 退出
@@ -571,7 +575,18 @@ SDL_AppResult krkrsdl3::TickEngine()
 #ifdef KR_SCENE_TRACE
     const auto initial = kr_scene::stats;
 #endif
-    if (!failedPresents)
+#ifdef KR_ENABLE_VULKAN
+    // Reuse the existing scene before an expensive script or mesh update.
+    const bool resumed = generation != displayed.generation && displayed.generation != 0 &&
+                         TVPSettings.renderer == "vulkan" &&
+                         resumeGeneration.load() > displayed.generation;
+    const bool restore = resumed && displayed.size == size && displayed.scale > 0;
+    if (restore && (SessionStopping() || inBackground.load()))
+        return SDL_APP_CONTINUE;
+#else
+    constexpr bool restore = false;
+#endif
+    if (!failedPresents && !restore)
     {
         KR_SCENE_TIME(run, ::Application->Run());
         // Run may enter a nested modal event loop and lose the surface.
@@ -613,7 +628,19 @@ SDL_AppResult krkrsdl3::TickEngine()
         KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
         if (!KR_SCENE_TIME(present, krkrsdl3::vk::Present()))
             return RetryPresent("Vulkan present");
+        // SDL can accept the old swapchain submission and recreate it only on
+        // the next acquire. Do not wait for the static 500 ms keepalive.
         lastPresent = SDL_GetTicks();
+        static uint64_t primedGeneration = 0;
+        if (resumed && primedGeneration != generation)
+        {
+            primedGeneration = generation;
+            TVPRequestPresent();
+            // Keep touch mapping invalid until the second acquire. Run the
+            // next pass through all normal lifecycle and size checks.
+            if (restore)
+                return SDL_APP_CONTINUE;
+        }
     }
     else
 #endif

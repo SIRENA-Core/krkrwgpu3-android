@@ -1,4 +1,5 @@
 """R6A admission check using only the disposable SDK test process."""
+import re
 import struct
 import subprocess
 import sys
@@ -30,8 +31,9 @@ def sample():
             raise SystemExit(f"unexpected RGB at {x},{y}: {tuple(frame[pos:pos+3])}")
 
 
-def resume(mode):
-    run("B-" + mode, ANIMATION, "vulkan",
+def resume(mode, static=False):
+    scene = ANIMATION + "\nprobeTimer.enabled = false;\n" if static else ANIMATION
+    run("B-" + mode, scene, "vulkan", trace_resume=static,
         expected=("Render backend initialized: vulkan", "Startup script ended.",
                   "KR Vulkan ready: driver=vulkan filter=" + mode))
     pid = shell("pidof", PACKAGE)
@@ -42,7 +44,7 @@ def resume(mode):
         shell("input", "keyevent", "KEYCODE_HOME")
         time.sleep(1.2)
         shell("am", "start", "-W", "--activity-single-top", "-n", PACKAGE + "/.Probe")
-        time.sleep(1)
+        time.sleep(1.7 if static else 1)
         if shell("pidof", PACKAGE) != pid:
             raise SystemExit("test process changed")
         logs = shell("logcat", "-d", "--pid=" + pid, "-s", "SDL", "SDL/APP")
@@ -51,15 +53,25 @@ def resume(mode):
                 "Vulkan filter unavailable" in logs or
                 logs.count("Startup script ended.") != 1):
             raise SystemExit(f"unexpected lifecycle at cycle {i + 1}")
+        if static:
+            trace = shell("logcat", "-d", "--pid=" + pid, "-s", "KRResume")
+            results = re.findall(r"dark=(\d+) .*firstLit=(-?\d+)", trace)
+            if len(results) != i + 1:
+                raise SystemExit("missing or duplicated resume sample")
+            dark, first = map(int, results[-1])
+            print(f"firstLit={first}ms dark={dark}", flush=True)
+            # TB375FC regression threshold, well below the 500 ms idle interval.
+            if dark or not 0 <= first < 250:
+                raise SystemExit("late or dark static frame")
         sample()
         print(f"B-{mode} cycle {i + 1} passed", flush=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--isolated"]:
+    if sys.argv[1:] not in (["--isolated"], ["--isolated", "--static"]):
         raise SystemExit("requires --isolated")
     try:
-        resume("direct")
-        resume("cas")
+        for mode in ("direct", "cas"):
+            resume(mode, "--static" in sys.argv)
     finally:
         shell("am", "force-stop", PACKAGE)

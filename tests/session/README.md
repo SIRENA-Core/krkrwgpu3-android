@@ -117,3 +117,11 @@ first 和 firstLit 是第一次成功、第一次中央有内容的回调延迟�
 KRFirst 是测试内核输出代际改变后首次成功呈现所在 tick 的耗时（微秒），
 不保证已经上屏。before 含 onPaint，layers 计 InternalComplete2，mesh 和 rect
 分别计后端 DrawMesh 和 LayerDrawRect，可能嵌在上述阶段内。采样会扰动时序。
+
+### 静态恢复回归
+
+仅在全新、可丢弃的测试安装上执行 `python3 -B tests/session/resume.py --isolated --static`。
+与原动画测试一样，这会写入测试包私有 startup.tjs。关闭脚本定时器，直出与 CAS
+各恢复 10 次。每轮核对进程、启动次数、Surface、滤镜及色块，并检查 PixelCopy
+首个有内容回调早于 250 ms，成功采样中没有中央近黑。阈值用于 TB375FC 区分正常
+启动与漏等一个 500 ms 保活周期，不是跨设备验收预算。原动画命令保持不变。

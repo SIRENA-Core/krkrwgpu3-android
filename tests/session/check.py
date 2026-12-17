@@ -18,14 +18,15 @@ def shell(*args, data=None):
     ).strip()
 
 
-def run(name, script, renderer="opengl", destroy=False, expected=(), touch=False):
+def run(name, script, renderer="opengl", destroy=False, expected=(), touch=False,
+        trace_resume=False):
     shell("am", "force-stop", PACKAGE)
     shell("run-as", PACKAGE, "mkdir", "-p", "files/fixture/savedata")
     shell("run-as", PACKAGE, "tee", "files/fixture/startup.tjs", data=script)
     shell("am", "start", "-W", "-n", PACKAGE + "/.Probe", "--es", "renderer", renderer,
           "--ez", "array", str(renderer == "software").lower(),
           "--es", "test", name, "--ez", "touch", str(touch).lower(),
-          "--ez", "destroy", str(destroy).lower())
+          "--ez", "destroy", str(destroy).lower(), "--ez", "traceResume", str(trace_resume).lower())
     pid = shell("pidof", PACKAGE)
     if not pid.isdigit():
         raise SystemExit(f"{name}: missing test process")
