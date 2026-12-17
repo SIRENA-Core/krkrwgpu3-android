@@ -105,7 +105,7 @@ out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libkrkrsdl3.so
 
 ## 可选 Rust 调度验证
 
-R3 在 arm64 通过 Rust 调用启动、事件、迭代和清理，事件和迭代先排空跨线程队列。默认关闭，未接入 wgpu。
+R3 在 arm64 通过 Rust 调用启动、事件、迭代和清理，事件和迭代先排空跨线程队列。默认关闭，可与下方 wgpu 实验组合。
 SDK 和 Release 默认构建无需 Rust。实验构建需 rustup，版本和目标见
 [rust-toolchain.toml](rust/rust-toolchain.toml)。在已配置的 arm64 Android Ninja 构建目录使用以下命令。
 
@@ -152,7 +152,7 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 
 [wgpu 隔离探针](tests/wgpu/README.md) 仅用于本地验证。
 R6A 的 [arm64 游戏实验](tests/session/README.md#实验性-wgpu-直出) 单独开启
-`KR_ENABLE_WGPU=ON` 和 `-render=wgpu`，关闭 Rust 调度及 SDL_GPU。默认 SDK 不包含该入口。
+`KR_ENABLE_WGPU=ON` 和 `-render=wgpu`，关闭 SDL_GPU。可选 `KR_ENABLE_RUST=ON` 将调度和呈现合入同一 Rust 静态库。默认 SDK 不包含该入口。
 Android 29+ 测试宿主按原顺序加载 SDL3、内核，另编入 `android/native/java`，
 在 Surface 首次回调前调用 `EngineOutput.bind(mSurface)`。混淆时保留
 `-keep class org.tvp.wgpu.EngineOutput { *; }`。输出使用独立子图层，未接入 GLES Stage V1 或 CAS。

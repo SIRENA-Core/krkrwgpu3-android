@@ -33,8 +33,3 @@ if(NOT EXISTS "${kr_builtins}")
 endif()
 target_link_libraries(krkrsdl3 PRIVATE m "${kr_builtins}" kr_runtime)
 target_link_options(krkrsdl3 PRIVATE "-Wl,--exclude-libs,libkr_runtime.a")
-target_compile_definitions(krkrsdl3 PRIVATE KR_ENABLE_RUST=1)
-
-add_executable(rust_contract EXCLUDE_FROM_ALL tests/render/rust_contract.cpp)
-target_include_directories(rust_contract PRIVATE cpp/environ)
-target_link_libraries(rust_contract PRIVATE kr_runtime log dl)

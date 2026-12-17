@@ -430,3 +430,15 @@ Build ID `e367bda7a1b5a5165233063ca6ca74e108b4ba85`。构建、打包检查和�
 静态 TJS 关闭定时器，首次启动和三次 Home 恢复逐代拒绝首次上传。
 四代均只重试一次便提交，三处颜色正确，进程和脚本未重启。仅模拟上传返回失败，
 未覆盖设备丢失。独立无 SDL 探针重跑四代通过，两测试包均已卸载。
+
+## 2026-12-17 · R6A F 组联合构建
+
+基于 4843390。KR_ENABLE_RUST 和 KR_ENABLE_WGPU 同开，SDL_GPU 和重试注入关闭。
+呈现器通过可选路径依赖纳入调度，内核只链接一个 Rust 静态库。单开调度的依赖树
+只含 kr_runtime，原 Rust 调度加 SDL_GPU 目录重建通过。两种呈现器配置使用独立输出目录。
+默认开关不变。NDK 28 Release，隔离 arm64 APK 内核 SHA-256
+`e2362529811b1c931ecce4b10cd909836240f20ecf244ca218e5fab40feaef1c`，
+Build ID `09e093c5546b73a18cdd37c2ec369dbf916877fb`，SDL3 同 685d3fc。
+打包符号检查、APK 双库哈希、差异检查、呈现器全特性 Clippy、Metal 像素测试通过。
+TB375FC Android 16 上 rust_contract、session_contract 返回 0。会话脚本复测
+wgpu Vulkan 四角、销毁、静态恢复三次、黑帧、无输出回退通过。未做同负载 E/F 性能归因。

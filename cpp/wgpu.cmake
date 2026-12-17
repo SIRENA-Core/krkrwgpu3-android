@@ -2,12 +2,17 @@ find_program(KR_CARGO cargo REQUIRED)
 set(krwg_dir "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
 set(krwg_target aarch64-linux-android)
 set(krwg_build "${CMAKE_CURRENT_BINARY_DIR}/cargo/${ANDROID_ABI}/${CMAKE_BUILD_TYPE}/wgpu")
+if(KR_RUST_ACTIVE)
+    string(APPEND krwg_build "-scheduler")
+    set(krwg_features --features scheduler)
+endif()
 set(krwg_archive "${krwg_build}/${krwg_target}/release/libkr_presenter.a")
 add_custom_command(OUTPUT "${krwg_archive}"
-    COMMAND "${KR_CARGO}" build --locked --release --target ${krwg_target}
+    COMMAND "${KR_CARGO}" build --locked --release ${krwg_features} --target ${krwg_target}
             --target-dir "${krwg_build}"
     WORKING_DIRECTORY "${krwg_dir}"
-    DEPENDS "${krwg_dir}/Cargo.toml" "${krwg_dir}/Cargo.lock"
+    DEPENDS "${krwg_dir}/../Cargo.toml" "${krwg_dir}/../src/lib.rs"
+            "${krwg_dir}/Cargo.toml" "${krwg_dir}/Cargo.lock"
             "${krwg_dir}/rust-toolchain.toml" "${krwg_dir}/src/lib.rs"
             "${krwg_dir}/src/android.rs" "${krwg_dir}/src/window.wgsl"
     VERBATIM)

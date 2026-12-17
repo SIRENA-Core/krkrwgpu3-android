@@ -1,4 +1,8 @@
 //! Platform-neutral window compositor. The owner supplies the device and output view.
+// Link the scheduler C ABI into this staticlib so the kernel gets one Rust runtime.
+#[cfg(feature = "scheduler")]
+extern crate kr_runtime;
+
 use wgpu::*;
 
 #[derive(Clone, Copy)]

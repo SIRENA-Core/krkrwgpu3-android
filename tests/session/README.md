@@ -151,3 +151,8 @@ bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
 普通包在持续动画场景下可执行
 `python3 -B tests/render/frame_intervals.py --serial "$ANDROID_SERIAL" --wgpu --seconds 10`。
 要求有且仅有一个匹配的子图层，历史丢失或层被替换时丢弃样本。
+
+F 组将 KR_ENABLE_RUST 改为 ON，另构建并在设备执行 rust_contract。
+确认同一进程先后报告 `Rust scheduler ABI v1 probe passed`、`KR wgpu ready: Vulkan`
+和 `Render backend initialized: wgpu`。仅调度时不启用 KR_ENABLE_WGPU，
+Cargo 根目录用 rust，组合时用 rust/presenter 的 scheduler feature。

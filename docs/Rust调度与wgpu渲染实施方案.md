@@ -232,7 +232,7 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 | C | Rust | GLES | C 对 A，调度影响 |
 | D | Rust | SDL_GPU Vulkan | D 对 B，调度兼容性 |
 | E | C++ | wgpu Vulkan | E 对 B，同为 CPU 图层时比较呈现 |
-| F | Rust | wgpu Vulkan | 计划组，当前两个 Rust 静态库互斥，合并链接入口后再测。F 对 E，调度影响。F 对 D，渲染差异 |
+| F | Rust | wgpu Vulkan | 通过呈现器 scheduler feature 合并为一个静态库。F 对 E，调度影响。F 对 D，渲染差异 |
 | G | C++ | 软件合成 | 显式软件作为基线，启动回退单列，记录实际 SDL 呈现驱动 |
 
 先比较直出。A、C 分别与 B、D 共用对应调度的 SDL_GPU 构建，G 用 B 的配对库。E、F 使用独立 wgpu 构建，对比 B、D 时核对 SDL3 哈希和补丁差异。若 R4 改动 SDL3，同步重采受影响的对照组。R6B、R6C 各自与上一步使用相同调度及负载比较。若 R3 停止，C、D、F 标为未执行，继续 A、B、E、G。各组必须记录请求与实际后端，回退结果单列，不计入目标后端性能。

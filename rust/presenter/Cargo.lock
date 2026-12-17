@@ -262,10 +262,15 @@ name = "kr_presenter"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "kr_runtime",
  "pollster",
  "raw-window-handle",
  "wgpu",
 ]
+
+[[package]]
+name = "kr_runtime"
+version = "0.1.0"
 
 [[package]]
 name = "libc"
