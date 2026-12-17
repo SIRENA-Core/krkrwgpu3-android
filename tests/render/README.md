@@ -111,7 +111,8 @@ LD_LIBRARY_PATH=. ./stage_contract
 
 ## R0 后端选择契约
 
-在独立的 arm64 原生构建目录里追加以下配置，分别测默认构建和 Vulkan 构建。与故障注入分开使用。
+在独立的 arm64 原生构建目录里追加以下配置，分别测默认（仅软件）与 wgpu 构建；
+SDL_GPU 实验构建另行配置。与故障注入分开使用。
 
 ```sh
 cmake -S "$KR" -B "$TEST_BUILD" \
@@ -119,12 +120,18 @@ cmake -S "$KR" -B "$TEST_BUILD" \
 cmake --build "$TEST_BUILD" --target renderer_contract stage_contract
 ```
 
-将这两个程序和该构建的配对库放入设备独立临时目录。默认构建运行
-`LD_LIBRARY_PATH=. ./renderer_contract default`，启用 SDL_GPU 时改传 `vulkan`。
+将这两个程序和该构建的配对库放入设备独立临时目录。默认构建和 wgpu 构建
+（arm64 加 `-DKR_ENABLE_WGPU=ON`）运行 `LD_LIBRARY_PATH=. ./renderer_contract`；
+默认构建中未传参数与 `wgpu/gl/gpu/opengl/vulkan/unknown` 均落到 software，
+wgpu 构建中未传参数与 `wgpu` 为 wgpu，`software/sw` 为 software，其余值记警告后
+落到默认 wgpu。启用 SDL_GPU 的实验构建保留旧对照契约，改传 `vulkan`。
 再运行 `LD_LIBRARY_PATH=. ./stage_contract`。均应退出 0。测试结束后删除该临时目录。
 
-选择测试直接调用 TVPSetCommandLine 和 TVPSelectRenderer，使用 SDL 编译进库的驱动列表。
+选择测试直接调用 TVPSetCommandLine 和 TVPSelectRenderer。宿主契约构建不再查询
+SDL 渲染驱动；SDL_GPU 实验构建仍按编译进库的驱动列表判断 GLES 可用性。
 它不启动 Activity、解析完整 argv 或创建窗口。实际呈现、启动回退和帧间隔须用隔离宿主另测。
+旧 TYN RenderTest 的默认 GLES 路径只适用于旧库或 SDL_GPU 实验构建；
+wgpu 与 software 的呈现、自动绑定和回退见[会话宿主 wgpu 回归](../session/README.md#实验性-wgpu-直出)。
 
 ## R0 同轮采样
 

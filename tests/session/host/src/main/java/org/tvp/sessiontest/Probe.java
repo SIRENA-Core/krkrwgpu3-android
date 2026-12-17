@@ -13,16 +13,20 @@ import android.view.MotionEvent;
 import android.os.Handler;
 import android.os.Looper;
 import org.tvp.krkrsdl3.KRKRActivity;
-import org.tvp.wgpu.EngineOutput;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 
 /** Debug-only SDK host. Only run files in the test package's private directory. */
 public final class Probe extends KRKRActivity {
     private boolean traceResume;
     private boolean resumedOnce;
+    private boolean suppressEngineOutput;
+
+    @Override
+    protected boolean shouldBindEngineOutput() {
+        return !suppressEngineOutput;
+    }
 
     @Override
     protected void onResume() {
@@ -37,26 +41,28 @@ public final class Probe extends KRKRActivity {
 
     @Override
     protected void onCreate(Bundle state) {
+        String test = getIntent().getStringExtra("test");
+        suppressEngineOutput = "wgpu-no-output".equals(test);
         String renderer = getIntent().getStringExtra("renderer");
-        if (!"software".equals(renderer) && !"vulkan".equals(renderer) && !"wgpu".equals(renderer))
+        if (!"software".equals(renderer) && !"vulkan".equals(renderer) && !"wgpu".equals(renderer)
+                && !"default".equals(renderer))
             renderer = "opengl";
         String path = new File(getFilesDir(), "fixture").getAbsolutePath() + "/";
-        String[] arguments = {path, "-render=" + renderer, "-savedir=" + path + "savedata"};
-        if ("vulkan".equals(renderer) && "B-cas".equals(getIntent().getStringExtra("test"))) {
-            arguments = Arrays.copyOf(arguments, arguments.length + 1);
-            arguments[arguments.length - 1] = "-vkfilter=cas";
-        }
+        ArrayList<String> argList = new ArrayList<>();
+        argList.add(path);
+        if (!"default".equals(renderer))
+            argList.add("-render=" + renderer);
+        argList.add("-savedir=" + path + "savedata");
+        if ("vulkan".equals(renderer) && "B-cas".equals(test))
+            argList.add("-vkfilter=cas");
+        String[] arguments = argList.toArray(new String[0]);
         if (getIntent().getBooleanExtra("array", false)) {
             getIntent().putExtra(EXTRA_GAME_ARGS, arguments);
         } else {
-            getIntent().putStringArrayListExtra(EXTRA_GAME_ARGS, new ArrayList<>(Arrays.asList(arguments)));
+            getIntent().putStringArrayListExtra(EXTRA_GAME_ARGS, argList);
         }
         traceResume = getIntent().getBooleanExtra("traceResume", false);
         super.onCreate(state);
-        String test = getIntent().getStringExtra("test");
-        if ("wgpu".equals(renderer) && android.os.Build.VERSION.SDK_INT >= 29
-                && mSurface != null && !"wgpu-no-output".equals(test))
-            EngineOutput.bind(mSurface);
         Handler ui = new Handler(Looper.getMainLooper());
         if ("dialogs".equals(test)) {
             ui.postDelayed(() -> drive(new String[] {"OK", "Cancel", "Right"}, 0), 1000);

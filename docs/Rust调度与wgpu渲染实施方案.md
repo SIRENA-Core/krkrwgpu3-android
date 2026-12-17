@@ -1,8 +1,8 @@
 # Rust 调度、跨平台 wgpu 渲染与 SDL3 退出方案（Android 首站）
 
-**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。宿主渲染契约已收窄为 wgpu（arm64 wgpu 构建默认，启动失败回退 software）与 software，SDK AAR 接入 wgpu 与 Java 自动绑定，旧 GL 参数与未知值只记警告并落到默认，SDL_GPU Vulkan 仅保留为内部实验构建。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
-**决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
+**决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。对宿主只提供 wgpu 与 software 两个渲染入口：arm64 wgpu 构建默认 wgpu、启动失败回退 software，其他构建仅 software；早期 GLES 默认选择与旧 GL/未知参数不再对宿主开放，仅 `KR_ENABLE_VULKAN` 内部实验构建保留既有 GLES/Vulkan 对照。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
 
 **当前进度**　见[分阶段实施记录](Rust调度与wgpu实施记录.md)。R0 已完成后端选择、Stage V1 和 A、B、G 同轮采样。R2 至 R4 已提交会话、调度和后端能力改造，剩余验收项见记录。R5 已在 TB375FC 通过独立子图层的 Activity 销毁同步与启动回退验证。G1 真机复查定位到 B 组恢复时静态画面可能等待一个保活周期。现有 SDL_GPU 补帧后，直出与 CAS 共 16 次恢复未再出现整屏近黑，切换中的短暂中央暗区仍可观察到。G1 软件网格优化后，B 组动态页 P95 帧间隔中位数由 100.05 ms 降至 33.33 ms。此前按性能目标停在 R5。现按第 2.1 节推进新路径。
 
@@ -12,7 +12,7 @@
 
 | 位置 | 已有行为 | 对实验的约束 |
 | --- | --- | --- |
-| [参数解析](../cpp/core/utils/TVPSettings.cpp#L196)和 [SDL 入口](../cpp/environ/sdl3/sdl3_entry.cpp#L77) | 视频初始化后选择后端。未指定时优先可用 GLES，显式未知值落到软件。启用 `KR_ENABLE_VULKAN` 后识别 `vulkan` | 保留 `opengl/gl/gpu` 和 `software/sw`。记录原始请求、编译能力、每次尝试、最终后端及失败原因 |
+| [参数解析](../cpp/core/utils/TVPSettings.cpp#L196)和 [SDL 入口](../cpp/environ/sdl3/sdl3_entry.cpp#L77) | 宿主契约构建只接受 `wgpu` 与 `software`（含 `sw`）：arm64 wgpu 构建未指定时默认 wgpu、失败回退 software；默认构建仅 software；旧 GL 参数与未知值记警告落到默认。`KR_ENABLE_VULKAN` 内部实验构建保留旧的 opengl/software/vulkan 选择与 GLES 回退 | 记录原始请求、编译能力、每次尝试、最终后端及失败原因；宿主契约构建不再查询 SDL 渲染驱动 |
 | [Vulkan 呈现](../cpp/core/render/vulkan/Presenter.cpp#L64)和 [锐化着色器](../cpp/core/render/vulkan/sharpen.frag) | SDL_GPU 管理设备与交换链。启动前验证 Vulkan 驱动及 2×2 离屏上传、采样和读回。支持 `-vkfilter=cas`，部分滤镜失败可直出 | wgpu 需要与这条路径同负载对比。分别记录设备初始化、真实呈现、滤镜是否生效 |
 | [后端工厂](../cpp/core/render/TVPCompositor.cpp#L2274)、[Vulkan 后端](../cpp/core/render/vulkan/Backend.inc#L4)与 [图层管理器](../cpp/core/render/RenderManager.cpp#L5557) | Vulkan 继承软件后端，窗口纹理保留 CPU 副本，按脏矩形更新 GPU 镜像。默认图层管理器仍为 software，插件网格和掩码可在 CPU 处理 | 分开测量窗口呈现与图层合成。动态底层、D3D 合成及视频可能发生整幅上传，不能按普通窗口的脏矩形估算 |
 | [逐帧入口](../cpp/environ/sdl3/EngineSession.cpp) | 三条路径均有 500 ms 静态保活。SDL_GPU 从后台恢复后会补一次呈现。尺寸查询失败、Vulkan Begin 失败、交换或呈现失败共用 [RetryPresent](../cpp/environ/sdl3/sdl3_entry.cpp#L66)。前两次各等至少 16 ms，之后 500 ms，第 9 次失败进入 `FailOutput` | 查询成功但尺寸为零不计失败。GLES 上下文改变、Vulkan 收到设备丢失或重置事件直接报错。各类故障分别统计 |
@@ -180,7 +180,7 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 
 **上传与重试**　[tTVPBasicDrawDevice::Show](../cpp/core/render/DrawDevice.cpp#L585) 先消费脏区与全量标志，非 GLES 分支还处理单独的全量请求。[窗口层](../cpp/core/render/MainWindowLayer.cpp#L513) 调整尺寸时覆盖整图。[TVPUpdateTexture](../cpp/core/render/TVPCompositor.cpp#L2505) 已将源指针偏移到更新区域。对 RGBA8 的非空矩形按原行距逐行取数，校验最小可读跨度 `(h - 1) * pitch + w * 4`，避免重复偏移或读过末行。区分 [Queue::write_texture 与缓冲区复制的行对齐要求](https://docs.rs/wgpu/latest/wgpu/struct.TexelCopyBufferLayout.html)。覆盖非零起点、右下角窄矩形、带填充行距和连续更新。上传失败或镜像重建时，适配器保留待同步区域或从 CPU 副本全量重传，用无后续写入的静止场景验证恢复。单独请求再呈现不会重建已消费的脏区。
 
-- 对实验请求拟采用 `wgpu → GLES → 软件`，与现有 `vulkan → GLES → 软件` 分别记录，每条路径最多一次。两条 Vulkan 路径互不隐式替代。仅允许在 `StartApplication()` 前切换，先逆序释放已创建资源，再按新标志重建窗口。GLES 后端若已由 `fetchGLInfo()` 创建，在上下文仍有效时关闭。回退成功仍记候选后端未通过。
+- 宿主契约下 wgpu 启动失败（未绑定输出、无可用 Vulkan 设备等）采用 `wgpu → 软件` 回退：在 `StartApplication()` 前关闭 wgpu、销毁 Vulkan 窗口、按普通窗口重建并创建 SDL 渲染器，每条路径最多一次，回退成功仍记候选后端未通过。早期拟议的 `wgpu → GLES → 软件` 未对宿主开放；`KR_ENABLE_VULKAN` 内部实验构建保留既有 `vulkan → GLES → 软件` 对照不变。两条 Vulkan 路径互不隐式替代。
 - 保留 PrePresent → BeginFrame → 条件底层 → 窗口合成 → Overlay → EndFrame。每个钩子只有一个槽，禁止覆盖 [Live2D 注册](../cpp/plugins/krkrlive2d.cpp#L2467)。区分普通、预乘、对话框及 RGB 恢复合成，逐项验证混合因子、裁剪、插值和颜色通道。
 - 保留[主场景判定](../cpp/core/render/TVPCompositor.cpp#L2421)。有效主图的采样 `clearRatio > 0.9`，且已注册 Underlay 钩子或满足 RGB 恢复条件，才走 `DrawWindowTextureScreen`。RGB 恢复要求[使用过普通 Emote 图层](../cpp/plugins/emoteplayer/emoteplayerclass.cpp#L846)、`meanAlpha == 0` 且 `colorOnlyRatio > 0`。普通叠加层不走此分支。[GLES 探针](../cpp/core/render/TVPCompositor.cpp#L1530)对同一纹理每六次探测更新缓存，[CPU 探针](../cpp/core/render/TVPCompositor.cpp#L690)只识别 Target，每隔 16 行、列采样。R6A 保留可探测的 CPU 副本。
 - 分别测试钩子已注册、[Live2D 最近 1500 ms 活跃](../cpp/core/render/TVPCompositor.cpp#L2372)和[本帧实际画出底层](../cpp/plugins/krkrlive2d.cpp#L2450)三种状态。[SDL_GPU 合成](../cpp/core/render/vulkan/Backend.inc#L87)在上述 Screen 分支中，无底层时直接复制，有底层时用 `max(R,G,B)` 作 Alpha 并按预乘混合，随后恢复原贴图。用纯黑占位、透明对话框、静态 CG 切换和下一帧无更新检查残留。

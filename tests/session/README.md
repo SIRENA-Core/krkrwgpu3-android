@@ -139,9 +139,13 @@ bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
 
 使用 API 29+ 横屏平板，安装后将 check.py 命令换成
 `python3 -B tests/session/wgpu.py --isolated`，完成后卸载。
-检查 Vulkan 后端、四角触摸与退出、静态三色块跨三次 Home 恢复、游戏纯黑帧，
-以及刻意跳过 EngineOutput 绑定时启动前回退到 GLES。测试包会覆盖自身测试目录。
-不要在默认内核上手动要求测试宿主绑定 wgpu JNI。无 SDL 的独立呈现器另见
+检查 Vulkan 后端、四角触摸与退出、静态三色块跨三次 Home 恢复、游戏纯黑帧、
+不传 `-render` 时默认走 wgpu，以及刻意跳过 EngineOutput 绑定时启动前回退到
+software。宿主渲染契约只接受 `wgpu` 与 `software`（含旧别名 `sw`）；其他值与
+旧参数记录警告后落到默认后端。SDK 的 KRKRActivity 在请求或默认 wgpu 时自动绑定
+EngineOutput（API 29+，非 wgpu 内核缺 JNI 符号时忽略），测试 Probe 仅在
+`wgpu-no-output` 用例通过 `shouldBindEngineOutput` 跳过。测试包会覆盖自身测试目录。
+不要在非 wgpu 内核上手动要求测试宿主绑定 wgpu JNI。无 SDL 的独立呈现器另见
 [原生窗口测试](../native/README.md)。
 
 用已加载 tests/render/contracts.cmake 的独立目录加 `-DKR_TEST_WGPU_RETRY=ON`，

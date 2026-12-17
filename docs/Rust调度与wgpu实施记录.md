@@ -558,3 +558,61 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
 - 清理与未覆盖：设备上《炎孕6》的 5GB fixture 副本与注入脚本已删除，测试包（wgpu
   修复内核）保留安装；未提交测试存档或原始设备日志。未覆盖 Live2D 遮罩反转/滚动/
   动态按钮、E-mote 其他特效与连续创建销毁、其他游戏、长稳、混淆宿主与 TYN 同步。
+
+## 2026-12-17 · 宿主渲染契约收窄为 wgpu 与软件并接入 SDK AAR
+
+基于 `0293062` 加本项修改，设备仍为 TB375FC。目标：对宿主只提供 `wgpu` 与
+`software` 两个渲染入口；GL 渲染代码保留在内核但不再向宿主开放；SDL_GPU Vulkan
+仅保留为 `KR_ENABLE_VULKAN` 内部实验构建。
+
+- 选择与回退：`TVPSelectRenderer` 在宿主契约构建（未启用 `KR_ENABLE_VULKAN`）
+  只接受 `wgpu`、`software`（及 `sw` 别名）；arm64 wgpu 构建未传 `-render` 默认
+  `wgpu`，其他构建默认 `software`；旧值 `gl/gpu/opengl/vulkan` 与未知值记
+  `Unsupported renderer '…', using default '…'` 后落到默认，不再回退 GLES。
+  `KR_ENABLE_VULKAN` 实验构建保留原 opengl/software/vulkan 选择与 GLES 回退不变。
+  wgpu 启动失败（`wg::Prepare(true)` 超时或失败）改为关闭 wgpu、销毁 Vulkan 窗口、
+  重建普通窗口并创建 SDL 渲染器，日志改为
+  `wgpu unavailable before startup, falling back to software`，最终
+  `Render backend initialized: software`。
+- SDK 与宿主绑定：`android/sdk/build.gradle` 的 CMake 参数加入
+  `-DKR_ENABLE_WGPU=ON`（arm64 为 wgpu，armeabi-v7a 仍为仅软件构建），源集并入
+  `../native/java`；新增 `org.tvp.wgpu.**` 的混淆保留规则。`KRKRActivity` 在
+  API 29+ 且参数请求 `wgpu` 或未传 `-render` 时自动调用
+  `EngineOutput.bind(mSurface)`，提供 `shouldBindEngineOutput()` 供子类关闭；
+  `EngineOutput` 在缺失 JNI 符号（如 v7a 或默认内核）时捕获
+  `UnsatisfiedLinkError` 并释放 Surface，不崩溃。测试 `Probe` 移除自有绑定，
+  新增 `renderer=default`（省略 `-render`）与 `wgpu-no-output` 通过
+  `shouldBindEngineOutput()` 跳过绑定。
+- 测试与脚本：`renderer_contract` 按构建变体断言新契约（wgpu 构建：未传/`wgpu`
+  →wgpu，`sw`/`software`→software，`gl/gpu/opengl/vulkan/unknown`→wgpu；默认构建
+  全部→software；`KR_ENABLE_VULKAN` 保留旧断言）；`wgpu.py` 新增 `wgpu-default`
+  用例并把无输出用例期望改为回退 software；`package-tyn.sh` 更新 wgpu/SDL_GPU
+  构建说明；CI `tyn-runtime.yml` 的 arm64 Release 默认改为 `KR_ENABLE_WGPU=ON`
+  （勾选 `vulkan` 时改构建 SDL_GPU 实验并关闭 wgpu），非 Vulkan 构建前拉取
+  presenter 的固定 Rust 工具链。`tests/render/README.md` 与
+  `tests/session/README.md` 同步更新。
+- 构建与静态校验：独立 wgpu Release 构建通过，内核 SHA-256
+  `8b4f89a14e1f145b51cedd1c18ad5b33e4f26ddf51a37f1652f86ce5b91578ed`，Build ID
+  `bd4818d14afb70aa1b664ff5e6db185d2dba3c8f`；`libSDL3.so` SHA-256
+  `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`，Build ID
+  `79a1d8180a0b0db480bda250f98675ca70227efb`。默认 arm64 Release 构建内核
+  SHA-256 `1f78464bf43614df760300843f4b32416f40d69110e49cbbf1a94ca24feb148d`，
+  Build ID `8f9e9365d75ebd2abca4be57dc5e6eace9cde99d`。`:sdk:assembleRelease`
+  双 ABI 成功（4m4s），AAR 29,470,071 字节 SHA-256
+  `3bec61a05cdd413336c7f5b54cfc7027277b4fca11d7cf1406434e29bb26d9a4`；arm64
+  `libkrkrsdl3.so` 32,129,368 字节 SHA-256
+  `83fd4099b6916562889979f3319a8c98a3d041d7d99c31ede325af4a1787e26a`，Build ID
+  `00787b414f03c772e70886feb3484f1422a8f2d6`，含 2 个 EngineOutput JNI 符号且无
+  `krwg_`/`kr_rust_` 导出；v7a `libkrkrsdl3.so` 20,700,364 字节 SHA-256
+  `41c4720e6b941066a29f936f169bc2bdf8bfd23d044cfdb9ec774ca1b537a112`，Build ID
+  `5e8573866b416dcec2bbd4d2b3b81bb58ac4ad17`，无 wgpu 符号；`classes.jar` 含
+  `KRKRActivity` 与 `org/tvp/wgpu/{EngineOutput,OutputLayer}`。
+- 真机验证：TB375FC 上 wgpu 构建与默认构建的 `renderer_contract` 均退出 0；会话
+  宿主新 SDK Java（KRKRActivity 自动绑定）在独立安装后执行
+  `wgpu.py --isolated` 全过：`wgpu-touch`、`wgpu-static` 三代恢复、`wgpu-black`、
+  `wgpu-default`（无 `-render` 默认 wgpu）、`wgpu-no-output`（启动回退 software）；
+  再用 AAR 内 arm64 两库重装会话宿主重跑同一脚本同样全过。测试包已卸载，未提交
+  构建产物或设备日志。
+- 未覆盖：`KR_ENABLE_VULKAN` 实验构建本轮未重建（选择分支按 `#ifdef` 保持原样）；
+  v7a 与 API<29 设备未真机运行（API<29 跳过自动绑定，wgpu 内核会回退 software）；
+  CI 工作流未实际执行；混淆宿主、TYN 侧同步、其他游戏与长稳仍待验证。

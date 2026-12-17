@@ -3,11 +3,13 @@ package org.tvp.krkrsdl3;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 
 import org.libsdl3.app.SDLActivity;
+import org.tvp.wgpu.EngineOutput;
 
 import java.util.ArrayList;
 import java.util.Objects;
@@ -47,6 +49,36 @@ public class KRKRActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         setNativeAssetManager(getAssets());
         this.fullscreen();
+        if (shouldBindEngineOutput() && requestsWgpuOutput()) {
+            try {
+                EngineOutput.bind(mSurface);
+            } catch (Throwable t) {
+                Log.w("KRKRActivity", "wgpu output binding failed", t);
+            }
+        }
+    }
+
+    /** Subclasses that attach EngineOutput themselves can opt out of the automatic binding. */
+    protected boolean shouldBindEngineOutput() {
+        return true;
+    }
+
+    private boolean requestsWgpuOutput() {
+        if (Build.VERSION.SDK_INT < 29 || mSurface == null)
+            return false;
+        if (m_gameargs == null)
+            return true; // No -render option: the arm64 wgpu kernel defaults to wgpu.
+        String renderer = null;
+        for (int i = 0; i < m_gameargs.size(); i++) {
+            String arg = m_gameargs.get(i);
+            if (arg == null)
+                continue;
+            if (arg.equals("-render") && i + 1 < m_gameargs.size())
+                renderer = m_gameargs.get(i + 1);
+            else if (arg.startsWith("-render="))
+                renderer = arg.substring("-render=".length());
+        }
+        return renderer == null || "wgpu".equals(renderer);
     }
 
     private ArrayList<String> readGameArgs(Intent intent) {

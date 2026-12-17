@@ -6,6 +6,11 @@ function(add_render_contracts)
     target_link_libraries(mesh_contract PRIVATE krkrsdl3)
     add_executable(renderer_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renderer_contract.cpp")
+    if(KR_WGPU_ACTIVE)
+        target_compile_definitions(renderer_contract PRIVATE KR_CONTRACT_WGPU=1)
+    elseif(KR_ENABLE_VULKAN)
+        target_compile_definitions(renderer_contract PRIVATE KR_CONTRACT_VULKAN=1)
+    endif()
     target_link_libraries(renderer_contract PRIVATE krkrsdl3)
     add_executable(stage_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/stage_contract.c")

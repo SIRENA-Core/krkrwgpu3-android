@@ -168,12 +168,12 @@ SDL_AppResult krkrsdl3::StartEngine(int argc, char* argv[])
         tvp_window = SDL_CreateWindowWithProperties(props);
         if (!tvp_window || !wg::Prepare(true))
         {
-            SDL_Log("wgpu unavailable before startup, trying GLES");
+            SDL_Log("wgpu unavailable before startup, falling back to software");
             wg::Close();
             if (tvp_window)
                 SDL_DestroyWindow(tvp_window);
             tvp_window = nullptr;
-            TVPSettings.renderer = "opengl";
+            TVPSettings.renderer = "software";
         }
         else
             SDL_Log("KR wgpu ready: Vulkan");

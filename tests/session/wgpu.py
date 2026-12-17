@@ -50,9 +50,11 @@ probeWindow.onMouseDown = probeDown;
         check_restore()
         run("wgpu-black", STATIC + "probeLayer.fillRect(0,0,640,360,0);", "wgpu", expected=READY)
         sample(black=True)
+        run("wgpu-default", STATIC, "default", expected=READY)
+        sample()
         run("wgpu-no-output", STATIC, "wgpu", expected=(
-            "wgpu unavailable before startup, trying GLES", "Render backend initialized: opengl",
-            "Startup script ended."))
+            "wgpu unavailable before startup, falling back to software",
+            "Render backend initialized: software", "Startup script ended."))
         sample()
     finally:
         shell("am", "force-stop", PACKAGE)

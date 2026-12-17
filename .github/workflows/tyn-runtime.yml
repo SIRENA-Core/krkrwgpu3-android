@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       vulkan:
-        description: Build the experimental SDL_GPU Vulkan backend
+        description: Build the internal SDL_GPU Vulkan comparison backend instead of wgpu
         type: boolean
         default: false
       rust_probe:
@@ -44,6 +44,12 @@ jobs:
         run: |
           rustup show active-toolchain
           cargo tree --locked --target aarch64-linux-android --features scheduler
+      - name: Set up pinned presenter Rust
+        if: ${{ !inputs.vulkan }}
+        working-directory: rust/presenter
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target aarch64-linux-android
       - name: Checkout private Cubism Core
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -78,6 +84,7 @@ jobs:
           cmake -S . -B build -G Ninja -DANDROID=ON -DANDROID_ABI=arm64-v8a \
             -DCUBISM_CORE_ROOT="$GITHUB_WORKSPACE/.cubism-sdk/CubismCore" \
             -DKR_ENABLE_VULKAN=${{ inputs.vulkan && 'ON' || 'OFF' }} \
+            -DKR_ENABLE_WGPU=${{ inputs.vulkan && 'OFF' || 'ON' }} \
             -DKR_ENABLE_RUST=${{ inputs.rust_probe && 'ON' || 'OFF' }} \
             -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target krkrsdl3 --parallel 4

@@ -13,10 +13,10 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   echo 'Android arm64-v8a · API 28 · NDK 28.0.13004108 · GLES stage ABI V1'
   echo
   if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
-    echo 'Experimental SDL_GPU Vulkan compositor enabled (-render=vulkan). GLES remains the default.'
+    echo 'Internal SDL_GPU Vulkan comparison build (-render=vulkan; legacy opengl/software kept).'
   fi
   if grep -q '^KR_ENABLE_WGPU:BOOL=ON$' "$build/CMakeCache.txt"; then
-    echo 'Experimental -render=wgpu requires OutputLayer and EngineOutput (API 29+). Test only.'
+    echo 'Host-facing renderers: wgpu (default) and software (-render=software, fallback). Output binding requires EngineOutput (API 29+).'
   fi
   if grep -q '^KR_ENABLE_RUST:BOOL=ON$' "$build/CMakeCache.txt"; then
     echo 'Experimental Rust ABI probe enabled. Test only.'

@@ -195,6 +195,8 @@ bool TVPParseArguments(int argc, char* argv[])
 
 void TVPSelectRenderer()
 {
+#ifdef KR_ENABLE_VULKAN
+    // Experimental SDL_GPU build keeps its comparison contract.
     std::vector<std::string> backends = TVPListAllRenderBackend();
     tTJSVariant opt;
     TVPSettings.renderer = "software"; // 软渲染保底
@@ -208,13 +210,8 @@ void TVPSelectRenderer()
             else if (std::find(backends.begin(), backends.end(), "opengles2") != backends.end())
                 TVPSettings.renderer = "opengl";
         }
-#ifdef KR_ENABLE_VULKAN
         else if (str == TJS_N("vulkan"))
             TVPSettings.renderer = "vulkan";
-#elif defined(KR_ENABLE_WGPU)
-        else if (str == TJS_N("wgpu"))
-            TVPSettings.renderer = "wgpu";
-#endif
         else if (str == TJS_N("software") || str == TJS_N("sw"))
             TVPSettings.renderer = "software";
         else
@@ -229,6 +226,30 @@ void TVPSelectRenderer()
         else if (std::find(backends.begin(), backends.end(), "opengles2") != backends.end())
             TVPSettings.renderer = "opengl";
     }
+#else
+    // Host-facing contract: only wgpu (when compiled in) and software are offered.
+#if defined(KR_ENABLE_WGPU)
+    static const char* const default_renderer = "wgpu";
+#else
+    static const char* const default_renderer = "software";
+#endif
+    TVPSettings.renderer = default_renderer;
+    tTJSVariant opt;
+    if (TVPGetCommandLine(TJS_N("-render"), &opt))
+    {
+        ttstr str(opt);
+        if (str == TJS_N("software") || str == TJS_N("sw"))
+            TVPSettings.renderer = "software";
+#if defined(KR_ENABLE_WGPU)
+        else if (str == TJS_N("wgpu"))
+            TVPSettings.renderer = "wgpu";
+#endif
+        else
+            TVPAddImportantLog(ttstr(TJS_N("Unsupported renderer '")) + str +
+                               TJS_N("', using default '") + ttstr(default_renderer) +
+                               TJS_N("'"));
+    }
+#endif
     TVPAddImportantLog(ttstr("Selected Render: ") + TVPSettings.renderer);
 }
 bool TVPGetCommandLine(const tjs_char* name, tTJSVariant* value)

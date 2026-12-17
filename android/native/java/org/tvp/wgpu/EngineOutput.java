@@ -13,10 +13,19 @@ public final class EngineOutput implements OutputLayer.Consumer {
     }
 
     @Override public void attach(long id, Surface surface, int width, int height) {
-        if (!offer(id, surface, width, height)) surface.release();
+        boolean accepted = false;
+        try {
+            accepted = offer(id, surface, width, height);
+        } catch (UnsatisfiedLinkError ignored) {
+            // Non-wgpu kernels keep the parent SurfaceView; the engine falls back to software.
+        }
+        if (!accepted) surface.release();
     }
 
     @Override public void revoke(long id) {
-        withdraw(id);
+        try {
+            withdraw(id);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
     }
 }

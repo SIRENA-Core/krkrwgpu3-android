@@ -17,7 +17,7 @@ android {
         consumerProguardFiles 'consumer-rules.pro'
         externalNativeBuild {
             cmake {
-                arguments '-DANDROID_PLATFORM=android-28', '-DANDROID=true'
+                arguments '-DANDROID_PLATFORM=android-28', '-DANDROID=true', '-DKR_ENABLE_WGPU=ON'
                 abiFilters 'arm64-v8a', 'armeabi-v7a'
             }
         }
@@ -31,7 +31,7 @@ android {
     sourceSets {
         main {
             manifest.srcFile 'AndroidManifest.xml'
-            java.srcDirs = ['java']
+            java.srcDirs = ['java', '../native/java']
             res.srcDirs = ['res']
             assets.srcDirs = ['../../Res']
         }

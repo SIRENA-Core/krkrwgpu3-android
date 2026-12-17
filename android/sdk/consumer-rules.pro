@@ -14,6 +14,8 @@
 
 -keep class org.tvp.krkrsdl3.** { *; }
 
+-keep class org.tvp.wgpu.** { *; }
+
 -keep class org.libsdl3.app.** { *; }
 
 # Uncomment this to preserve the line number information for
