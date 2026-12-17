@@ -1,5 +1,9 @@
 # Opt in with -DCMAKE_PROJECT_krkrsdl3_INCLUDE=<absolute path to this file>.
 function(add_render_contracts)
+    add_executable(mesh_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/mesh_contract.cpp")
+    target_compile_options(mesh_contract PRIVATE -UNDEBUG)
+    target_link_libraries(mesh_contract PRIVATE krkrsdl3)
     add_executable(renderer_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renderer_contract.cpp")
     target_link_libraries(renderer_contract PRIVATE krkrsdl3)

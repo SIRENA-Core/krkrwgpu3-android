@@ -551,6 +551,83 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
 
         return {Clampf(outR * 255), Clampf(outG * 255), Clampf(outB * 255), Clampf(outA * 255)};
     }
+    // Each half-plane clips a row to a prefix or suffix. Keep the original
+    // repeated float additions: closed-form intersections can move seam pixels.
+    struct MeshEdge
+    {
+        float value, dx, dy;
+
+        void Clip(int origin, int& left, int& right) const
+        {
+            float f = value;
+            int x = origin;
+            if (dx > 0)
+            {
+                while (x <= right && f < 0)
+                {
+                    f += dx;
+                    ++x;
+                }
+                left = std::max(left, x);
+            }
+            else if (dx < 0)
+            {
+                while (x <= right && f >= 0)
+                {
+                    f += dx;
+                    ++x;
+                }
+                right = x - 1;
+            }
+            else if (f < 0)
+            {
+                right = origin - 1;
+            }
+        }
+    };
+
+    std::vector<int> meshColumns;
+
+    void DrawSeparableTriangle(ColorRGBA* dst, int width, const ColorRGBA* texture,
+                               int texW, int texH, int minX, int maxX, int minY, int maxY,
+                               float u, float v, float du, float dv, MeshEdge edges[3])
+    {
+        int left = minX, right = maxX;
+        for (int i = 0; i < 3; ++i)
+            if (edges[i].dy == 0)
+                edges[i].Clip(minX, left, right);
+
+        meshColumns.resize(maxX - minX + 1);
+        for (int x = minX; x <= maxX; ++x, u += du)
+            meshColumns[x - minX] = std::clamp(int(u * (texW - 1) + 0.5f), 0, texW - 1);
+
+        for (int y = minY; y <= maxY; ++y, v += dv)
+        {
+            int first = left, last = right;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (edges[i].dy != 0)
+                {
+                    edges[i].Clip(minX, first, last);
+                    edges[i].value += edges[i].dy;
+                }
+            }
+            if (first > last)
+                continue;
+            const int ty = std::clamp(int(v * (texH - 1) + 0.5f), 0, texH - 1);
+            const auto* src = texture + size_t(ty) * texW;
+            auto* row = dst + size_t(y) * width;
+            for (int x = first; x <= last; ++x)
+            {
+                const auto pixel = src[meshColumns[x - minX]];
+                if (pixel.a == 255)
+                    row[x] = pixel;
+                else if (pixel.a != 0)
+                    row[x] = BlendPixels(pixel, row[x], 0, 1.0f, {});
+            }
+        }
+    }
+
     static uint8_t Sat8(int v)
     {
         return v < 0 ? 0 : (v > 255 ? 255 : (uint8_t)v);
@@ -947,6 +1024,11 @@ public:
         const float whiteModulation[4] = {1.0f, 1.0f, 1.0f, 1.0f};
         const float* modulation = colorModulation ? colorModulation : whiteModulation;
 
+        const bool plain = !maskBase && BlendMode == 0 && opacity == 1.0f &&
+                           modulation[0] == 1 && modulation[1] == 1 &&
+                           modulation[2] == 1 && modulation[3] == 1 &&
+                           targetAsTexture != CurrentTarget;
+
         for (int idx = 0; idx + 2 < indexCount; idx += 3)
         {
             uint16_t i0 = indices[idx];
@@ -1001,6 +1083,18 @@ public:
             float df01_dy = b01, df12_dy = b12, df20_dy = b20;
             const int texW_1 = texW - 1;
             const int texH_1 = texH - 1;
+
+            if (plain && du_dy == 0 && dv_dx == 0 && maxX - minX >= 32 && maxY - minY >= 8)
+            {
+                const float sign = ccw ? 1.0f : -1.0f;
+                MeshEdge edges[] = {{sign * f01, sign * a01, sign * b01},
+                                    {sign * f12, sign * a12, sign * b12},
+                                    {sign * f20, sign * a20, sign * b20}};
+                DrawSeparableTriangle(reinterpret_cast<ColorRGBA*>(dst), width, texData,
+                                      texW, texH, minX, maxX, minY, maxY,
+                                      tu0, tv0, du_dx, dv_dy, edges);
+                continue;
+            }
 
             for (int py = minY; py <= maxY; py++)
             {

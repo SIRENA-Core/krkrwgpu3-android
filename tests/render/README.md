@@ -153,3 +153,9 @@ cmake --build "$TEST_BUILD" --target krkrsdl3
 每次以同一目标初值、纹理、掩码和几何参数执行新旧函数，逐字节比较整个 RGBA
 目标。仅打印累计数量。此构建包含额外的复制和绘制，不计性能。
 完成后重新配置 `-DKR_MESH_REFERENCE=OFF`。对照文件留在构建目录。
+
+另构建 `cmake --build "$TEST_BUILD" --target mesh_contract`。将 mesh_contract
+与相同配置的两库放入同一设备临时目录，以 `LD_LIBRARY_PATH=. ./mesh_contract`
+运行。使用软件后端和固定随机种子，比对 512 组完整目标。第二次绘制使用略低于
+1 的红色调制量，保证所有字节仍舍入为原值，同时禁止进入优化路径。
+预期退出 0，打印 512 software mesh comparisons passed。删除本轮设备临时目录。

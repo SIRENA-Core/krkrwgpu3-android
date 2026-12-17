@@ -46,7 +46,7 @@ def main():
     sums = {k: sum(r[k] for r in rows) for k in rows[0]}
     print("totals", sums)
     print("ms/present", {k: round(sums[k] / 1000 / sums["frames"], 3) for k in
-                         ("run", "compose", "cpu", "upload", "mirror", "begin", "draw", "present")})
+                         ("run", "compose", "cpu", "upload", "mirror", "begin", "draw", "present", "mesh")})
 
 
 if __name__ == "__main__":
