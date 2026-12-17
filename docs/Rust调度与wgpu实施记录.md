@@ -368,3 +368,14 @@ Build ID `550bc5f32a22649450023efdf82fa2abd739788f`），新版同专项二。
 更新方案第 2.1 节，允许独立推进 R6A。旧版性能结论保留。先交付共用呈现器和
 原生窗口，再验证游戏、替换非图形服务、清除构建与运行依赖。每阶段独立提交。
 已对照环境、链接和 JNI 清单，文档差异检查通过。本次仅修订方案，未改变运行库。
+
+## 2026-12-17 · R6A.1 共用窗口呈现器
+
+以 f2a5760 加本项，新增[独立 Rust 模块](../rust/presenter/README.md)，不改 SDK 或 TYN。
+共享 WGSL 顶点和片元程序，校验源行距、末行可读范围、边界与批次。
+Rust 1.96.0，wgpu 31.0.1，stable Clippy 和 git diff --check 通过。
+相同 gpu.rs 实测 Apple M1 Pro Metal 和 TB375FC Android 16 arm64 Mali-G615 MC5
+Vulkan r44p1。两端均读回 6×2 整图逐字节通过，含黑边、方向、透明、RGB 恢复、
+带填充的非整行末尾和右下角增量覆盖。NDK 28 API 28 Release 测试程序 SHA-256
+`b61634d1dc7e8db781dc1e0d0d7d17de2e781932ced1f092dc3ae76d986832dc`，
+NEEDED 仅 dl、m、c。仅验证离屏，尚无游戏帧、窗口生命周期或第二平台宿主结论。
