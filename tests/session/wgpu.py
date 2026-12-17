@@ -10,7 +10,7 @@ READY = ("KR wgpu ready: Vulkan", "Render backend initialized: wgpu",
 STATIC = ANIMATION + "\nprobeTimer.enabled = false;\n"
 
 
-def check_restore():
+def check_restore(inject=False):
     run("wgpu-static", STATIC, "wgpu", expected=READY)
     pid = shell("pidof", PACKAGE)
     sample()
@@ -26,13 +26,21 @@ def check_restore():
         if (shell("pidof", PACKAGE) != pid or logs.count("Startup script ended.") != 1
                 or logs.count(f"KR wgpu submitted generation {generation}") != 1):
             raise SystemExit("expected a new surface in the same game")
+        if inject:
+            faults = shell("logcat", "-d", "--pid=" + pid, "-s", "KRTest")
+            if (faults.count("rejected first wgpu upload") != generation
+                    or logs.count("Render present recovered after 1 failed attempts") != generation):
+                raise SystemExit("expected one failed upload and one retry per surface")
         print("restored", generation, flush=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--isolated"]:
+    if sys.argv[1:] not in (["--isolated"], ["--isolated", "--retry"]):
         raise SystemExit("requires a disposable session package and --isolated")
     try:
+        if "--retry" in sys.argv:
+            check_restore(inject=True)
+            sys.exit(0)
         run("wgpu-touch", ANIMATION + """
 function probeDown(x,y,button,shift) {
     Debug.message("R4-hit " + x + "," + y);

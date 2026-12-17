@@ -20,7 +20,7 @@ def find_layer(serial, surface=SURFACE):
     layers = shell(serial, "dumpsys", "SurfaceFlinger", "--list").splitlines()
     matches = []
     for line in layers:
-        if surface not in line or "(BLAST)" not in line:
+        if surface not in line or (surface != "[BBQ] TVP wgpu" and "(BLAST)" not in line):
             continue
         name = line.removeprefix("RequestedLayerState{").split(" parentId=")[0]
         matches.append(name)
@@ -47,10 +47,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--wgpu", action="store_true", help="measure the wgpu child layer")
     args = parser.parse_args()
     if args.seconds < 2:
         parser.error("Use at least two seconds")
-    measure(args.serial, args.seconds)
+    measure(args.serial, args.seconds, "[BBQ] TVP wgpu" if args.wgpu else SURFACE)
 
 
 def measure(serial, seconds, surface=SURFACE):

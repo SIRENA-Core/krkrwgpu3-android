@@ -143,3 +143,11 @@ bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
 以及刻意跳过 EngineOutput 绑定时启动前回退到 GLES。测试包会覆盖自身测试目录。
 不要在默认内核上手动要求测试宿主绑定 wgpu JNI。无 SDL 的独立呈现器另见
 [原生窗口测试](../native/README.md)。
+
+用已加载 tests/render/contracts.cmake 的独立目录加 `-DKR_TEST_WGPU_RETRY=ON`，
+重新构建、打包和安装，执行 `python3 -B tests/session/wgpu.py --isolated --retry`。
+此项仅在测试内核链接时拦截每代第一次上传，要求每代恰好一次拒绝、一次恢复，
+并重新检查无定时更新的静态画面。完成后卸载并关闭该选项。
+普通包在持续动画场景下可执行
+`python3 -B tests/render/frame_intervals.py --serial "$ANDROID_SERIAL" --wgpu --seconds 10`。
+要求有且仅有一个匹配的子图层，历史丢失或层被替换时丢弃样本。
