@@ -136,3 +136,20 @@ cmake --build "$TEST_BUILD" --target renderer_contract stage_contract
 ```sh
 python3 -B "$KR/tests/render/baseline.py" --serial "$ANDROID_SERIAL" --kernel-sha256 "$KERNEL_SHA256"
 ```
+
+## 软件 DrawMesh 对照
+
+在已配置的隔离 Android 契约测试目录生成旧版绘制函数，需要本地包含 aed7de4。
+从仓库根目录运行
+
+```sh
+python3 -B tests/render/mesh_reference.py "$TEST_BUILD"
+cmake -S . -B "$TEST_BUILD" -DKR_MESH_REFERENCE=ON -DKR_SCENE_TRACE=OFF
+cmake --build "$TEST_BUILD" --target krkrsdl3
+```
+
+按 [SDK 测试宿主说明](../session/README.md)打包，使用独立样本副本。
+用 `adb logcat -s KRMesh` 检查累计调用数持续增长且 different 一直为 0。
+每次以同一目标初值、纹理、掩码和几何参数执行新旧函数，逐字节比较整个 RGBA
+目标。仅打印累计数量。此构建包含额外的复制和绘制，不计性能。
+完成后重新配置 `-DKR_MESH_REFERENCE=OFF`。对照文件留在构建目录。

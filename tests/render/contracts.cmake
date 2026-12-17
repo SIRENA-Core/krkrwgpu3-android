@@ -25,3 +25,17 @@ if(KR_SCENE_TRACE)
     endfunction()
     cmake_language(DEFER CALL enable_scene_trace)
 endif()
+
+option(KR_MESH_REFERENCE "Compare software DrawMesh with the original implementation" OFF)
+if(KR_MESH_REFERENCE)
+    if(NOT EXISTS "${CMAKE_BINARY_DIR}/mesh_reference.inc")
+        message(FATAL_ERROR "Run tests/render/mesh_reference.py with the test build directory")
+    endif()
+    function(enable_mesh_reference)
+        set_property(SOURCE cpp/core/render/TVPCompositor.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS KR_MESH_REFERENCE=1)
+        set_property(SOURCE cpp/core/render/TVPCompositor.cpp APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
+    endfunction()
+    cmake_language(DEFER CALL enable_mesh_reference)
+endif()

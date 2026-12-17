@@ -902,6 +902,9 @@ public:
         if (mode == 21 && uniformColor)
             std::memcpy(UniformColor, uniformColor, sizeof(UniformColor));
     }
+#ifdef KR_MESH_REFERENCE
+#include "mesh_reference.inc"
+#endif
     void DrawMesh(const float* vertices,
                   int vertexCount,
                   const uint16_t* indices,
@@ -921,6 +924,12 @@ public:
         if (!texture && !targetAsTexture)
             return;
 
+#ifdef KR_MESH_REFERENCE
+        // Run the original on identical input, including target-as-texture aliases.
+        auto expected = CurrentTarget->pixels;
+        ReferenceMesh(vertices, vertexCount, indices, indexCount, handle, opacity, colorModulation);
+        expected.swap(CurrentTarget->pixels);
+#endif
         const int width = CurrentTarget->width;
         const int height = CurrentTarget->height;
         uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
@@ -1035,6 +1044,14 @@ public:
                 tv0 += dv_dy;
             }
         }
+#ifdef KR_MESH_REFERENCE
+        static uint64_t checked = 0, different = 0;
+        if (expected != CurrentTarget->pixels)
+            ++different;
+        if (++checked % 64 == 0 || different)
+            __android_log_print(ANDROID_LOG_INFO, "KRMesh", "checked=%llu different=%llu",
+                                (unsigned long long)checked, (unsigned long long)different);
+#endif
     }
     void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override
     {
