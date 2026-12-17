@@ -379,3 +379,14 @@ Vulkan r44p1。两端均读回 6×2 整图逐字节通过，含黑边、方向�
 带填充的非整行末尾和右下角增量覆盖。NDK 28 API 28 Release 测试程序 SHA-256
 `b61634d1dc7e8db781dc1e0d0d7d17de2e781932ced1f092dc3ae76d986832dc`，
 NEEDED 仅 dl、m、c。仅验证离屏，尚无游戏帧、窗口生命周期或第二平台宿主结论。
+
+## 2026-12-17 · R6A.2 原生窗口
+
+基于 2b5fb01，增加 Android 原生窗口适配、内部 C 接口和[不带 SDL 的测试宿主](../tests/native/README.md)。
+NDK 28、arm64、Rust Release、API 29+ Debug APK，Android 目标 Clippy、差异检查通过。
+APK 唯一 JNI 库 libnativeprobe.so SHA-256
+`1c9806d6eb828f92ef7f9ea49b141380735f78a442321079ffd1087d05522349`，
+Build ID `58eeb3fe0dbc3f190a3418389ab40915ab7e2c4e`，依赖 android、log、dl、m、c。
+TB375FC Android 16，Vulkan，四代窗口同进程通过。每代四象限显示、触摸后对应
+象限更新、撤销和释放通过，映射未见 libSDL。三次 Home 后恢复，最后返回并卸载。
+零尺寸由视图和原生入口拒绝，未注入驱动挂起。尚未接入游戏或改动现有 SDK。

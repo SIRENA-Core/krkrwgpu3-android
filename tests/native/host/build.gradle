@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def runtime = System.getenv('NATIVE_LIBS')
+def root = file('../../..')
+if (!runtime || !['libnativeprobe.so'].every { new File(runtime, "arm64-v8a/$it").isFile() }) {
+    throw new GradleException('Set NATIVE_LIBS to the isolated test JNI library directory')
+}
+
+android {
+    namespace 'org.tvp.nativewgpu'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.tvp.nativewgpu'
+        minSdk 29
+        targetSdk 35
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets {
+        main {
+            java.srcDir new File(root, 'android/native/java')
+            jniLibs.srcDirs = [runtime]
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ['**/*.so']
+        }
+    }
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { it.enable = false }
