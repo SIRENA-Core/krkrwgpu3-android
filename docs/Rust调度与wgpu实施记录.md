@@ -520,3 +520,41 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
   长稳、混淆宿主与 TYN 同步。修复只改变写入窗口 DrawBuffer 的 alpha 保留语义，
   RGB 结果不变，仍需在 R6A 剩余回归与 R6B/R6C 中复核。测试包（wgpu 修复内核，
   Rust 关）仍安装在平板，隔离 fixture 与测试存档保留。
+
+## 2026-12-17 · Emote 与 Live2D 的 wgpu 首测（猫娘乐园1、炎孕6）
+
+沿用上项隔离测试包与 wgpu 修复内核（`7788b9f` 构建，Rust 与 SDL_GPU 关），设备
+仍为 TB375FC。两份样本均只使用复制到测试包私有 fixture 的副本，未读写
+`/sdcard/galgame` 原存档。
+
+- Emote（《猫娘乐园1》）：把 `galgame` 目录的立绘场景存档副本（`datasc.ksd`、
+  `datasu.ksd`、`data_anchor.ksd`、`data0.bmp` 等）写入 fixture `savedata`，以
+  `-render=wgpu` 启动并走标题 → DATA LOAD → 槽位 01 → LOAD。画面显示巧克力/香草
+  E-mote 立绘、音符特效与中文文本；相隔 1.2 s 两帧的 800×800 中心区域有
+  122,181/640,000 像素变化，动画在播放。日志报告
+  `LoadModule(emoteplayer.dll) found`、`krkrsdl3-emote: ResourceManager ctor`、
+  `motionWorkLayer created OK`、`Render backend initialized: wgpu`。
+- Live2D（《炎孕6》）：首轮复制游戏文件到 fixture 时排除了 `plugin/`，标题与读档
+  停在空图层黑屏（OpenGL 与 wgpu 一致，探针 `opaque=100% / black=100%`）。定位为
+  fixture 缺原版 `plugin/` 目录：缺目录时该游戏 `AfterInit.tjs` 仅 1 ms 结束且不创建
+  场景；补回 `plugin/` 中 DLL 与 `.sig` 文件后 `AfterInit` 正常执行（96 ms）并显示
+  标题。复制样本到 fixture 时需保留 `plugin/` 目录内容。随后把用户在 `galgame` 目录
+  准备的读档包（`炎孕6_saves.zip`）中 `savecheck`、`datasc.ksd`、`datasu.ksd`、
+  `data.cfu`、`data_anchor.ksd`、`data_0001_01.png` 的副本写入隔离 `savedata`，走
+  游戏正常 UI：标题「つづきから」→ ロード 001-01 → ロード → YES，恢复进入
+  `sc_4_041_01h.txt` 的 Live2D 场景。wgpu 与 OpenGL 对照均为 0 异常且画面一致：
+  `Live2D hooks registered (pre-present + underlay)`、
+  `Live2DModel.draw masks: drawables=114 masked=13`、`Live2DModel.composite model ->
+  1920x1080`、`Live2D underlay hook: drew=1 rect=(0,92,2944,1656)`，探针
+  `underlay=draw tick=17~18ms`；场景稳定后相隔 2 s 两帧 450,000 采样点中 280,071
+  （62.2%）变化，动画持续播放。读档界面缩略图因 `data_0001_01.png` 实际是 TJS 书签
+  数据而非图片报 `ImageLoad: invalid image` 并显示红色占位，不影响读档。
+- 说明：从注入脚本直接调用 `kag.loadBookMark(12)` 也能读档，但绕过游戏读档流程会
+  触发 `uimain.tjs` 钩子 `getCurrentMessageColor` 成员缺失异常和阻塞弹窗（错误处理器
+  随后又报 `cap` 缺失）；走游戏自身 UI 无此异常。该现象属游戏读档前置状态依赖，不是
+  wgpu 渲染差异，后续脚本注入排障不宜替代游戏读档入口。排障用屏幕坐标
+  （2944×1840）：标题「つづきから」(1078,1493)，ロード (1776,1674)，确认 YES
+  (1270,865)。
+- 清理与未覆盖：设备上《炎孕6》的 5GB fixture 副本与注入脚本已删除，测试包（wgpu
+  修复内核）保留安装；未提交测试存档或原始设备日志。未覆盖 Live2D 遮罩反转/滚动/
+  动态按钮、E-mote 其他特效与连续创建销毁、其他游戏、长稳、混淆宿主与 TYN 同步。

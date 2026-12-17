@@ -1,6 +1,6 @@
 # Rust 调度、跨平台 wgpu 渲染与 SDL3 退出方案（Android 首站）
 
-**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复，实际读档在 wgpu 和 OpenGL 均停黑，R6A 保持未通过，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
 
