@@ -15,6 +15,9 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   if grep -q '^KR_ENABLE_VULKAN:BOOL=ON$' "$build/CMakeCache.txt"; then
     echo 'Experimental SDL_GPU Vulkan compositor enabled (-render=vulkan). GLES remains the default.'
   fi
+  if grep -q '^KR_ENABLE_WGPU:BOOL=ON$' "$build/CMakeCache.txt"; then
+    echo 'Experimental -render=wgpu requires OutputLayer and EngineOutput (API 29+). Test only.'
+  fi
   if grep -q '^KR_ENABLE_RUST:BOOL=ON$' "$build/CMakeCache.txt"; then
     echo 'Experimental Rust ABI probe enabled. Test only.'
     "$bin/llvm-nm" --defined-only "$build/libkrkrsdl3.so.sym" > "$build/kernel.symbols"
@@ -34,7 +37,12 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   done
   grep -q 'NEEDED.*\[libSDL3.so\]' "$build/libkrkrsdl3.so.elf"
   grep -q ' krkrsdl3_register_stage$' "$build/libkrkrsdl3.so.symbols"
-  if grep -q ' kr_rust_' "$build/libkrkrsdl3.so.symbols"; then
+  if grep -q '^KR_ENABLE_WGPU:BOOL=ON$' "$build/CMakeCache.txt"; then
+    for method in offer withdraw; do
+      grep -q " Java_org_tvp_wgpu_EngineOutput_${method}$" "$build/libkrkrsdl3.so.symbols"
+    done
+  fi
+  if grep -Eq ' (krwg_|kr_rust_)' "$build/libkrkrsdl3.so.symbols"; then
     echo 'Internal Rust symbols leaked into the public ABI' >&2
     exit 1
   fi

@@ -1,0 +1,50 @@
+"""Exercise the experimental engine build on a disposable landscape device."""
+import sys
+import time
+
+from check import ANIMATION, PACKAGE, run, shell
+from resume import foreground, sample
+
+READY = ("KR wgpu ready: Vulkan", "Render backend initialized: wgpu",
+         "Startup script ended.", "KR wgpu submitted generation 1")
+STATIC = ANIMATION + "\nprobeTimer.enabled = false;\n"
+
+
+def check_restore():
+    run("wgpu-static", STATIC, "wgpu", expected=READY)
+    pid = shell("pidof", PACKAGE)
+    sample()
+    for generation in range(2, 5):
+        if not foreground():
+            raise SystemExit("lost test activity")
+        shell("input", "keyevent", "KEYCODE_HOME")
+        time.sleep(1.2)
+        shell("am", "start", "-W", "--activity-single-top", "-n", PACKAGE + "/.Probe")
+        time.sleep(1)
+        sample()
+        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "SDL/APP")
+        if (shell("pidof", PACKAGE) != pid or logs.count("Startup script ended.") != 1
+                or logs.count(f"KR wgpu submitted generation {generation}") != 1):
+            raise SystemExit("expected a new surface in the same game")
+        print("restored", generation, flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--isolated"]:
+        raise SystemExit("requires a disposable session package and --isolated")
+    try:
+        run("wgpu-touch", ANIMATION + """
+function probeDown(x,y,button,shift) {
+    Debug.message("R4-hit " + x + "," + y);
+}
+probeWindow.onMouseDown = probeDown;
+""", "wgpu", True, READY + ("KRKRSDL3 quit successfully!",), touch=True)
+        check_restore()
+        run("wgpu-black", STATIC + "probeLayer.fillRect(0,0,640,360,0);", "wgpu", expected=READY)
+        sample(black=True)
+        run("wgpu-no-output", STATIC, "wgpu", expected=(
+            "wgpu unavailable before startup, trying GLES", "Render backend initialized: opengl",
+            "Startup script ended."))
+        sample()
+    finally:
+        shell("am", "force-stop", PACKAGE)

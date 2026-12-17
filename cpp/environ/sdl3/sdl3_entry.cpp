@@ -17,6 +17,9 @@
 
 #include "EngineSession.h"
 #include "SceneTrace.h"
+#ifdef KR_ENABLE_WGPU
+#include "wgpu/Output.h"
+#endif
 #include "OutputSnapshot.h"
 #include "TVPApplication.h"
 #include "RenderManager.h"
@@ -58,6 +61,10 @@ static bool QuerySize(krkrsdl3::OutputSize& size)
 
 static bool MapFinger(float x, float y, int& px, int& py)
 {
+#ifdef KR_ENABLE_WGPU
+    if (TVPSettings.renderer == "wgpu" && !krkrsdl3::wg::HasDisplayedSurface())
+        return false;
+#endif
     auto sprite = krkrsdl3::KRKR_Get_Current_Sprite();
     krkrsdl3::OutputSize current;
     return sprite && QuerySize(current) && current == displayed.size &&
@@ -153,6 +160,25 @@ SDL_AppResult krkrsdl3::StartEngine(int argc, char* argv[])
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, winWidth);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, winHeight);
+#ifdef KR_ENABLE_WGPU
+    if (TVPSettings.renderer == "wgpu")
+    {
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
+                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+        tvp_window = SDL_CreateWindowWithProperties(props);
+        if (!tvp_window || !wg::Prepare(true))
+        {
+            SDL_Log("wgpu unavailable before startup, trying GLES");
+            wg::Close();
+            if (tvp_window)
+                SDL_DestroyWindow(tvp_window);
+            tvp_window = nullptr;
+            TVPSettings.renderer = "opengl";
+        }
+        else
+            SDL_Log("KR wgpu ready: Vulkan");
+    }
+#endif
 #ifdef KR_ENABLE_VULKAN
     if (TVPSettings.renderer == "vulkan")
     {
@@ -559,7 +585,7 @@ SDL_AppResult krkrsdl3::TickEngine()
 
     // Android may expose a portrait logical window with a landscape drawable.
     const auto generation = outputGeneration.load();
-    const bool drawable = gl || TVPSettings.renderer == "vulkan";
+    const bool drawable = gl || TVPSettings.renderer == "vulkan" || TVPSettings.renderer == "wgpu";
     OutputSize size;
     if (!QuerySize(size))
         return RetryPresent("SDL window size");
@@ -612,6 +638,34 @@ SDL_AppResult krkrsdl3::TickEngine()
     } scope;
     iTVPTexture2D::RecycleProcess();
 
+#ifdef KR_ENABLE_WGPU
+    if (TVPSettings.renderer == "wgpu")
+    {
+        static Uint64 lastPresent = 0;
+        const auto previous = wg::HasDisplayedSurface() ? wg::Generation() : 0;
+        const auto id = wg::Prepare(false);
+        if (!id)
+            return RetryPresent("wgpu surface");
+        if (!TVPConsumePresentRequest() && previous == id && lastPresent &&
+            SDL_GetTicks() - lastPresent < 500)
+        {
+            SDL_Delay(1);
+            return SDL_APP_CONTINUE;
+        }
+        TVPRenderOnce(RW, RH);
+        const int result = wg::Present(id);
+        if (result == -2)
+            return SDL_APP_CONTINUE; // No game window yet. Continue script initialization.
+        if (result < 0)
+            return FailOutput("wgpu submit");
+        if (!result)
+            return RetryPresent("wgpu acquire");
+        if (!lastPresent || previous != id)
+            SDL_Log("KR wgpu submitted generation %llu", (unsigned long long)id);
+        lastPresent = SDL_GetTicks();
+    }
+    else
+#endif
 #ifdef KR_ENABLE_VULKAN
     if (TVPSettings.renderer == "vulkan")
     {
@@ -801,6 +855,8 @@ void krkrsdl3::DestroyEngine()
     krkrsdl3::TVPShutdownRenderBackend();
 #ifdef KR_ENABLE_VULKAN
     krkrsdl3::vk::Close();
+#elif defined(KR_ENABLE_WGPU)
+    wg::Close();
 #endif
     if (TVPSettings.renderer == "opengl")
     {

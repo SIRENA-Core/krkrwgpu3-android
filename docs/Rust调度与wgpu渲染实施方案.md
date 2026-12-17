@@ -1,6 +1,6 @@
 # Rust 调度、跨平台 wgpu 渲染与 SDL3 退出方案（Android 首站）
 
-**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。wgpu 只在独立测试宿主内运行，尚未接入游戏。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务，完整验收待办见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。保留 GLES 默认选择及软件入口。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
 
@@ -232,12 +232,12 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 | C | Rust | GLES | C 对 A，调度影响 |
 | D | Rust | SDL_GPU Vulkan | D 对 B，调度兼容性 |
 | E | C++ | wgpu Vulkan | E 对 B，同为 CPU 图层时比较呈现 |
-| F | Rust | wgpu Vulkan | F 对 E，调度影响。F 对 D，渲染差异 |
+| F | Rust | wgpu Vulkan | 计划组，当前两个 Rust 静态库互斥，合并链接入口后再测。F 对 E，调度影响。F 对 D，渲染差异 |
 | G | C++ | 软件合成 | 显式软件作为基线，启动回退单列，记录实际 SDL 呈现驱动 |
 
 先比较直出。A、C 分别与 B、D 共用对应调度的 SDL_GPU 构建，G 用 B 的配对库。E、F 使用独立 wgpu 构建，对比 B、D 时核对 SDL3 哈希和补丁差异。若 R4 改动 SDL3，同步重采受影响的对照组。R6B、R6C 各自与上一步使用相同调度及负载比较。若 R3 停止，C、D、F 标为未执行，继续 A、B、E、G。各组必须记录请求与实际后端，回退结果单列，不计入目标后端性能。
 
-[隔离入口 RenderTest](../tests/render/tyn/java/RenderTest.java#L24) 当前只支持显式 GLES、`--ez vk true` 和优先级更高的 `--ez sw true`。R0 测默认值或未知值需另传原始参数，R6A 需补独立 wgpu 测试入口。现有 `--ez cas true` 在 GLES 打开宿主滤镜及分析浮层，在 Vulkan 追加 `-vkfilter=cas`。滤镜组先核对处理分辨率、着色器、浮层和实际输出，条件不同则单列功能结果。
+[隔离入口 RenderTest](../tests/render/tyn/java/RenderTest.java#L24) 当前只支持显式 GLES、`--ez vk true` 和优先级更高的 `--ez sw true`。R0 测默认值或未知值需另传原始参数，R6A 改用[独立会话宿主](../tests/session/README.md#实验性-wgpu-直出)。现有 `--ez cas true` 在 GLES 打开宿主滤镜及分析浮层，在 Vulkan 追加 `-vkfilter=cas`。滤镜组先核对处理分辨率、着色器、浮层和实际输出，条件不同则单列功能结果。
 
 按[隔离测试说明](../tests/render/README.md)使用独立测试包和游戏副本。保留 [SDL 故障 1–8](../tests/render/faults.cpp)，其中 7、8 包装 SDL_GPU 创建，4 包装 SDL_RenderPresent，不能代替 wgpu 故障注入。新增仅测试构建启用的 Rust 注入点，分别检查下列行为。
 

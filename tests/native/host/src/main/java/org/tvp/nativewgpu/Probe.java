@@ -7,9 +7,10 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.Surface;
-import org.tvp.wgpu.OutputView;
+import android.view.SurfaceView;
+import org.tvp.wgpu.OutputLayer;
 
-public final class Probe extends Activity implements OutputView.Consumer {
+public final class Probe extends Activity implements OutputLayer.Consumer {
     static { System.loadLibrary("nativeprobe"); }
     private static native long open(Surface output, int width, int height);
     private static native int draw(long handle, int quadrant);
@@ -17,7 +18,7 @@ public final class Probe extends Activity implements OutputView.Consumer {
 
     private final HandlerThread owner = new HandlerThread("TVP Output");
     private Handler worker;
-    private OutputView view;
+    private OutputLayer output;
     private volatile long active;
     private long handle;
     private Surface held;
@@ -26,7 +27,8 @@ public final class Probe extends Activity implements OutputView.Consumer {
         super.onCreate(state);
         owner.start();
         worker = new Handler(owner.getLooper());
-        view = new OutputView(this, this);
+        SurfaceView view = new SurfaceView(this);
+        output = new OutputLayer(view, this);
         view.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 long id = active;
@@ -76,7 +78,7 @@ public final class Probe extends Activity implements OutputView.Consumer {
     }
 
     @Override protected void onDestroy() {
-        view.detach();
+        output.detach();
         owner.quitSafely();
         super.onDestroy();
     }

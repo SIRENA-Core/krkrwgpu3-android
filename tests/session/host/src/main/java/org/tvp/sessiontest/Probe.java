@@ -13,6 +13,7 @@ import android.view.MotionEvent;
 import android.os.Handler;
 import android.os.Looper;
 import org.tvp.krkrsdl3.KRKRActivity;
+import org.tvp.wgpu.EngineOutput;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -37,7 +38,8 @@ public final class Probe extends KRKRActivity {
     @Override
     protected void onCreate(Bundle state) {
         String renderer = getIntent().getStringExtra("renderer");
-        if (!"software".equals(renderer) && !"vulkan".equals(renderer)) renderer = "opengl";
+        if (!"software".equals(renderer) && !"vulkan".equals(renderer) && !"wgpu".equals(renderer))
+            renderer = "opengl";
         String path = new File(getFilesDir(), "fixture").getAbsolutePath() + "/";
         String[] arguments = {path, "-render=" + renderer, "-savedir=" + path + "savedata"};
         if ("vulkan".equals(renderer) && "B-cas".equals(getIntent().getStringExtra("test"))) {
@@ -52,6 +54,9 @@ public final class Probe extends KRKRActivity {
         traceResume = getIntent().getBooleanExtra("traceResume", false);
         super.onCreate(state);
         String test = getIntent().getStringExtra("test");
+        if ("wgpu".equals(renderer) && android.os.Build.VERSION.SDK_INT >= 29
+                && mSurface != null && !"wgpu-no-output".equals(test))
+            EngineOutput.bind(mSurface);
         Handler ui = new Handler(Looper.getMainLooper());
         if ("dialogs".equals(test)) {
             ui.postDelayed(() -> drive(new String[] {"OK", "Cancel", "Right"}, 0), 1000);

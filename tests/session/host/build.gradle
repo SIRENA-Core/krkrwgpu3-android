@@ -20,6 +20,7 @@ android {
     sourceSets {
         main {
             java.srcDir new File(root, 'android/sdk/java')
+            java.srcDir new File(root, 'android/native/java')
             assets.srcDir new File(root, 'Res')
             jniLibs.srcDirs = [runtime]
         }

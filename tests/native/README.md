@@ -11,5 +11,5 @@ python3 -B tests/native/check.py --isolated
 
 脚本要求测试包名未使用。安装后检查同一进程的四代输出，每次点击不同象限，
 核对局部更新前后四处像素以及进程映射，最后卸载。原始截图仅在内存采样。
-OutputView 向工作线程交付独立子图层的 Surface。UI 摘掉图层后，工作线程依次
+OutputLayer 向工作线程交付独立子图层的 Surface。UI 摘掉图层后，工作线程依次
 销毁交换链、释放 ANativeWindow 和 Java Surface。JNI 桥仅属于测试包，不载入游戏。

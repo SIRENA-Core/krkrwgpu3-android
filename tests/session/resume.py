@@ -13,7 +13,7 @@ def foreground():
     return any(PACKAGE in line and "ResumedActivity" in line for line in top.splitlines())
 
 
-def sample():
+def sample(black=False):
     if not foreground():
         raise SystemExit("test activity is not in foreground")
     frame = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=8)
@@ -24,6 +24,8 @@ def sample():
     scale = min(w / 640, h / 360)
     for x, y, color in ((80, 45, (231, 59, 64)), (560, 315, (40, 118, 219)),
                         (320, 100, (22, 51, 68))):
+        if black:
+            color = (0, 0, 0)
         px = int(w / 2 + (x - 320) * scale)
         py = int(h / 2 + (y - 180) * scale)
         pos = offset + 4 * (py * w + px)

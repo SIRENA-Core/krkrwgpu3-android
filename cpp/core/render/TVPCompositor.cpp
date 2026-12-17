@@ -6,6 +6,10 @@
 
 #include "TVPCompositor.h"
 #include "SceneTrace.h"
+#ifdef KR_ENABLE_WGPU
+#include "wgpu/Output.h"
+#include <unordered_map>
+#endif
 #include "krkrsdl3_stage.h"
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Presenter.h"
@@ -1396,6 +1400,8 @@ void main()
 
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Backend.inc"
+#elif defined(KR_ENABLE_WGPU)
+#include "wgpu/Backend.inc"
 #endif
 
 class TVPOpenGLRenderBackend : public iTVPRenderBackend
@@ -2409,6 +2415,9 @@ void TVPInitializeRenderBackend()
 #ifdef KR_ENABLE_VULKAN
     else if (TVPSettings.renderer == "vulkan")
         TVPCurrentRenderBackend = new TVPVulkanRenderBackend();
+#elif defined(KR_ENABLE_WGPU)
+    else if (TVPSettings.renderer == "wgpu")
+        TVPCurrentRenderBackend = new TVPWgpuBackend();
 #endif
     else
         TVPCurrentRenderBackend = new TVPSoftwareRenderBackend();

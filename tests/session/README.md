@@ -125,3 +125,21 @@ KRFirst 是测试内核输出代际改变后首次成功呈现所在 tick 的耗
 各恢复 10 次。每轮核对进程、启动次数、Surface、滤镜及色块，并检查 PixelCopy
 首个有内容回调早于 250 ms，成功采样中没有中央近黑。阈值用于 TB375FC 区分正常
 启动与漏等一个 500 ms 保活周期，不是跨设备验收预算。原动画命令保持不变。
+
+## 实验性 wgpu 直出
+
+单独配置 arm64 目录，使用 rust/presenter 的工具链和 Android 目标。
+在上文 SDK 宿主安装步骤前执行以下构建。
+
+```sh
+cmake -S . -B "$TEST_BUILD" -DKR_ENABLE_WGPU=ON -DKR_ENABLE_RUST=OFF -DKR_ENABLE_VULKAN=OFF
+cmake --build "$TEST_BUILD" --target krkrsdl3 session_contract
+bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
+```
+
+使用 API 29+ 横屏平板，安装后将 check.py 命令换成
+`python3 -B tests/session/wgpu.py --isolated`，完成后卸载。
+检查 Vulkan 后端、四角触摸与退出、静态三色块跨三次 Home 恢复、游戏纯黑帧，
+以及刻意跳过 EngineOutput 绑定时启动前回退到 GLES。测试包会覆盖自身测试目录。
+不要在默认内核上手动要求测试宿主绑定 wgpu JNI。无 SDL 的独立呈现器另见
+[原生窗口测试](../native/README.md)。

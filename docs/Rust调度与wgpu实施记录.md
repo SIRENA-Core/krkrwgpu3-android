@@ -390,3 +390,33 @@ Build ID `58eeb3fe0dbc3f190a3418389ab40915ab7e2c4e`，依赖 android、log、dl�
 TB375FC Android 16，Vulkan，四代窗口同进程通过。每代四象限显示、触摸后对应
 象限更新、撤销和释放通过，映射未见 libSDL。三次 Home 后恢复，最后返回并卸载。
 零尺寸由视图和原生入口拒绝，未注入驱动挂起。尚未接入游戏或改动现有 SDK。
+
+## 2026-12-17 · R6A.3 游戏直出接入
+
+基于 27d512f，arm64 Android 28、NDK 28、Release，KR_ENABLE_WGPU=ON，
+KR_ENABLE_RUST、KR_ENABLE_VULKAN、KR_SCENE_TRACE 均关，隔离 Debug APK。
+窗口使用 CPU 副本，合并脏矩形，新输出全量上传。只在启动脚本前允许回退。
+SDL 仍提供窗口、事件、输入、计时、音频等。游戏直出未接 CAS 和 GLES Stage V1。
+宿主需另编入 OutputLayer、EngineOutput 并保留 JNI 名称，绑定条件见 README。
+原 SDK、资源和 TYN 没有切换。
+
+- 构建与静态检查通过。默认 Release AAR 含两 ABI 双库及脚本和字体。
+  实验包核对 16 KB 对齐、动态依赖、JNI 和隐藏的 Rust 符号，APK 与 dist 哈希相符。
+  内核 SHA-256 `66f4ff3ca2cc2b1e8d868eada6583ec089f64871f0461161c408900dd468e349`，
+  Build ID `4d335f2e700d3c4ff3a28be338eecf03c564d911`。SDL3 SHA-256
+  `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`，
+  Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`。
+- TB375FC，Android 16，arm64，Mali-G615 MC5。session_contract 返回 0。
+  [会话脚本](../tests/session/wgpu.py)通过。Vulkan、wgpu 初始化、四角按下与退出、
+  同进程静态三色块 Home 恢复三次、纯黑脚本提交、无子图层时单次启动到 GLES 均通过。
+  恢复后采样不能排除切换瞬间黑闪。
+- 首轮 G1 隔离副本，内核 Build ID `119a1a78e98b7fef7db5c0acdb11cb3359b23a5e`，
+  同一 SDL。确认补丁提示后进入动态页，SurfaceFlinger 子图层 10 秒 551 帧，
+  P95 33.33 ms，无超过 100 ms 的间隔。Home 后同进程提交第 2 代，亮度均值
+  143.32 → 143.15。只用独立空存档目录，未读写原档。
+- 最终包复测同一路线，启动与动态页亮度均值 173.60、143.32。使用
+  frame_intervals.py 的采样算法，层名筛选为唯一的 `[BBQ] TVP wgpu`。
+  10 秒 544 帧，P50/P95/P99 为 16.66/33.33/33.41 ms，超过 100 ms 为 0。
+  两次短样本未显示相对优化后 SDL_GPU 有明显帧间隔改善。亮度统计不能证明逐像素一致。
+- R6A 仍待上传故障注入、G2 剧情和存读档界面、动态底层与透明组合、CAS、长稳及混淆验证。
+  尚未确认此前 G2 隔离样本的来源，不使用私人存档代替。

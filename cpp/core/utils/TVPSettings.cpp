@@ -211,6 +211,9 @@ void TVPSelectRenderer()
 #ifdef KR_ENABLE_VULKAN
         else if (str == TJS_N("vulkan"))
             TVPSettings.renderer = "vulkan";
+#elif defined(KR_ENABLE_WGPU)
+        else if (str == TJS_N("wgpu"))
+            TVPSettings.renderer = "wgpu";
 #endif
         else if (str == TJS_N("software") || str == TJS_N("sw"))
             TVPSettings.renderer = "software";

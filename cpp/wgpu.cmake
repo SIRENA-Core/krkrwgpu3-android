@@ -1,0 +1,22 @@
+find_program(KR_CARGO cargo REQUIRED)
+set(krwg_dir "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+set(krwg_target aarch64-linux-android)
+set(krwg_build "${CMAKE_CURRENT_BINARY_DIR}/cargo/${ANDROID_ABI}/${CMAKE_BUILD_TYPE}/wgpu")
+set(krwg_archive "${krwg_build}/${krwg_target}/release/libkr_presenter.a")
+add_custom_command(OUTPUT "${krwg_archive}"
+    COMMAND "${KR_CARGO}" build --locked --release --target ${krwg_target}
+            --target-dir "${krwg_build}"
+    WORKING_DIRECTORY "${krwg_dir}"
+    DEPENDS "${krwg_dir}/Cargo.toml" "${krwg_dir}/Cargo.lock"
+            "${krwg_dir}/rust-toolchain.toml" "${krwg_dir}/src/lib.rs"
+            "${krwg_dir}/src/android.rs" "${krwg_dir}/src/window.wgsl"
+    VERBATIM)
+add_custom_target(krwg_build DEPENDS "${krwg_archive}")
+add_library(kr_presenter STATIC IMPORTED)
+set_target_properties(kr_presenter PROPERTIES IMPORTED_LOCATION "${krwg_archive}")
+add_dependencies(kr_presenter krwg_build)
+execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --target=aarch64-linux-android${CMAKE_SYSTEM_VERSION}
+    -print-libgcc-file-name OUTPUT_VARIABLE krwg_builtins OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+target_link_libraries(krkrsdl3 PRIVATE m "${krwg_builtins}" kr_presenter dl)
+target_link_options(krkrsdl3 PRIVATE "-Wl,--exclude-libs,libkr_presenter.a")

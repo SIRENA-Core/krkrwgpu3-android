@@ -118,3 +118,13 @@ if(KR_ENABLE_VULKAN)
         "${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/sdl3/sdl3_entry.cpp"
         PROPERTIES COMPILE_DEFINITIONS KR_ENABLE_VULKAN=1)
 endif()
+
+if(KR_WGPU_ACTIVE)
+    list(APPEND KRKRSDL_CORE_SRC "${KRKRSDL_CORE_PATH}/render/wgpu/Output.cpp")
+    set(krwg_sources "${KRKRSDL_CORE_PATH}/render/wgpu/Output.cpp" "${KRKRSDL_CORE_PATH}/render/TVPCompositor.cpp"
+        "${KRKRSDL_CORE_PATH}/utils/TVPSettings.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/sdl3/sdl3_entry.cpp")
+    set_property(SOURCE ${krwg_sources} APPEND PROPERTY COMPILE_DEFINITIONS KR_ENABLE_WGPU=1)
+    set_property(SOURCE ${krwg_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+endif()

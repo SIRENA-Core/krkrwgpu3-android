@@ -1,28 +1,30 @@
 package org.tvp.wgpu;
 
-import android.content.Context;
 import android.graphics.PixelFormat;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** API 29+. The consumer owns each Surface until its swapchain has been destroyed. */
-public final class OutputView extends SurfaceView implements SurfaceHolder.Callback {
+public final class OutputLayer implements SurfaceHolder.Callback {
     public interface Consumer {
         void attach(long id, Surface surface, int width, int height);
         void revoke(long id);
     }
 
+    private static final AtomicLong NEXT_ID = new AtomicLong();
+    private final SurfaceView parent;
     private final Consumer consumer;
     private SurfaceControl child;
     private long generation;
     private int width, height;
 
-    public OutputView(Context context, Consumer consumer) {
-        super(context);
+    public OutputLayer(SurfaceView parent, Consumer consumer) {
+        this.parent = parent;
         this.consumer = consumer;
-        getHolder().addCallback(this);
+        parent.getHolder().addCallback(this);
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}
@@ -36,9 +38,10 @@ public final class OutputView extends SurfaceView implements SurfaceHolder.Callb
         child = new SurfaceControl.Builder().setName("TVP wgpu")
                 .setBufferSize(w, h).setFormat(PixelFormat.RGBA_8888).build();
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-            tx.reparent(child, getSurfaceControl()).setLayer(child, 1).setVisibility(child, true).apply();
+            tx.reparent(child, parent.getSurfaceControl()).setLayer(child, 1).setVisibility(child, true).apply();
         }
-        consumer.attach(++generation, new Surface(child), w, h);
+        generation = NEXT_ID.incrementAndGet();
+        consumer.attach(generation, new Surface(child), w, h);
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {

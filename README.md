@@ -150,7 +150,13 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 - 保持 consumer-rules.pro 两包及菜单嵌套类的保留规则。在混淆宿主复测。
   Res 无变更。[独立验证步骤](tests/session/README.md)
 
-[wgpu 隔离探针](tests/wgpu/README.md) 仅用于本地验证，未开放游戏渲染参数。
+[wgpu 隔离探针](tests/wgpu/README.md) 仅用于本地验证。
+R6A 的 [arm64 游戏实验](tests/session/README.md#实验性-wgpu-直出) 单独开启
+`KR_ENABLE_WGPU=ON` 和 `-render=wgpu`，关闭 Rust 调度及 SDL_GPU。默认 SDK 不包含该入口。
+Android 29+ 测试宿主按原顺序加载 SDL3、内核，另编入 `android/native/java`，
+在 Surface 首次回调前调用 `EngineOutput.bind(mSurface)`。混淆时保留
+`-keep class org.tvp.wgpu.EngineOutput { *; }`。输出使用独立子图层，未接入 GLES Stage V1 或 CAS。
+仍依赖 SDL 窗口、事件、音频等服务。Res 未变，TYN 暂不切换宿主或运行库。
 
 R5 探针仅在 API 29 以上使用独立 SurfaceControl 子图层。SDK 的 SDLActivity
 增加受保护的 joinSDLThreadOnDestroy()，默认行为不变，仅测试宿主关闭 UI 等待。
