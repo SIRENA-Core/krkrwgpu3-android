@@ -14,7 +14,9 @@ add_custom_command(OUTPUT "${krwg_archive}"
     DEPENDS "${krwg_dir}/../Cargo.toml" "${krwg_dir}/../src/lib.rs"
             "${krwg_dir}/Cargo.toml" "${krwg_dir}/Cargo.lock"
             "${krwg_dir}/rust-toolchain.toml" "${krwg_dir}/src/lib.rs"
-            "${krwg_dir}/src/android.rs" "${krwg_dir}/src/window.wgsl"
+            "${krwg_dir}/src/android.rs" "${krwg_dir}/src/surface.rs"
+            "${krwg_dir}/src/gpu.rs" "${krwg_dir}/src/window.wgsl"
+            "${krwg_dir}/src/mesh.wgsl"
     VERBATIM)
 add_custom_target(krwg_build DEPENDS "${krwg_archive}")
 add_library(kr_presenter STATIC IMPORTED)

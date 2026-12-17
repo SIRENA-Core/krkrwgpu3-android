@@ -3,6 +3,9 @@
 #[cfg(feature = "scheduler")]
 extern crate kr_runtime;
 
+pub mod gpu;
+pub use gpu::{LayerRef, MeshDraw, Renderer};
+
 use wgpu::*;
 
 #[derive(Clone, Copy)]
@@ -30,17 +33,20 @@ impl Rect {
 }
 
 pub struct Image {
-    texture: Texture,
-    group: BindGroup,
+    pub(crate) texture: Texture,
+    pub(crate) view: TextureView,
+    pub(crate) group: BindGroup,
 }
+
 pub struct Layer<'a> {
     pub image: &'a Image,
     /// Top-left origin, in fractions of the output size. Geometry clips at the output edges.
     pub rect: [f32; 4],
     pub blend: Blend,
 }
+
 #[repr(u32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blend {
     Straight,
     Premultiplied,
@@ -48,20 +54,110 @@ pub enum Blend {
     KeyedRgb,
 }
 
+pub(crate) fn create_texture_layout(device: &Device) -> BindGroupLayout {
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("TVP texture layout"),
+        entries: &[
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+pub(crate) fn create_image(
+    device: &Device,
+    layout: &BindGroupLayout,
+    sampler: &Sampler,
+    width: u32,
+    height: u32,
+    usage: TextureUsages,
+) -> Result<Image, &'static str> {
+    if width == 0
+        || height == 0
+        || width.max(height) > device.limits().max_texture_dimension_2d
+    {
+        return Err("invalid texture extent");
+    }
+    let texture = device.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&Default::default());
+    let group = device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    Ok(Image {
+        texture,
+        view,
+        group,
+    })
+}
+
 pub struct Compositor {
-    device: Device,
-    queue: Queue,
+    pub(crate) device: Device,
+    pub(crate) queue: Queue,
     pipeline: RenderPipeline,
-    sampler: Sampler,
+    pub(crate) layout: BindGroupLayout,
+    pub(crate) sampler: Sampler,
     instances: Buffer,
 }
-const LIMIT: usize = 1024;
+pub const LIMIT: usize = 1024;
 impl Compositor {
     pub fn new(device: &Device, queue: &Queue, format: TextureFormat) -> Self {
+        let layout = create_texture_layout(device);
+        Self::new_with_layout(device, queue, format, layout)
+    }
+    pub(crate) fn new_with_layout(
+        device: &Device,
+        queue: &Queue,
+        format: TextureFormat,
+        layout: BindGroupLayout,
+    ) -> Self {
         let shader = device.create_shader_module(include_wgsl!("window.wgsl"));
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("TVP windows"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("TVP windows"),
-            layout: None,
+            layout: Some(&pipeline_layout),
             vertex: VertexState {
                 module: &shader,
                 entry_point: Some("vs"),
@@ -106,49 +202,20 @@ impl Compositor {
             device: device.clone(),
             queue: queue.clone(),
             pipeline,
+            layout,
             sampler,
             instances,
         }
     }
     pub fn image(&self, width: u32, height: u32) -> Result<Image, &'static str> {
-        if width == 0
-            || height == 0
-            || width.max(height) > self.device.limits().max_texture_dimension_2d
-        {
-            return Err("invalid texture extent");
-        }
-        let texture = self.device.create_texture(&TextureDescriptor {
-            label: None,
-            size: Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let group = self.device.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        Ok(Image { texture, group })
+        create_image(
+            &self.device,
+            &self.layout,
+            &self.sampler,
+            width,
+            height,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        )
     }
     /// Bytes begin at the dirty rectangle, not the texture origin.
     pub fn upload(
@@ -185,11 +252,12 @@ impl Compositor {
         );
         Ok(())
     }
-    pub fn draw(
-        &mut self,
+    pub(crate) fn record(
+        &self,
+        encoder: &mut CommandEncoder,
         target: &TextureView,
         layers: &[Layer<'_>],
-    ) -> Result<SubmissionIndex, &'static str> {
+    ) -> Result<(), &'static str> {
         if layers.len() > LIMIT {
             return Err("too many layers");
         }
@@ -211,31 +279,37 @@ impl Compositor {
             self.queue
                 .write_buffer(&self.instances, 0, bytemuck::cast_slice(&batch));
         }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, self.instances.slice(..));
-            for (index, layer) in layers.iter().enumerate() {
-                pass.set_bind_group(0, &layer.image.group, &[]);
-                pass.draw(0..4, index as u32..index as u32 + 1);
-            }
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.instances.slice(..));
+        for (index, layer) in layers.iter().enumerate() {
+            pass.set_bind_group(0, &layer.image.group, &[]);
+            pass.draw(0..4, index as u32..index as u32 + 1);
         }
+        Ok(())
+    }
+    pub fn draw(
+        &mut self,
+        target: &TextureView,
+        layers: &[Layer<'_>],
+    ) -> Result<SubmissionIndex, &'static str> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.record(&mut encoder, target, layers)?;
         self.queue
             .submit([encoder.finish()])
             .ok_or("submission failed")
@@ -244,3 +318,5 @@ impl Compositor {
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod surface;

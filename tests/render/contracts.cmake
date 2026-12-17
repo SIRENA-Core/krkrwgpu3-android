@@ -59,7 +59,8 @@ if(KR_TEST_WGPU_RETRY)
         target_sources(krkrsdl3 PRIVATE "${source}")
         set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
-        target_link_options(krkrsdl3 PRIVATE -Wl,--wrap=krwg_open -Wl,--wrap=krwg_upload)
+        target_link_options(krkrsdl3 PRIVATE -Wl,--wrap=krwg_surface_open
+            -Wl,--wrap=krwg_texture_upload)
     endfunction()
     cmake_language(DEFER CALL enable_wgpu_retry_test)
 endif()

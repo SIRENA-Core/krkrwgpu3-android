@@ -1,0 +1,976 @@
+//! GPU textures, render targets, mesh/mask rendering for plugin composition.
+use crate::{create_image, create_texture_layout, Blend, Compositor, Image, Layer, Rect};
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use wgpu::*;
+
+const MAX_DRAWS: usize = 8192;
+const MAX_COMMANDS: usize = 16384;
+const MAX_VERTICES: u32 = 1 << 16;
+const MAX_INDICES: u32 = 1 << 18;
+const MAX_FRAME_VERTICES: usize = 1 << 22;
+const MAX_FRAME_INDICES: usize = 1 << 23;
+const MAX_RESOURCES: usize = 512;
+const MAX_DIM: u32 = 8192;
+const UNIFORM_SIZE: u64 = 64;
+const UNIFORM_STRIDE: u64 = 256;
+const READBACK_ALIGN: u32 = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MeshBlend {
+    Alpha,
+    MulOld,
+    Uniform,
+    PmaNormal,
+    PmaAdd,
+    PmaMul,
+}
+
+impl MeshBlend {
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0 | 3 => Some(Self::Alpha),
+            1 | 4 => Some(Self::MulOld),
+            21 => Some(Self::Uniform),
+            30 => Some(Self::PmaNormal),
+            31 => Some(Self::PmaAdd),
+            32 => Some(Self::PmaMul),
+            _ => None,
+        }
+    }
+    fn premultiplies(self) -> bool {
+        matches!(self, Self::PmaNormal | Self::PmaAdd | Self::PmaMul)
+    }
+    fn blend_state(self) -> BlendState {
+        let add = |src, dst| BlendComponent {
+            src_factor: src,
+            dst_factor: dst,
+            operation: BlendOperation::Add,
+        };
+        let (color, alpha) = match self {
+            Self::Alpha => (
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+                BlendComponent {
+                    src_factor: BlendFactor::One,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Max,
+                },
+            ),
+            Self::MulOld => (
+                add(BlendFactor::Dst, BlendFactor::One),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            Self::Uniform => (
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+            ),
+            Self::PmaNormal => (
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+            ),
+            Self::PmaAdd => (
+                add(BlendFactor::One, BlendFactor::One),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            Self::PmaMul => (
+                add(BlendFactor::Dst, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+        };
+        BlendState { color, alpha }
+    }
+}
+
+struct Resource {
+    image: Image,
+    target: bool,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy)]
+enum FrameCmd {
+    Clear { target: u64, color: [f64; 4] },
+    Draw(usize),
+}
+
+struct DrawCmd {
+    target: u64,
+    target_w: f32,
+    target_h: f32,
+    texture: u64,
+    mask: u64,
+    blend: MeshBlend,
+    mask_inverted: bool,
+    uniform_enabled: bool,
+    opacity: f32,
+    modulation: [f32; 4],
+    uniform_color: [f32; 4],
+    vertex_offset: u32,
+    index_offset: u32,
+    index_count: u32,
+}
+
+#[derive(Default)]
+struct FrameState {
+    cmds: Vec<FrameCmd>,
+    draws: Vec<DrawCmd>,
+    vertices: Vec<f32>,
+    indices: Vec<u16>,
+}
+
+/// One layer of the presented frame. `resource` refers to a texture or target.
+#[derive(Clone, Copy)]
+pub struct LayerRef {
+    pub resource: u64,
+    pub rect: [f32; 4],
+    pub blend: Blend,
+}
+
+/// One indexed triangle mesh draw in the current frame.
+pub struct MeshDraw<'a> {
+    pub target: u64,
+    pub texture: u64,
+    pub mask: u64,
+    /// bit0: mask_inverted, bit1: uniform_color_enable.
+    pub flags: u32,
+    pub blend: u32,
+    pub opacity: f32,
+    pub modulation: [f32; 4],
+    pub uniform_color: [f32; 4],
+    pub vertices: &'a [f32],
+    pub indices: &'a [u16],
+}
+
+pub struct Renderer {
+    device: Device,
+    queue: Queue,
+    texture_layout: BindGroupLayout,
+    sampler: Sampler,
+    mesh_layout: BindGroupLayout,
+    mesh_pipelines: Vec<(MeshBlend, RenderPipeline)>,
+    dummy_mask: Image,
+    compositors: Vec<(TextureFormat, Compositor)>,
+    resources: HashMap<u64, Resource>,
+    next_id: u64,
+    frame: FrameState,
+    vertex_buf: Option<Buffer>,
+    index_buf: Option<Buffer>,
+    uniform_buf: Option<Buffer>,
+    readback_buf: Option<(Buffer, u64)>,
+    bind_cache: HashMap<(u64, u64), BindGroup>,
+}
+
+impl Renderer {
+    pub fn new(device: &Device, queue: &Queue) -> Self {
+        let texture_layout = create_texture_layout(device);
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let mesh_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("TVP mesh"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(UNIFORM_SIZE),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(include_wgsl!("mesh.wgsl"));
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("TVP mesh"),
+            bind_group_layouts: &[Some(&mesh_layout)],
+            immediate_size: 0,
+        });
+        let mut mesh_pipelines = Vec::new();
+        for blend in [
+            MeshBlend::Alpha,
+            MeshBlend::MulOld,
+            MeshBlend::Uniform,
+            MeshBlend::PmaNormal,
+            MeshBlend::PmaAdd,
+            MeshBlend::PmaMul,
+        ] {
+            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("TVP mesh"),
+                layout: Some(&pipeline_layout),
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(VertexBufferLayout {
+                        array_stride: 16,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2],
+                    })],
+                },
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format: TextureFormat::Rgba8Unorm,
+                        blend: Some(blend.blend_state()),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            mesh_pipelines.push((blend, pipeline));
+        }
+        let dummy_mask = create_image(
+            device,
+            &texture_layout,
+            &sampler,
+            1,
+            1,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        )
+        .expect("dummy mask texture");
+        queue.write_texture(
+            dummy_mask.texture.as_image_copy(),
+            &[255, 255, 255, 255],
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            texture_layout,
+            sampler,
+            mesh_layout,
+            mesh_pipelines,
+            dummy_mask,
+            compositors: Vec::new(),
+            resources: HashMap::new(),
+            next_id: 1,
+            frame: FrameState::default(),
+            vertex_buf: None,
+            index_buf: None,
+            uniform_buf: None,
+            readback_buf: None,
+            bind_cache: HashMap::new(),
+        }
+    }
+
+    fn alloc_id(&mut self) -> Option<u64> {
+        if self.resources.len() >= MAX_RESOURCES {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        Some(id)
+    }
+
+    pub fn create_texture(&mut self, width: u32, height: u32) -> u64 {
+        if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+            return 0;
+        }
+        let Ok(image) = create_image(
+            &self.device,
+            &self.texture_layout,
+            &self.sampler,
+            width,
+            height,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ) else {
+            return 0;
+        };
+        let Some(id) = self.alloc_id() else {
+            return 0;
+        };
+        self.resources.insert(
+            id,
+            Resource {
+                image,
+                target: false,
+                width,
+                height,
+            },
+        );
+        id
+    }
+
+    pub fn create_target(&mut self, width: u32, height: u32) -> u64 {
+        if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+            return 0;
+        }
+        let usage = TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST
+            | TextureUsages::COPY_SRC;
+        let Ok(image) = create_image(
+            &self.device,
+            &self.texture_layout,
+            &self.sampler,
+            width,
+            height,
+            usage,
+        ) else {
+            return 0;
+        };
+        let Some(id) = self.alloc_id() else {
+            return 0;
+        };
+        self.resources.insert(
+            id,
+            Resource {
+                image,
+                target: true,
+                width,
+                height,
+            },
+        );
+        id
+    }
+
+    pub fn destroy_resource(&mut self, id: u64) {
+        if self.resources.remove(&id).is_some() {
+            self.bind_cache
+                .retain(|(texture, mask), _| *texture != id && *mask != id);
+        }
+    }
+
+    pub fn upload_texture(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        pitch: u32,
+        data: &[u8],
+    ) -> bool {
+        let Some(res) = self.resources.get(&id) else {
+            return false;
+        };
+        if res.target {
+            return false;
+        }
+        let rect = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let Some(span) = rect.span([res.width, res.height], pitch) else {
+            return false;
+        };
+        let Some(bytes) = data.get(..span) else {
+            return false;
+        };
+        self.queue.write_texture(
+            TexelCopyTextureInfo {
+                origin: Origin3d { x, y, z: 0 },
+                ..res.image.texture.as_image_copy()
+            },
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn upload_target(
+        &mut self,
+        id: u64,
+        width: u32,
+        height: u32,
+        pitch: u32,
+        data: &[u8],
+    ) -> bool {
+        let Some(res) = self.resources.get(&id) else {
+            return false;
+        };
+        if !res.target || width == 0 || height == 0 || width > res.width || height > res.height {
+            return false;
+        }
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let Some(span) = rect.span([res.width, res.height], pitch) else {
+            return false;
+        };
+        let Some(bytes) = data.get(..span) else {
+            return false;
+        };
+        self.queue.write_texture(
+            res.image.texture.as_image_copy(),
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn clear_target(&mut self, id: u64, rgba: u32) -> bool {
+        let Some(res) = self.resources.get(&id) else {
+            return false;
+        };
+        if !res.target || self.frame.cmds.len() >= MAX_COMMANDS {
+            return false;
+        }
+        let color = [
+            f64::from(rgba & 0xff) / 255.0,
+            f64::from((rgba >> 8) & 0xff) / 255.0,
+            f64::from((rgba >> 16) & 0xff) / 255.0,
+            f64::from((rgba >> 24) & 0xff) / 255.0,
+        ];
+        self.frame.cmds.push(FrameCmd::Clear { target: id, color });
+        true
+    }
+
+    pub fn draw_mesh(&mut self, draw: &MeshDraw<'_>) -> bool {
+        if self.frame.draws.len() >= MAX_DRAWS
+            || self.frame.cmds.len() >= MAX_COMMANDS
+            || draw.flags & !3 != 0
+            || !draw.opacity.is_finite()
+            || !draw.modulation.iter().all(|v| v.is_finite())
+            || !draw.uniform_color.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let Some(blend) = MeshBlend::from_code(draw.blend) else {
+            return false;
+        };
+        let Some(target) = self.resources.get(&draw.target) else {
+            return false;
+        };
+        if !target.target || draw.texture == draw.target {
+            return false;
+        }
+        let Some(texture) = self.resources.get(&draw.texture) else {
+            return false;
+        };
+        let _ = texture;
+        if draw.mask != 0 {
+            if draw.mask == draw.target || !self.resources.contains_key(&draw.mask) {
+                return false;
+            }
+        }
+        if draw.vertices.is_empty() || draw.vertices.len() % 4 != 0 {
+            return false;
+        }
+        let vertex_count = draw.vertices.len() / 4;
+        if vertex_count > MAX_VERTICES as usize
+            || self.frame.vertices.len() + draw.vertices.len() > MAX_FRAME_VERTICES
+            || draw.indices.is_empty()
+            || draw.indices.len() % 3 != 0
+            || draw.indices.len() > MAX_INDICES as usize
+            || self.frame.indices.len() + draw.indices.len() > MAX_FRAME_INDICES
+        {
+            return false;
+        }
+        if draw
+            .indices
+            .iter()
+            .any(|&index| usize::from(index) >= vertex_count)
+        {
+            return false;
+        }
+        let target_w = target.width as f32;
+        let target_h = target.height as f32;
+        let vertex_offset = (self.frame.vertices.len() / 4) as u32;
+        let index_offset = self.frame.indices.len() as u32;
+        self.frame.vertices.extend_from_slice(draw.vertices);
+        self.frame.indices.extend_from_slice(draw.indices);
+        let slot = self.frame.draws.len();
+        self.frame.draws.push(DrawCmd {
+            target: draw.target,
+            target_w,
+            target_h,
+            texture: draw.texture,
+            mask: draw.mask,
+            blend,
+            mask_inverted: draw.flags & 1 != 0,
+            uniform_enabled: draw.flags & 2 != 0,
+            opacity: draw.opacity,
+            modulation: draw.modulation,
+            uniform_color: draw.uniform_color,
+            vertex_offset,
+            index_offset,
+            index_count: draw.indices.len() as u32,
+        });
+        self.frame.cmds.push(FrameCmd::Draw(slot));
+        true
+    }
+
+    fn vertex_buffer(&mut self, needed: u64) -> Buffer {
+        if let Some(buffer) = &self.vertex_buf {
+            if buffer.size() >= needed {
+                return buffer.clone();
+            }
+        }
+        let size = needed.max(1024).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some("TVP mesh vertices"),
+            size,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.vertex_buf = Some(buffer.clone());
+        buffer
+    }
+
+    fn index_buffer(&mut self, needed: u64) -> Buffer {
+        if let Some(buffer) = &self.index_buf {
+            if buffer.size() >= needed {
+                return buffer.clone();
+            }
+        }
+        let size = needed.max(1024).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some("TVP mesh indices"),
+            size,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.index_buf = Some(buffer.clone());
+        buffer
+    }
+
+    fn uniform_buffer(&mut self, needed: u64) -> Buffer {
+        if let Some(buffer) = &self.uniform_buf {
+            if buffer.size() >= needed {
+                return buffer.clone();
+            }
+        }
+        let size = needed.max(1024).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some("TVP mesh uniforms"),
+            size,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.uniform_buf = Some(buffer.clone());
+        self.bind_cache.clear();
+        buffer
+    }
+
+    fn encode_uniform(draw: &DrawCmd, out: &mut [u8]) {
+        let mut flags = 0u32;
+        if draw.mask != 0 {
+            flags |= 1;
+        }
+        if draw.uniform_enabled {
+            flags |= 2;
+        }
+        if draw.blend.premultiplies() {
+            flags |= 4;
+        }
+        out[0..4].copy_from_slice(&draw.target_w.to_le_bytes());
+        out[4..8].copy_from_slice(&draw.target_h.to_le_bytes());
+        out[8..12].copy_from_slice(&draw.opacity.to_le_bytes());
+        out[12..16].copy_from_slice(&(u32::from(draw.mask_inverted)).to_le_bytes());
+        for i in 0..4 {
+            out[16 + i * 4..20 + i * 4].copy_from_slice(&draw.modulation[i].to_le_bytes());
+            out[32 + i * 4..36 + i * 4].copy_from_slice(&draw.uniform_color[i].to_le_bytes());
+        }
+        out[48..52].copy_from_slice(&flags.to_le_bytes());
+        out[52..64].fill(0);
+    }
+
+    fn record_frame(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        frame: FrameState,
+    ) -> Result<(), &'static str> {
+        if frame.cmds.is_empty() {
+            return Ok(());
+        }
+        let mut vertex_buf = None;
+        let mut index_buf = None;
+        let mut bind_groups = Vec::new();
+        if !frame.draws.is_empty() {
+            let vb = self.vertex_buffer((frame.vertices.len() * 4) as u64);
+            let ib = self.index_buffer((frame.indices.len().div_ceil(2) * 4) as u64);
+            let ub = self.uniform_buffer((frame.draws.len() as u64) * UNIFORM_STRIDE);
+            self.queue
+                .write_buffer(&vb, 0, bytemuck::cast_slice(&frame.vertices));
+            let mut indices = frame.indices.clone();
+            if indices.len() % 2 != 0 {
+                indices.push(0);
+            }
+            self.queue
+                .write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
+            let mut uniforms = vec![0u8; frame.draws.len() * UNIFORM_STRIDE as usize];
+            for (slot, draw) in frame.draws.iter().enumerate() {
+                let offset = slot * UNIFORM_STRIDE as usize;
+                Self::encode_uniform(draw, &mut uniforms[offset..offset + UNIFORM_SIZE as usize]);
+            }
+            self.queue.write_buffer(&ub, 0, &uniforms);
+            bind_groups.reserve(frame.draws.len());
+            for draw in &frame.draws {
+                let key = (draw.texture, draw.mask);
+                if !self.bind_cache.contains_key(&key) {
+                    let texture_view = self
+                        .resources
+                        .get(&draw.texture)
+                        .ok_or("missing texture")?
+                        .image
+                        .view
+                        .clone();
+                    let mask_view = if draw.mask != 0 {
+                        self.resources
+                            .get(&draw.mask)
+                            .ok_or("missing mask")?
+                            .image
+                            .view
+                            .clone()
+                    } else {
+                        self.dummy_mask.view.clone()
+                    };
+                    let group = self.device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("TVP mesh draw"),
+                        layout: &self.mesh_layout,
+                        entries: &[
+                            BindGroupEntry {
+                                binding: 0,
+                                resource: BindingResource::TextureView(&texture_view),
+                            },
+                            BindGroupEntry {
+                                binding: 1,
+                                resource: BindingResource::Sampler(&self.sampler),
+                            },
+                            BindGroupEntry {
+                                binding: 2,
+                                resource: BindingResource::TextureView(&mask_view),
+                            },
+                            BindGroupEntry {
+                                binding: 3,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: &ub,
+                                    offset: 0,
+                                    size: NonZeroU64::new(UNIFORM_SIZE),
+                                }),
+                            },
+                        ],
+                    });
+                    self.bind_cache.insert(key, group);
+                }
+                bind_groups.push(self.bind_cache[&key].clone());
+            }
+            vertex_buf = Some(vb);
+            index_buf = Some(ib);
+        }
+        let mut i = 0usize;
+        while i < frame.cmds.len() {
+            match frame.cmds[i] {
+                FrameCmd::Clear { target, color } => {
+                    let view = self
+                        .resources
+                        .get(&target)
+                        .ok_or("missing target")?
+                        .image
+                        .view
+                        .clone();
+                    let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("TVP target clear"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color {
+                                    r: color[0],
+                                    g: color[1],
+                                    b: color[2],
+                                    a: color[3],
+                                }),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    i += 1;
+                }
+                FrameCmd::Draw(slot) => {
+                    let target = frame.draws[slot].target;
+                    let mut end = i;
+                    while end < frame.cmds.len() {
+                        match frame.cmds[end] {
+                            FrameCmd::Draw(next) if frame.draws[next].target == target => end += 1,
+                            _ => break,
+                        }
+                    }
+                    let view = self
+                        .resources
+                        .get(&target)
+                        .ok_or("missing target")?
+                        .image
+                        .view
+                        .clone();
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("TVP mesh pass"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let vb = vertex_buf.as_ref().ok_or("missing vertex buffer")?;
+                    let ib = index_buf.as_ref().ok_or("missing index buffer")?;
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), IndexFormat::Uint16);
+                    for k in i..end {
+                        let FrameCmd::Draw(draw_index) = frame.cmds[k] else {
+                            continue;
+                        };
+                        let draw = &frame.draws[draw_index];
+                        let pipeline = self
+                            .mesh_pipelines
+                            .iter()
+                            .find(|(blend, _)| *blend == draw.blend)
+                            .ok_or("missing pipeline")?
+                            .1
+                            .clone();
+                        pass.set_pipeline(&pipeline);
+                        let dynamic_offset = (draw_index as u64 * UNIFORM_STRIDE) as u32;
+                        pass.set_bind_group(0, &bind_groups[draw_index], &[dynamic_offset]);
+                        pass.draw_indexed(
+                            draw.index_offset..draw.index_offset + draw.index_count,
+                            draw.vertex_offset as i32,
+                            0..1,
+                        );
+                    }
+                    i = end;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_target(&mut self, id: u64, dst: &mut [u8], pitch: u32) -> bool {
+        let Some(res) = self.resources.get(&id) else {
+            return false;
+        };
+        if !res.target || pitch / 4 < res.width {
+            return false;
+        }
+        let width = res.width;
+        let height = res.height;
+        let Some(required) = (height as usize - 1)
+            .checked_mul(pitch as usize)
+            .and_then(|v| v.checked_add(width as usize * 4))
+        else {
+            return false;
+        };
+        if dst.len() < required {
+            return false;
+        }
+        let aligned = (width * 4)
+            .checked_add(READBACK_ALIGN - 1)
+            .map(|v| v / READBACK_ALIGN * READBACK_ALIGN);
+        let Some(aligned) = aligned else {
+            return false;
+        };
+        let Some(size) = aligned.checked_mul(height).map(u64::from) else {
+            return false;
+        };
+        if self
+            .readback_buf
+            .as_ref()
+            .map_or(true, |(_, cap)| *cap < size)
+        {
+            let buffer = self.device.create_buffer(&BufferDescriptor {
+                label: Some("TVP readback"),
+                size: size.max(1024).next_multiple_of(256),
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.readback_buf = Some((buffer, size));
+        }
+        let buffer = self.readback_buf.as_ref().unwrap().0.clone();
+        let texture = res.image.texture.clone();
+        let frame = std::mem::take(&mut self.frame);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.record_frame(&mut encoder, frame).is_err() {
+            return false;
+        }
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(aligned),
+                    rows_per_image: Some(height),
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let Some(index) = self.queue.submit([encoder.finish()]) else {
+            return false;
+        };
+        let slice = buffer.slice(0..size);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        if self
+            .device
+            .poll(PollType::Wait {
+                submission_index: Some(index),
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        if rx.try_recv().map_or(true, |r| r.is_err()) {
+            return false;
+        }
+        {
+            let Ok(mapped) = slice.get_mapped_range() else {
+                return false;
+            };
+            // Bottom-up rows, matching GL readback and the plugin NDC conventions.
+            for y in 0..height as usize {
+                let src = (height as usize - 1 - y) * aligned as usize;
+                let dst_offset = y * pitch as usize;
+                dst[dst_offset..dst_offset + width as usize * 4]
+                    .copy_from_slice(&mapped[src..src + width as usize * 4]);
+            }
+        }
+        buffer.unmap();
+        true
+    }
+
+    pub fn draw_layers(
+        &mut self,
+        format: TextureFormat,
+        target: &TextureView,
+        layers: &[LayerRef],
+    ) -> Result<(), &'static str> {
+        if layers.is_empty() || layers.len() > crate::LIMIT {
+            return Err("invalid layers");
+        }
+        for layer in layers {
+            if !layer.rect.iter().all(|v| v.is_finite())
+                || layer.rect[2] <= 0.0
+                || layer.rect[3] <= 0.0
+                || !self.resources.contains_key(&layer.resource)
+            {
+                return Err("invalid layer");
+            }
+        }
+        if !self.compositors.iter().any(|(f, _)| *f == format) {
+            let compositor = Compositor::new_with_layout(
+                &self.device,
+                &self.queue,
+                format,
+                self.texture_layout.clone(),
+            );
+            self.compositors.push((format, compositor));
+        }
+        let frame = std::mem::take(&mut self.frame);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.record_frame(&mut encoder, frame)?;
+        {
+            let compositor = &self
+                .compositors
+                .iter()
+                .find(|(f, _)| *f == format)
+                .ok_or("missing compositor")?
+                .1;
+            let mut draw_layers = Vec::with_capacity(layers.len());
+            for layer in layers {
+                let resource = self.resources.get(&layer.resource).ok_or("missing layer")?;
+                draw_layers.push(Layer {
+                    image: &resource.image,
+                    rect: layer.rect,
+                    blend: layer.blend,
+                });
+            }
+            compositor.record(&mut encoder, target, &draw_layers)?;
+        }
+        self.queue
+            .submit([encoder.finish()])
+            .ok_or("submission failed")?;
+        Ok(())
+    }
+}

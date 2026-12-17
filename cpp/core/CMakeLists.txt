@@ -125,6 +125,9 @@ if(KR_WGPU_ACTIVE)
         "${KRKRSDL_CORE_PATH}/utils/TVPSettings.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/sdl3/sdl3_entry.cpp")
     set_property(SOURCE ${krwg_sources} APPEND PROPERTY COMPILE_DEFINITIONS KR_ENABLE_WGPU=1)
+    if(KR_WGPU_GPU_MESH)
+        set_property(SOURCE ${krwg_sources} APPEND PROPERTY COMPILE_DEFINITIONS KR_WGPU_GPU_MESH=1)
+    endif()
     set_property(SOURCE ${krwg_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
 endif()

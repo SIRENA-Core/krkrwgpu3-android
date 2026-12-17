@@ -1,16 +1,43 @@
 #pragma once
 #include "krwg.h"
-#include <vector>
+#include <cstddef>
+#include <cstdint>
 
 namespace krkrsdl3::wg
 {
-// Only the engine thread may use the output. Zero means no usable surface.
+// Only the engine thread may use the presenter. Zero means no usable surface.
 uint64_t Prepare(bool startup);
 bool HasDisplayedSurface();
 void Close();
-KrOutput* Output();
 uint64_t Generation();
-void Queue(const KrLayer& layer);
+void Queue(uint64_t resource, const float rect[4], uint32_t blend);
 void Failed();
 int Present(uint64_t generation);
+
+// GPU textures, targets and mesh commands (presenter must exist).
+uint64_t TextureCreate(uint32_t width, uint32_t height);
+bool TextureUpload(uint64_t texture,
+                   uint32_t x,
+                   uint32_t y,
+                   uint32_t width,
+                   uint32_t height,
+                   uint32_t pitch,
+                   const uint8_t* data,
+                   size_t length);
+void TextureDestroy(uint64_t texture);
+uint64_t TargetCreate(uint32_t width, uint32_t height);
+bool TargetUpload(uint64_t target,
+                  uint32_t width,
+                  uint32_t height,
+                  uint32_t pitch,
+                  const uint8_t* data,
+                  size_t length);
+bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
+void TargetDestroy(uint64_t target);
+bool TargetClear(uint64_t target, uint32_t rgba);
+bool DrawMesh(const KrMeshCmd& cmd,
+              const float* vertices,
+              uint32_t vertexCount,
+              const uint16_t* indices,
+              uint32_t indexCount);
 } // namespace krkrsdl3::wg

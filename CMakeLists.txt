@@ -65,6 +65,7 @@ message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust scheduler ABI probe = ${KR_RUST_AC
 
 option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
 option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host" OFF)
+option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering (OFF keeps legacy CPU path)" ON)
 set(KR_WGPU_ACTIVE OFF)
 if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
     if(KR_ENABLE_VULKAN)

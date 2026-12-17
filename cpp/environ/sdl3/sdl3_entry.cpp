@@ -642,10 +642,19 @@ SDL_AppResult krkrsdl3::TickEngine()
     if (TVPSettings.renderer == "wgpu")
     {
         static Uint64 lastPresent = 0;
+        static uint64_t lastGeneration = 0;
         const auto previous = wg::HasDisplayedSurface() ? wg::Generation() : 0;
         const auto id = wg::Prepare(false);
         if (!id)
             return RetryPresent("wgpu surface");
+        // Failures before a surface existed belong to the previous transition, not
+        // this output generation.
+        if (id != lastGeneration)
+        {
+            lastGeneration = id;
+            failedPresents = 0;
+            retryPresentAt = 0;
+        }
         if (!TVPConsumePresentRequest() && previous == id && lastPresent &&
             SDL_GetTicks() - lastPresent < 500)
         {

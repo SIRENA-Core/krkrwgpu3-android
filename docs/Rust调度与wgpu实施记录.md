@@ -616,3 +616,71 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
 - 未覆盖：`KR_ENABLE_VULKAN` 实验构建本轮未重建（选择分支按 `#ifdef` 保持原样）；
   v7a 与 API<29 设备未真机运行（API<29 跳过自动绑定，wgpu 内核会回退 software）；
   CI 工作流未实际执行；混淆宿主、TYN 侧同步、其他游戏与长稳仍待验证。
+
+## 2026-12-17 · wgpu GPU 网格/遮罩/目标渲染（Live2D/Emote 提速，P1/P2）
+
+按[wgpu 网格与目标渲染实施方案](wgpu网格与目标渲染实施方案.md)的 D1–D4 拍板实施：
+拆分设备/呈现器与 Surface、保留 `KR_WGPU_GPU_MESH=OFF` 旧 CPU 网格路径做 A/B、
+本轮保持 `Live2DBlitToLayer` 走 `LockTarget` 回读、`LayerDrawRect/LayerSetBlend` 与
+ETC2 留后续。基线 `74932f8` 加本项修改。
+
+- Rust presenter：`lib.rs` 抽出共享纹理布局/图像创建与 `Compositor::record`；新增
+  `gpu.rs`（RGBA8 纹理/目标、上传/清除/回读、`mesh.wgsl` 6 种混合管线、按帧顶点/
+  索引/uniform 暂存与校验）与 `surface.rs`（v2 C ABI：持久 `KrPresenter` + 独立
+  `KrSurface`、`krwg_abi_version()==2`、`krwg_texture_*`、`krwg_target_*`、
+  `krwg_draw_mesh`、`krwg_present_layers`）。v1 `krwg_open/close/release/upload/
+  present` 原样保留给 `tests/native` 与 `tests/wgpu` 独立探针。设备/队列/管线/资源
+  跨 Surface 代际存活，Home 恢复只重建交换链。
+- C++：`Output.{h,cpp}` 迁移到 v2（Surface 关闭/重开保留 presenter）；`Backend.inc`
+  在 `KR_WGPU_GPU_MESH`（默认 ON）下把纹理/目标/遮罩/混合/DrawMesh 转发 GPU，
+  underlay 目标作为呈现层直出（去掉 `g_overlayTex` 拷贝与 8 MB 上传）；窗口镜像仍为
+  CPU Target + 脏区上传并保留按代际整幅重传；`KR_WGPU_GPU_MESH=OFF` 时保留原软件
+  网格路径作 A/B。`cpp/wgpu.cmake` 的 Cargo `DEPENDS`
+  补齐 `gpu.rs`/`surface.rs`/`mesh.wgsl`。`sdl3_entry.cpp` 的 wgpu 分支在新的
+  Surface 代际首次出现时清零 `failedPresents`/重试延迟（恢复期间临时无 Surface
+  的失败不计入新代）。`tests/render/wgpu_failure.cpp` 与 `contracts.cmake` 的注入
+  包装改到 `krwg_surface_open`/`krwg_texture_upload`。
+- 方向语义修正（实施中发现）：GPU 目标 `LockTarget` 回读采用**自下而上**行序并上报
+  `Capabilities().bottomUpReadback=true`（`{normalizedWindow=false,
+  bottomUpReadback=true, sampleTargetAsWindow=true, cpuTarget=false}`）。Emote 的
+  顶点约定为 (-1,-1)=目标左上，依赖 GL 类目标渲染 + 自下而上回读得到正向 KAG 图层
+  （直接 memcpy）；首版按自上而下回读时 Emote 图层上下颠倒，按自下而上修正后正常。
+  Live2D 的 `Live2DBlitToLayer` 按 `bottomUpReadback` 翻转，underlay 直接采样目标纹理
+  不翻转，均保持正向与 GL 对照一致。
+- 真机验证（TB375FC）：
+  - Rust `tests/gpu.rs` 主机 Metal（Apple M1 Pro）与真机 Mali-G615 Vulkan 均 3/3：
+    方向、6 种混合（0/3、1/4、21、30/31/32）、遮罩/反向/覆盖率、modulation/opacity/
+    uniform color、回读行序与校验、目标作层、非法句柄/别名/索引越界拒绝。
+  - `renderer_contract`（wgpu 构建）退出 0；`wgpu.py --isolated` 全过；
+    `wgpu.py --isolated --retry`（`KR_TEST_WGPU_RETRY=ON`）全过（每代恰好一次拒绝与
+    恢复）；`KR_WGPU_GPU_MESH=OFF` 旧路径构建且 `wgpu.py --isolated` 全过。
+  - 《炎孕6》Live2D 场景（隔离 fixture，正常 UI 读档 001-01）：画面与 GL 对照一致；
+    《猫娘乐园1》Emote 场景读档画面正确（方向修正后）。
+- 性能（同设备）：
+  - 《炎孕6》Live2D（wgpu）：改造前约 3 fps（`compose≈1000ms/s`，约 330 ms/帧）→
+    改造后约 20–23 fps（SurfaceFlinger P50 49.9 ms、P95 50.1 ms、>100 ms=0；
+    `uploads≈23–26/s`，`compose≈940ms/s`，约 41 ms/帧）。
+  - 剩余 compose 分项计时（临时插桩后移除）：`Live2DBridge.blit`
+    `LockTarget 回读=24.4ms + 反预乘循环=6.2ms + layer Update≈0ms`，约 31 ms/帧；
+    其余为软件 KAG 图层合成。按 D3 本轮未改桥回填；达到 ≥30 fps 需后续处理该项
+    （反预乘查表/NEON、异步回读、或在保证游戏侧图层与触摸判定语义下按需/降频）。
+  - 《猫娘乐园1》Emote（wgpu）：约 39 fps（`uploads≈39–41/s`，`compose≈950ms/s`）。
+- 构建身份：最终 wgpu Release 内核（`/tmp/krwg-final`）
+  SHA-256 `27017716fb95536375b92ac850f4ceb2bc302b5f14a7f98491edce2a37b9471d`
+  （32,486,600 字节），Build ID `d37a06556da708c5e2661bd50de32b53f20319d0`；
+  `libSDL3.so` SHA-256 `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`
+  （Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）。SDK `:sdk:assembleRelease`
+  成功（增量 25 s），AAR 29,511,263 字节 SHA-256
+  `40a3a93e6e0b997c4f88fa495baa759cb76c927a19c080d8aaed7f8bff16dc9d`；
+  arm64 `libkrkrsdl3.so` 32,226,952 字节 SHA-256
+  `9ecc2a52311f266e62fa8623f45d1620e272b0c6a73b7ec4c00ccecd9401789a`，Build ID
+  `df3a8ae803383406fd13e723e45c3dfa733dff10`（含 2 个 EngineOutput JNI 符号，
+  无 `krwg_`/`kr_rust_` 导出）；v7a `libkrkrsdl3.so` 20,700,364 字节 SHA-256
+  `2e966b3be66cc618d0631fefdfac69648e90f6dc6131dd74fae46e14762033ee`，Build ID
+  `75bd0038270270ac8f9ee6fa2e2b1e92455465e1`。用 AAR 内 arm64 两库重装会话宿主后
+  `wgpu.py --isolated` 全过，《炎孕6》Live2D 冒烟（`uploads≈23–25/s`、
+  `Live2D underlay hook: drew=1`、无校验/异常日志）正常。
+- 未覆盖：Live2D ≥30 fps（桥回填回读 24 ms 待后续优化）；DrawDeviceD3D 的
+  `LayerDrawRect/LayerSetBlend` GPU 化与 ETC2 原生纹理（本轮保持软件路径）；
+  其他游戏、长稳、混淆宿主与 TYN 同步；`KR_ENABLE_VULKAN` 实验构建与 v7a 真机未复测。
+  临时插桩已移除，测试包与 fixture 已清理。

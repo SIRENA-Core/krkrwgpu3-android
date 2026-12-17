@@ -19,3 +19,11 @@ cargo test --locked --test gpu --release --target aarch64-linux-android --no-run
 `--nocapture`，检查实际后端与读回断言，之后删除本次创建的临时文件。
 直接依赖的 wgpu、raw-window-handle、pollster、bytemuck 许可以锁定版本的
 Cargo 元数据为准，发布前还需检查目标平台全部传递依赖及归属声明。
+
+## v2 GPU 资源与网格（2026-12-17）
+
+`krwg.h` 增加 v2 C ABI：持久 `KrPresenter`（设备/队列/管线/资源）与独立
+`KrSurface`（Home/恢复只重建交换链），支持 RGBA8 纹理/目标的上传、清除与
+自下而上同步回读，以及带遮罩/混合（含 Live2D PMA 语义）的索引网格绘制
+（`src/gpu.rs`、`src/mesh.wgsl`、`src/surface.rs`）。v1 接口保留给 `tests/native`
+与 `tests/wgpu` 独立探针。`tests/gpu.rs` 额外覆盖混合/遮罩/目标/回读契约。

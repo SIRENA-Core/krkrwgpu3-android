@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace krkrsdl3::wg
 {
@@ -44,8 +45,9 @@ std::condition_variable ready;
 std::shared_ptr<Window> pending;
 // The mutex protects only pending, never a driver call.
 std::shared_ptr<Window> current;
-KrOutput* output = nullptr;
-std::vector<KrLayer> commands;
+KrPresenter* presenter = nullptr;
+KrSurface* surface = nullptr;
+std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
 
@@ -53,6 +55,13 @@ bool Active()
 {
     std::lock_guard<std::mutex> guard(mutex);
     return current && current == pending;
+}
+
+void CloseSurface()
+{
+    if (presenter && surface)
+        krwg_surface_close(presenter, surface);
+    surface = nullptr;
 }
 } // namespace
 
@@ -88,15 +97,19 @@ extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_EngineOutput_withdraw(JNIEnv
 
 bool HasDisplayedSurface()
 {
-    return Active() && submitted == current->id;
+    return surface && Active() && submitted == current->id;
 }
 
 void Close()
 {
+    CloseSurface();
+    if (presenter)
+    {
+        krwg_presenter_destroy(presenter);
+        presenter = nullptr;
+    }
     submitted = 0;
     commands.clear();
-    krwg_close(output);
-    output = nullptr;
     current.reset();
 }
 
@@ -105,42 +118,54 @@ uint64_t Prepare(bool startup)
     commands.clear();
     if (startup)
         error = false;
-    if (Active())
+    if (surface && Active())
         return current->id;
-    Close();
+    CloseSurface();
     {
         std::unique_lock<std::mutex> lock(mutex);
         if (startup)
             ready.wait_for(lock, std::chrono::seconds(2), [] { return pending != nullptr; });
         current = pending;
     }
-    if (current)
-        output = krwg_open(current->window, current->width, current->height);
-    if (output && Active())
-        return current->id;
-    Close();
-    return 0;
+    if (!current)
+        return 0;
+    if (!presenter)
+    {
+        presenter = krwg_presenter_create();
+        if (!presenter)
+            return 0;
+    }
+    surface = krwg_surface_open(presenter, current->window, current->width, current->height);
+    if (!surface)
+        return 0;
+    return current->id;
 }
 
-KrOutput* Output()
-{
-    return output;
-}
 uint64_t Generation()
 {
     return current ? current->id : 0;
 }
-void Queue(const KrLayer& layer)
+
+void Queue(uint64_t resource, const float rect[4], uint32_t blend)
 {
+    KrLayerV2 layer{};
+    layer.resource = resource;
+    layer.rect[0] = rect[0];
+    layer.rect[1] = rect[1];
+    layer.rect[2] = rect[2];
+    layer.rect[3] = rect[3];
+    layer.blend = blend;
     commands.push_back(layer);
 }
+
 void Failed()
 {
     error = true;
 }
+
 int Present(uint64_t generation)
 {
-    if (!Active() || current->id != generation)
+    if (!presenter || !surface || !Active() || !current || current->id != generation)
         return 0;
     if (error)
     {
@@ -149,11 +174,76 @@ int Present(uint64_t generation)
     }
     if (commands.empty())
         return -2;
-    const int result = krwg_present(output, commands.data(), commands.size());
+    const int result = krwg_present_layers(presenter, surface, commands.data(), commands.size());
     if (!Active())
         return 0;
     if (result > 0)
         submitted = generation;
     return result;
+}
+
+uint64_t TextureCreate(uint32_t width, uint32_t height)
+{
+    return presenter ? krwg_texture_create(presenter, width, height) : 0;
+}
+
+bool TextureUpload(uint64_t texture,
+                   uint32_t x,
+                   uint32_t y,
+                   uint32_t width,
+                   uint32_t height,
+                   uint32_t pitch,
+                   const uint8_t* data,
+                   size_t length)
+{
+    return presenter && krwg_texture_upload(presenter, texture, x, y, width, height, pitch, data,
+                                            length);
+}
+
+void TextureDestroy(uint64_t texture)
+{
+    if (presenter && texture)
+        krwg_texture_destroy(presenter, texture);
+}
+
+uint64_t TargetCreate(uint32_t width, uint32_t height)
+{
+    return presenter ? krwg_target_create(presenter, width, height) : 0;
+}
+
+bool TargetUpload(uint64_t target,
+                  uint32_t width,
+                  uint32_t height,
+                  uint32_t pitch,
+                  const uint8_t* data,
+                  size_t length)
+{
+    return presenter && krwg_target_upload(presenter, target, width, height, pitch, data, length);
+}
+
+bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
+{
+    return presenter && krwg_target_read(presenter, target, dst, length, pitch);
+}
+
+void TargetDestroy(uint64_t target)
+{
+    if (presenter && target)
+        krwg_target_destroy(presenter, target);
+}
+
+bool TargetClear(uint64_t target, uint32_t rgba)
+{
+    return presenter && krwg_target_clear(presenter, target, rgba);
+}
+
+bool DrawMesh(const KrMeshCmd& cmd,
+              const float* vertices,
+              uint32_t vertexCount,
+              const uint16_t* indices,
+              uint32_t indexCount)
+{
+    return presenter &&
+           krwg_draw_mesh(presenter, &cmd, vertices, vertexCount, indices, indexCount);
 }
 } // namespace krkrsdl3::wg
