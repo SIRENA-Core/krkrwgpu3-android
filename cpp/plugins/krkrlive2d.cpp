@@ -17,13 +17,16 @@
 #include "live2d/live2d_core.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <vector>
 
 #ifdef __ANDROID__
+#include <sys/system_properties.h>
 #include <android/log.h>
 #define LIVE2D_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-live2d", fmt, ##__VA_ARGS__)
 #else
@@ -2481,6 +2484,179 @@ bool Live2DCompositeToScreen()
 #endif
 }
 
+namespace
+{
+// 精确反预乘查找表：与原始逐像素公式逐值一致（a=0/255 直拷，其余四舍五入后 clamp 255）。
+constexpr int kUnpremulLutSize = 256;
+
+struct UnpremulLut
+{
+    uint8_t v[kUnpremulLutSize][kUnpremulLutSize];
+
+    UnpremulLut()
+    {
+        for (int a = 0; a < kUnpremulLutSize; ++a)
+        {
+            for (int c = 0; c < kUnpremulLutSize; ++c)
+            {
+                if (a == 0 || a == 255)
+                    v[a][c] = (uint8_t)c;
+                else
+                    v[a][c] = (uint8_t)std::min(255, (c * 255 + a / 2) / a);
+            }
+        }
+    }
+};
+
+const UnpremulLut& GetUnpremulLut()
+{
+    static const UnpremulLut lut;
+    return lut;
+}
+
+inline void WriteBlitPixel(uint8_t* d, const uint8_t* s,
+                           const uint8_t (*lut)[kUnpremulLutSize])
+{
+    const uint8_t a = s[3];
+    if (a == 0 || a == 255)
+    {
+        d[0] = s[0];
+        d[1] = s[1];
+        d[2] = s[2];
+        d[3] = a;
+    }
+    else
+    {
+        const uint8_t* lrow = lut[a];
+        d[0] = lrow[s[0]];
+        d[1] = lrow[s[1]];
+        d[2] = lrow[s[2]];
+        d[3] = a;
+    }
+}
+
+// 保留原始标量/逐像素除法实现，作为正确性对照路径。
+void BlitLayerLegacy(const uint8_t* src, int srcPitch, int srcW, int srcH, uint8_t* dst,
+                     int dstPitch, int dstW, int dstH, bool flipV)
+{
+    const float sx = (float)srcW / (float)dstW;
+    const float sy = (float)srcH / (float)dstH;
+    const bool identity = (srcW == dstW && srcH == dstH);
+    for (int y = 0; y < dstH; ++y)
+    {
+        const int rawY = identity ? y : (int)((y + 0.5f) * sy);
+        const int srcY = flipV ? (srcH - 1 - std::min(rawY, srcH - 1))
+                               : std::min(rawY, srcH - 1);
+        const uint8_t* srow = src + (size_t)srcY * srcPitch;
+        uint8_t* drow = dst + (size_t)y * dstPitch;
+        for (int x = 0; x < dstW; ++x)
+        {
+            const int rawX = identity ? x : (int)((x + 0.5f) * sx);
+            const uint8_t* s = srow + (size_t)std::min(rawX, srcW - 1) * 4;
+            const uint8_t a = s[3];
+            if (a == 0 || a == 255)
+            {
+                drow[x * 4 + 0] = s[0];
+                drow[x * 4 + 1] = s[1];
+                drow[x * 4 + 2] = s[2];
+                drow[x * 4 + 3] = a;
+            }
+            else
+            {
+                // 反预乘：KAG 图层位图为直通 alpha
+                drow[x * 4 + 0] = (uint8_t)std::min(255, (s[0] * 255 + a / 2) / a);
+                drow[x * 4 + 1] = (uint8_t)std::min(255, (s[1] * 255 + a / 2) / a);
+                drow[x * 4 + 2] = (uint8_t)std::min(255, (s[2] * 255 + a / 2) / a);
+                drow[x * 4 + 3] = a;
+            }
+        }
+    }
+}
+
+void BlitLayerOptimized(const uint8_t* src, int srcPitch, int srcW, int srcH, uint8_t* dst,
+                        int dstPitch, int dstW, int dstH, bool flipV)
+{
+    const uint8_t (*lut)[kUnpremulLutSize] = GetUnpremulLut().v;
+    if (srcW == dstW && srcH == dstH)
+    {
+        for (int y = 0; y < dstH; ++y)
+        {
+            const int srcY = flipV ? (srcH - 1 - y) : y;
+            const uint8_t* srow = src + (size_t)srcY * srcPitch;
+            uint8_t* drow = dst + (size_t)y * dstPitch;
+            for (int x = 0; x < dstW; ++x)
+                WriteBlitPixel(drow + (size_t)x * 4, srow + (size_t)x * 4, lut);
+        }
+        return;
+    }
+    const float sx = (float)srcW / (float)dstW;
+    const float sy = (float)srcH / (float)dstH;
+    const int maxSrcX = srcW - 1;
+    const int maxSrcY = srcH - 1;
+    for (int y = 0; y < dstH; ++y)
+    {
+        const int rawY = (int)((y + 0.5f) * sy);
+        const int clampedY = std::min(rawY, maxSrcY);
+        const int srcY = flipV ? (maxSrcY - clampedY) : clampedY;
+        const uint8_t* srow = src + (size_t)srcY * srcPitch;
+        uint8_t* drow = dst + (size_t)y * dstPitch;
+        for (int x = 0; x < dstW; ++x)
+        {
+            const int rawX = (int)((x + 0.5f) * sx);
+            const int srcX = std::min(rawX, maxSrcX);
+            WriteBlitPixel(drow + (size_t)x * 4, srow + (size_t)srcX * 4, lut);
+        }
+    }
+}
+
+bool UseLegacyBlitPath()
+{
+#ifdef __ANDROID__
+    char value[PROP_VALUE_MAX] = {};
+    __system_property_get("debug.kr.l2d.legacy", value);
+    return value[0] != '\0' && std::strcmp(value, "0") != 0;
+#else
+    const char* value = std::getenv("KR_L2D_LEGACY_BLIT");
+    return value && value[0] != '\0' && std::strcmp(value, "0") != 0;
+#endif
+}
+
+inline double ElapsedMs(std::chrono::steady_clock::time_point start,
+                        std::chrono::steady_clock::time_point end)
+{
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
+struct BlitSegmentStats
+{
+    double lastMs = 0.0;
+    double totalMs = 0.0;
+    double maxMs = 0.0;
+
+    void Add(double ms)
+    {
+        lastMs = ms;
+        totalMs += ms;
+        if (ms > maxMs)
+            maxMs = ms;
+    }
+
+    double Average(int frames) const
+    {
+        return frames > 0 ? totalMs / (double)frames : 0.0;
+    }
+};
+
+struct BlitStats
+{
+    int frames = 0;
+    BlitSegmentStats readback;
+    BlitSegmentStats transform;
+    BlitSegmentStats update;
+    BlitSegmentStats unlock;
+};
+} // namespace
+
 // krkrgles 图层桥入口：游戏脚本（AffineSourceLive2D → _window.glesCapture /
 // glesCopyLayer）把 GLES 画面回填到 KAG 图层。本函数把当前模型合成帧写进
 // 目标图层的位图：GLES 回读是自下而上、且模型帧是预乘色的，这里统一翻正并
@@ -2518,6 +2694,7 @@ bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
     if (lastBlit != 0 && now - lastBlit < 16 && g_l2dBridgeBlitTick != 0)
         return true;
     lastBlit = now;
+    const bool legacy = UseLegacyBlitPath();
 
     // 用图层位图自身的尺寸而不是 Rect：写入缓冲必须与实际分配一致
     tTVPBaseTexture* img = layer->GetMainImage();
@@ -2526,63 +2703,65 @@ bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
     if (dstW <= 0 || dstH <= 0)
         return false;
 
+    const auto readStart = std::chrono::steady_clock::now();
     int srcPitch = 0;
     uint8_t* src = rb->LockTarget(g_screenTarget, srcPitch);
+    const double readbackMs = ElapsedMs(readStart, std::chrono::steady_clock::now());
     if (!src)
         return false;
     uint8_t* dst = (uint8_t*)layer->GetMainImagePixelBufferForWrite();
     const tjs_int dstPitch = layer->GetMainImagePixelBufferPitch();
     bool ok = false;
+    double transformMs = 0.0;
     if (dst && dstPitch > 0)
     {
         // GL 后端 LockTarget 回读自下而上；软件后端本就是自上而下。
         const bool flipV = rb->Capabilities().bottomUpReadback;
         // 目标图层（motionWorkLayer）尺寸未必等于模型画布（scWidth×pxHeight vs
         // canvas），最近邻缩放铺满整层。
-        const float sx = (float)g_screenTargetW / (float)dstW;
-        const float sy = (float)g_screenTargetH / (float)dstH;
-        const bool identity = (g_screenTargetW == (int)dstW && g_screenTargetH == (int)dstH);
-        for (int y = 0; y < (int)dstH; ++y)
-        {
-            const int rawY = identity ? y : (int)((y + 0.5f) * sy);
-            const int srcY = flipV ? (g_screenTargetH - 1 - std::min(rawY, g_screenTargetH - 1))
-                                   : std::min(rawY, g_screenTargetH - 1);
-            const uint8_t* srow = src + (size_t)srcY * srcPitch;
-            uint8_t* drow = dst + (size_t)y * dstPitch;
-            for (int x = 0; x < (int)dstW; ++x)
-            {
-                const int rawX = identity ? x : (int)((x + 0.5f) * sx);
-                const uint8_t* s = srow + (size_t)std::min(rawX, g_screenTargetW - 1) * 4;
-                const uint8_t a = s[3];
-                if (a == 0 || a == 255)
-                {
-                    drow[x * 4 + 0] = s[0];
-                    drow[x * 4 + 1] = s[1];
-                    drow[x * 4 + 2] = s[2];
-                    drow[x * 4 + 3] = a;
-                }
-                else
-                {
-                    // 反预乘：KAG 图层位图为直通 alpha
-                    drow[x * 4 + 0] = (uint8_t)std::min(255, (s[0] * 255 + a / 2) / a);
-                    drow[x * 4 + 1] = (uint8_t)std::min(255, (s[1] * 255 + a / 2) / a);
-                    drow[x * 4 + 2] = (uint8_t)std::min(255, (s[2] * 255 + a / 2) / a);
-                    drow[x * 4 + 3] = a;
-                }
-            }
-        }
+        const auto transformStart = std::chrono::steady_clock::now();
+        if (legacy)
+            BlitLayerLegacy(src, srcPitch, g_screenTargetW, g_screenTargetH, dst, (int)dstPitch,
+                            (int)dstW, (int)dstH, flipV);
+        else
+            BlitLayerOptimized(src, srcPitch, g_screenTargetW, g_screenTargetH, dst,
+                               (int)dstPitch, (int)dstW, (int)dstH, flipV);
+        transformMs = ElapsedMs(transformStart, std::chrono::steady_clock::now());
         ok = true;
     }
+    const auto unlockStart = std::chrono::steady_clock::now();
     rb->UnlockTarget(g_screenTarget);
+    const double unlockMs = ElapsedMs(unlockStart, std::chrono::steady_clock::now());
     if (ok)
     {
+        const auto updateStart = std::chrono::steady_clock::now();
         layer->SetImageModified(true);
         layer->Update(tTVPRect(0, 0, dstW, dstH));
+        const double updateMs = ElapsedMs(updateStart, std::chrono::steady_clock::now());
         g_l2dBridgeBlitTick = now;
+        static BlitStats stats;
+        ++stats.frames;
+        stats.readback.Add(readbackMs);
+        stats.transform.Add(transformMs);
+        stats.update.Add(updateMs);
+        stats.unlock.Add(unlockMs);
         static int blitLog = 0;
         if (++blitLog <= 3 || blitLog % 300 == 0)
+        {
             LIVE2D_LOG("Live2DBridge.blit -> layer %dx%d (src %dx%d) #%d", (int)dstW, (int)dstH,
                        g_screenTargetW, g_screenTargetH, blitLog);
+            LIVE2D_LOG("Live2DBridge.stats frames=%d last_readback_ms=%.2f "
+                       "avg_readback_ms=%.2f max_readback_ms=%.2f last_transform_ms=%.2f "
+                       "avg_transform_ms=%.2f max_transform_ms=%.2f last_update_ms=%.2f "
+                       "avg_update_ms=%.2f max_update_ms=%.2f last_unlock_ms=%.2f "
+                       "avg_unlock_ms=%.2f max_unlock_ms=%.2f legacy=%d",
+                       stats.frames, stats.readback.lastMs, stats.readback.Average(stats.frames),
+                       stats.readback.maxMs, stats.transform.lastMs,
+                       stats.transform.Average(stats.frames), stats.transform.maxMs,
+                       stats.update.lastMs, stats.update.Average(stats.frames), stats.update.maxMs,
+                       stats.unlock.lastMs, stats.unlock.Average(stats.frames), stats.unlock.maxMs,
+                       legacy ? 1 : 0);
+        }
     }
     return ok;
 }

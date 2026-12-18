@@ -2320,3 +2320,55 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 未测/后续：长稳 20 分钟混合场景、多设备/低版本软件路径与旋转/音频切换等仍待
   本项后续小节记录；极端洪峰 20007 事件单 tick 排空 216ms 属一次性极端注入（非
   现实输入速率），未触发 Move 合并需求。
+
+## 2026-12-19 · 收尾 08 Live2D 同步回读（一）测量与低风险优化
+
+结论：完成分段计时与无精度变化优化（精确反预乘 LUT、identity/缩放分路径、保留
+legacy 对照开关）；同设备 Live2D 连续动画三轮 60 s 约 24 fps（P50≈33.5 ms、
+P95≈50 ms、>100 ms=0），同步 `LockTarget` 回读 avg≈24.7 ms 仍是瓶颈，未达稳定
+30 FPS 目标；`transform` 由 legacy 4.31 ms 降至 2.39 ms（约 -44%）。未改变
+underlay 直连/GPU 网格与 bottomUpReadback 契约。
+
+- 基线 `a29c97e`（06 队列部分完成后；工作树含 06 soak.py）。改动：
+  `cpp/plugins/krkrlive2d.cpp` 在 `Live2DBlitToLayer` 加入 `steady_clock` 四段
+  计时并累计（readback=LockTarget、transform=缩放/翻行/反预乘、update=
+  SetImageModified+Update、unlock=UnlockTarget），前 3 次及每 300 次输出
+  `Live2DBridge.stats frames=... last/avg/max_{readback,transform,update,unlock}_ms
+  legacy=%d`（保留原 `Live2DBridge.blit` 与 16 ms 节流/触发条件）；256×256 惰性
+  精确 LUT（`(c*255+a/2)/a` clamp 255，a=0/255 直拷）替代半透明逐像素除法；
+  identity 与最近邻缩放分路径消除每像素分支（缩放/翻转表达式与原实现一致）；
+  默认 optimized，Android 通过 `__system_property_get("debug.kr.l2d.legacy")`
+  非空且非 0 切回原始 `BlitLayerLegacy` 逐像素除法对照，其他平台用
+  `KR_L2D_LEGACY_BLIT`；`tests/render/README.md` 补字段/开关说明。
+- 构建身份（C，Release arm64-v8a）：`libkrkrsdl3.so` 32,566,056 B / Build ID
+  `e18225d4b0d4886b0f053bafd74e1bb20f34873c` / SHA-256
+  `047165603bb4a6aed516c1a654872e55cdb7fc61b99ccd9bb3eb66300a7c94ec`；测试宿主
+  `NativeHost-C-l2d.apk` 33,146,827 B / SHA-256
+  `90684ed4fa75e6fd76caf4b3b04b3b2ee370b1bc1346e6342696382e684ae76a`（仅测试）。
+  D 组亦增量重编通过（`libkrkrsdl3.so` 28,767,304 B）。
+- 真机测量（TB375FC Android 16 arm64 Mali-G615，炎孕6 隔离副本 4.7GB 含 plugin/
+  读档包副本；走标题→つづきから→ロード 001-01→YES 进入 Live2D 场景；日志
+  `Live2D hooks registered`、`Live2DModel.draw masks drawables=114 masked=13`、
+  `Live2D underlay hook drew=1`、`Live2DBridge.blit`）：
+  - optimized：frames=300/1500/1800 时 `avg_readback_ms=24.06/24.67/24.71`
+    （max 38.48/39.25），`avg_transform_ms=2.38/2.39/2.39`（max 多数 2.49，
+    偶发 14.39），`avg_update_ms=0.00`（max 0.05），`avg_unlock_ms=0.00`；
+  - legacy（`debug.kr.l2d.legacy=1` 重启）：frames=300 时
+    `avg_readback_ms=25.14`（max 40.19）、`avg_transform_ms=4.31`（max 6.97），
+    日志 `legacy=1`（证明开关与对照路径可用）；画面/日志无 ShowException/FATAL。
+  - 帧间隔三轮 60 s（`tests/render/frame_intervals.py --wgpu`，optimized）：
+    第 1 轮 frames=1451 / >100ms=0 / P50=33.51 / P95=50.04 / P99=50.12 /
+    max=83.27 ms；第 2 轮 frames=1449 / 0 / 33.56 / 50.05 / 50.15 / 66.70 ms；
+    第 3 轮 frames=1440 / 0 / 33.67 / 50.05 / 50.30 / 99.92 ms（约 24 fps）。
+  - 场景内存/资源：`dumpsys meminfo` 与 `/proc` 采样：PSS 1,106,220 KB、RSS
+    1,224,173 KB、线程 47、FD 240、`TVP wgpu` 层 2；无 AAudio error。
+- 评估与选择：纹理直用会破坏 KAG 图层 CPU 像素/命中测试（`LockCPURead`）需大改
+  图层架构，未选；按需同步可能跳过图层回填影响 checkTouch/画面内容，无足够
+  场景证据前未选；异步多缓冲需新增 Rust/插件 ABI、多缓冲与约 1 帧滞后，未实现；
+  SIMD/精确 LUT 已实施 LUT+分路径（未加 NEON）；保留对照：`KR_WGPU_GPU_MESH=OFF`
+  的 CPU 网格构建选项与 `debug.kr.l2d.legacy`/`KR_L2D_LEGACY_BLIT` 原始标量循环。
+- 未达/未测：稳定 30 FPS 未达（同步回读等待与 8MB 行翻/拷贝主导；GPU 网格提交
+  与 CPU KAG 合成未单独计时，无 GPU timer/wgpu 内部细粒度上报）；未做 NEON/异步
+  多缓冲/纹理直用；未测其它 Live2D 场景与长稳（06 混合长稳覆盖部分时间）；未在
+  非 TB375FC 设备/GPU 对照。回退：撤回本项 krkrlive2d.cpp/README 改动并重建库与
+  测试宿主；运行期可临时 `debug.kr.l2d.legacy=1` 切回旧标量路径。

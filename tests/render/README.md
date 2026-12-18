@@ -268,3 +268,18 @@ C++ 单步行为。`-DKR_RUST_LOOP=ON` 启用独立 SDL 变体（默认 OFF，�
 `report_presented` 恢复计数、无窗口不计失败、致命失败、推进/等待统计、
 `next_wait_ms` 上限与停止归零，以及销毁后的 stale 错误码。设备端
 `scheduler.py` 用例见[会话宿主说明](../session/README.md#s3-rust-帧调度与独立循环)。
+
+## Live2D 图层回填计时与对照
+
+游戏脚本经 `glesCapture`/`glesCopyLayer` 回填 Live2D 帧时，内核按原有稀疏日志节奏
+（前 3 次及每 300 次）在 `krkrsdl3-live2d` 日志输出 `Live2DBridge.stats` 一行：
+`frames` 为累计回填帧数，`last/avg/max_*_ms` 分别对应 `readback`（`LockTarget`
+含 GPU 提交等待与行翻）、`transform`（缩放/翻行/反预乘写入图层位图）、`update`
+（`Update` 提交）及 `unlock`（`UnlockTarget`）耗时，`legacy` 表示当前转换路径
+（0 为优化实现，1 为原始标量对照）。
+
+默认使用精确反预乘查找表并分开 identity/缩放路径。真机切回原始标量逐像素除法
+实现作正确性对照：Android 执行 `adb shell setprop debug.kr.l2d.legacy 1`（`0`
+切回优化），其他平台设置 `KR_L2D_LEGACY_BLIT=1`（空或 `0` 为优化）。开关在每次
+回填时读取，两种路径共用上述计时字段；可配合 `tests/render/frame_intervals.py`
+或宿主采样脚本在连续动画场景对比帧间隔与回填耗时，验证后恢复默认优化路径。
