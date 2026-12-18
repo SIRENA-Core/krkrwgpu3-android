@@ -22,6 +22,10 @@ function(add_render_contracts)
         target_compile_options(session_contract PRIVATE -UNDEBUG)
         target_link_libraries(session_contract PRIVATE krkrsdl3 SDL3::SDL3)
     endif()
+    add_executable(file_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../session/file_contract.cpp")
+    target_compile_options(file_contract PRIVATE -UNDEBUG)
+    target_link_libraries(file_contract PRIVATE krkrsdl3)
 endfunction()
 
 cmake_language(DEFER CALL add_render_contracts)

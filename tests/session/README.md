@@ -362,3 +362,74 @@ clang++ -std=c++17 -pthread -fsanitize=address,undefined \
 
 三组构建须分别重建匹配的库与宿主；设备端回归沿用 `session_contract`、
 `renderer_args.py`、`dialogs.py`、`startup.py` 等现有脚本。
+
+## S5c 文件与资源（公共实现）
+
+S5c 将无 SDL 文件/目录/路径实现迁入 `cpp/environ/common/FileStream.cpp`，A/B/C
+三组共用同一份源码（原 `sdl3/sdl3_file.cpp` 与 `native/native_file.cpp` 已删除，
+`unix/unix_file.cpp` 保留）。实现基于 POSIX
+`open/read/write/lseek/fsync/ftruncate/stat/opendir/mkdir/remove/rename/getcwd`，
+保持 `PlatformFile.h` 符号与 TVP 存储名语义，并在迁移时修正：
+- `tTVPLocalFileStream`（`TVPCreateLocalFileStream`）：READ/WRITE/APPEND/UPDATE
+  打开；WRITE 自动创建父目录；APPEND 支持新建文件，真实文件用 `O_APPEND`，
+  内存回退在每次写入前定位到末尾以保持追加语义；UPDATE 打开现有文件；源内定义
+  `_FILE_OFFSET_BITS=64` 使 32 位 ABI 也使用 64 位偏移；Seek
+  支持 SET/CUR/END，失败返回 `(tjs_uint64)-1` 且位置不变；Read/Write 循环处理
+  EINTR 与部分读写，EOF 返回 0；`SetEndOfStorage` 按当前位置截断（真实文件
+  `ftruncate`，内存流调用 `tTVPMemoryStream::SetEndOfStorage`）；`Flush` 使用
+  `fsync`。APPEND/UPDATE 打开失败且现有文件 `0 < size < 4 MiB` 时读入
+  `tTVPMemoryStream` 并在析构时写回，写回失败只记录错误（不再从析构抛异常），
+  0 字节或 ≥4 MiB 文件不进入 MemBuffer 回退并抛 `Cannot open storage`。
+- 目录与路径：`TVPGetDefaultFileDir`（getcwd）、`TVPGetAppStoragePath`、
+  `TVPCheckExistentLocalFile/Folder`（stat）、`TVPSearchPath`（`;` 分隔）、
+  `TVPDeleteFile`、`TVPDeleteFolder`（lstat 递归删除）、`TVPRenameFile`、
+  `TVPCopyFile`（单文件与目录递归复制，源不存在或打开失败返回 false）、
+  `TVPListDir`、`TVPGetLocalFileListAt`（跳过 `.`/`..`，回调名小写化、保留原始
+  `NativeName`，Mode 为 `S_IFDIR`/`S_IFREG`，时间取秒级 stat）、
+  `TVPCreateFolders`（递归创建）。
+- 边界不变：`unix/unix_file.cpp` 的 `tTVPFileMedia`（域/大小写不敏感本地名解析）、
+  `TVPPreNormalizeStorageName`、`TVPTruncateFile`、文件属性与内存信息继续保留；
+  APK 资源流 `GetResourceStream`/AAssetManager 仍由 `android/android_core.cpp`
+  （A/B，`setNativeAssetManager`）和 `android/native/native_core.cpp`（C，宿主
+  注册 AssetManager）提供，不经过本地文件实现。
+
+设备契约 `tests/session/file_contract.cpp`（`contracts.cmake` 新增
+`file_contract` 目标，`EXCLUDE_FROM_ALL`、`-UNDEBUG`、链接 `krkrsdl3`，不含 SDL
+头/库）在 `/data/local/tmp/file_contract_<pid>` 临时目录运行，结束递归删除，成功
+输出 `FileContract passed`，失败输出 `FileContract failed: ...` 并退出非 0。覆盖：
+递归建目录、空文件/二进制读写与 EOF、Seek 各 whence 与负偏移/边界、GetSize、
+SetEndOfStorage 截断、Flush；WRITE 新建/覆盖、APPEND 追加/新建、UPDATE 修改/
+截断，只读文件下 <4 MiB APPEND/UPDATE 的 MemBuffer 回退写回（含 SetEndOfStorage）
+以及 0 字节/≥4 MiB 拒绝回退；中文/日文目录文件名读写与 `TVP_stat`；>4 GiB 稀疏
+偏移写入/读回（失败时打印 skip）；改名、文件与目录递归复制、`TVPListDir`、
+`TVPGetLocalFileListAt`、递归删除、默认目录与存储路径、`TVPSearchPath`、
+`TVPTruncateFile`/属性与文件媒体大小写不敏感解析。
+
+主机仅做语法自检（无需链接引擎符号）：
+
+```sh
+clang++ -std=c++17 -fsyntax-only \
+  -Icpp/environ -Icpp/core/archive -Icpp/core/main -Icpp/core/utils -Icpp/core/msg \
+  -Icpp/core/render -Icpp/core/script -Icpp/core/media/font -Icpp/core/media/image \
+  -Icpp/core/media/movie -Icpp/core/media/sound -Icpp/core/utils/math \
+  -Icpp/tjs2 -Icpp/tjs2/native -Icpp/plugins \
+  tests/session/file_contract.cpp
+```
+
+A/B 设备运行（两库放同一临时目录，`LD_LIBRARY_PATH=.`）：
+
+```sh
+cmake --build "$TEST_BUILD" --target file_contract
+DEV_DIR="/data/local/tmp/kr_file_contract_$$"
+adb shell "mkdir -p $DEV_DIR"
+adb push "$TEST_BUILD/file_contract" "$DEV_DIR/"
+adb push "$TEST_BUILD"/dist/libkrkrsdl3.so "$TEST_BUILD"/dist/libSDL3.so "$DEV_DIR/"
+adb shell "cd $DEV_DIR && chmod 755 file_contract && LD_LIBRARY_PATH=. ./file_contract"
+adb shell "rm -rf $DEV_DIR"
+```
+
+C 组从原生宿主构建目录取 `file_contract` 与 `libkrkrsdl3.so`（无 SDL 库）同样推送
+执行：`cmake --build "$BUILD_C" --target krkrsdl3 file_contract`，将
+`$BUILD_C/file_contract` 与 `$BUILD_C/libkrkrsdl3.so` 推入上述临时目录后运行。
+以 root 运行导致权限位不生效时，只读回退用例打印 skip 并继续；以 shell 用户运行
+时完整覆盖。XP3/游戏存读档与 APK 资源流另由宿主与脚本回归验证。

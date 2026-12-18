@@ -1313,3 +1313,43 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   `platform.py --native-host` 通过。
 - 未执行与风险：未做高并发长稳/线程泄漏观测；未测 v7a/低 API；S5c 文件与资源、
   S5d UI 与 JNI 待实施。
+
+### S5c 文件与资源（提交 3）
+
+结论：无 SDL 文件/目录/路径实现提升为 A/B/C 共用 `cpp/environ/common/FileStream.cpp`，
+移除 `native_file.cpp` 与 `sdl3/sdl3_file.cpp`；A/B SDL 导入符号 90 → 75，C 组 0；
+新增 `file_contract` 设备契约三组通过，A/B/C 真机回归通过。
+
+- 基线 `bce866d`。迁移并修正：`SetEndOfStorage` 按当前偏移 `ftruncate`（MemBuffer
+  同步）、MemBuffer 回退保持 `O_APPEND` 追加、复制目录/文件源缺失返回 false、
+  定义 `_FILE_OFFSET_BITS=64`（v7a 64 位偏移）、析构写回失败仅记日志不抛异常；
+  其余读写/Seek/EOF/GetSize/Flush、WRITE/APPEND/UPDATE、小于 4 MiB 回退、递归
+  删除/复制/枚举/小写列举/中日文路径与 TVP 存储名语义保持一致；`unix_file.cpp`
+  与 APK `AAsset` 资源流（`GetResourceStream`）不变。CMake A/B/C 三组统一引用；
+  `sdl3/sdl3_file.cpp`、`native/native_file.cpp` 删除。
+- 测试：`tests/render/contracts.cmake` 增加 `file_contract`（`EXCLUDE_FROM_ALL`、
+  `-UNDEBUG`、链接 `krkrsdl3`）；新增 `tests/session/file_contract.cpp` 覆盖建目录、
+  空/二进制文件、EOF、各 whence Seek 与边界、GetSize、SetEndOfStorage 截断、Flush、
+  WRITE/APPEND/UPDATE、只读 <4 MiB MemBuffer 回退及 0/≥4 MiB 拒绝、中文/日文路径与
+  `TVP_stat`、>4 GiB 稀疏文件 64 位偏移、改名/递归复制/列举（小写、跳过 `.`/`..`）/
+  递归删除/默认目录/SearchPath/Unix 媒体适配；输出 `FileContract passed` 并清理临时
+  目录（媒体 private-tree 分支按环境输出 skip 说明）。`tests/session/README.md` 增
+  S5c 节；`tests/nativehost/README.md` 残留列表更新（文件资源已公共化）。
+- 真机（TB375FC，Android 16，arm64）：`file_contract` A/B（两库）与 C（仅
+  libkrkrsdl3.so）均输出 `FileContract skip: ...` 后 `FileContract passed`、退出 0。
+  排查记录：首次误推送 S5b 时期旧 `dist/libkrkrsdl3.so`（仍编译 SDL file 实现），
+  在无 SDL 初始化的 shell 可执行中调用 `SDL_GetPathInfo` 于 libSDL3 空指针崩溃；
+  换用 S5c 新鲜构建库后三组通过，验证了公共 POSIX 文件实现去掉该启动依赖的必要性。
+  A `wgpu.py`/`platform.py`/`dialogs.py`；B `wgpu.py`/`scheduler.py`/`startup.py`；
+  C `tests/nativehost/check.py` 11 项与 `platform.py --native-host` 全过。
+- 产物身份（Release arm64 重建；B `SDL_` 未定义符号 75，C 0）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,494,560 | `0e1bf5541e998fc9112b5c1de179577d77f938c6` | `d53a4adfb67c759fa380eb34306c1fe07f3cea080f6317aaa3317af71c05ca56` |
+| B | 32,516,608 | `b03eac31f20b9e834b6f2f1beaaca0e6f2ef2753` | `4b19d67de57a18f41d7bcc8ca849122c48e6786ddb6d7a048718efc37097dcd4` |
+| C | 32,518,656 | `2e60a03bcaa8da00007b4b99116577a2e6b3f7e6` | `06c419ff3c7e5a11d5f897ba6d1b2d45fd2abedca3c582763219a8b77c69a586` |
+
+- 未执行与风险：未测 v7a 真机（仅 `-fsyntax-only` 核对 `_FILE_OFFSET_BITS=64`）；
+  XP3 与真实游戏存读档未在本子项单测（沿用后续游戏回归）；主机只读回退在
+  `/data/local/tmp`（shell uid 2000）下部分权限场景打印 skip；S5d UI 与 JNI 待实施。

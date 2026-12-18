@@ -1,3 +1,8 @@
+// Keep 64-bit file offsets on 32-bit Android ABIs as well.
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
+
 #include "tjsCommHead.h"
 
 #include "Platform.h"
@@ -69,6 +74,8 @@ bool TVPWriteDataToFile(const ttstr& filepath, const void* data, unsigned int le
 
 bool TVPCopyFolder(const std::string& from, const std::string& to)
 {
+    if (!TVPCheckExistentLocalFolder(from))
+        return false;
     if (!TVPCheckExistentLocalFolder(to) && !TVPCreateFolders(to))
     {
         return false;
@@ -105,7 +112,7 @@ bool TVPRemoveDirectory(const std::string& path)
     DIR* dir = ::opendir(dirpath.c_str());
     if (!dir)
     {
-        // 无法枚举时按文件/空目录尝试删除，与原 SDL_RemovePath 行为一致
+        // 无法枚举时按文件/空目录尝试直接删除，保持原目录删除语义
         return ::remove(path.c_str()) == 0;
     }
 
@@ -159,6 +166,7 @@ class tTVPLocalFileStream : public tTJSBinaryStream
 private:
     int Handle;
     tTVPMemoryStream* MemBuffer = nullptr;
+    bool AppendMode = false;
     ttstr FileName;
 
 public:
@@ -192,6 +200,7 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr& origname,
     Handle(-1)
 {
     const tjs_uint32 access = flag & TJS_BS_ACCESS_MASK;
+    AppendMode = (access == TJS_BS_APPEND);
     if (access == TJS_BS_WRITE)
     {
         if (!TVPCheckExistentLocalFile(localname))
@@ -236,7 +245,7 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr& origname,
         if (access == TJS_BS_APPEND || access == TJS_BS_UPDATE)
         {
             // 只读存储（例如只读挂载或受限目录）上的小文件写入：
-            // 先读入内存缓冲，析构时写回，沿用原 SDL 实现的回退语义。
+            // 先读入内存缓冲，析构时写回，保持原有小文件回退语义。
             int readFd = ::open(localname.c_str(), O_RDONLY);
             if (readFd >= 0)
             {
@@ -372,6 +381,10 @@ tjs_uint tTVPLocalFileStream::Write(const void* buffer, tjs_uint write_size)
 {
     if (MemBuffer)
     {
+        // Keep O_APPEND semantics for the memory fallback: writes always go
+        // to the end even after seeking to another position.
+        if (AppendMode)
+            MemBuffer->Seek(0, TJS_BS_SEEK_END);
         return MemBuffer->Write(buffer, write_size);
     }
     if (Handle < 0 || write_size == 0)
@@ -413,8 +426,13 @@ void tTVPLocalFileStream::SetEndOfStorage()
         MemBuffer->SetEndOfStorage();
         return;
     }
-    if (Handle >= 0)
-        ::lseek(Handle, 0, SEEK_END);
+    if (Handle < 0)
+        return;
+
+    // Truncate the storage at the current position, matching tTVPMemoryStream.
+    const off_t pos = ::lseek(Handle, 0, SEEK_CUR);
+    if (pos < 0 || ::ftruncate(Handle, pos) != 0)
+        TVPThrowExceptionMessage(TVPWriteError);
 }
 //---------------------------------------------------------------------------
 tjs_uint64 tTVPLocalFileStream::GetSize()
@@ -537,7 +555,7 @@ bool TVPCopyFile(const std::string& from, const std::string& to)
     int src = ::open(from.c_str(), O_RDONLY);
     if (src < 0)
     {
-        return TVPCopyFolder(from, to);
+        return false;
     }
     int dst = ::open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (dst < 0)

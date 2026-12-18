@@ -24,13 +24,14 @@ cmake --build "$BUILD_C" --target krkrsdl3
 `KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
 `KR_RUST_LOOP=OFF`；不满足时 CMake 报错并打印有效组合。原生源清单排除
 `android_core.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、`sdl3_platform.cpp`、
-`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，时间/日志/CPU/语言/显示/URL
-等平台服务由 `cpp/environ/common/` 的公共实现提供（与 A/B 共用），文件/线程/
-音频仍以 `cpp/environ/native/` 下的无 SDL 实现提供；不 `find_package`/链接
-`SDL3::SDL3` 与 `SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so` 无
-`DT_NEEDED libSDL3.so`、无 SDL 头或 `SDL_*` 符号引用，也不导出
+`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，时间/日志/CPU/语言/显示/URL/
+线程/文件等平台服务由 `cpp/environ/common/` 的公共实现提供（与 A/B 共用），
+音频仍以 `cpp/environ/native/native_audio.cpp` 的无 SDL 实现提供；不
+`find_package`/链接 `SDL3::SDL3` 与 `SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so`
+无 `DT_NEEDED libSDL3.so`、无 SDL 头或 `SDL_*` 符号引用，也不导出
 `SDL_main`/`SDL_App*`。`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时
-跳过 `session_contract`。
+跳过 `session_contract`；`file_contract` 不依赖 SDL，可从 `$BUILD_C` 构建并与
+`libkrkrsdl3.so` 一同运行（见 `tests/session/README.md` S5c）。
 
 ## 打包测试 APK
 
@@ -68,7 +69,7 @@ ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
 目录，不访问游戏资产。
 
-## 无 SDL 依赖（S4 C 组，S5a 公共服务）
+## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c 公共服务）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用
 `System.loadLibrary("krkrsdl3")`，`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 与
@@ -97,18 +98,23 @@ C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只�
   `TVPOpenPatchLibUrl: no host activity`，不崩溃；C 组由 `native_jni.cpp` 强覆盖，
   在有效宿主代际下通过缓存 Activity 启动 `ACTION_VIEW`，无有效代际或 JNI 失败
   时同样记录明确错误并返回。
-- 文件：`native_file.cpp` 使用 POSIX（open/read/write/lseek/fsync/stat/opendir/
-  mkdir/remove/rename/getcwd），保留 append/update 打开失败时 <4 MiB 文件的
-  MemBuffer 回退写回；`unix_file.cpp` 继续提供媒体映射、内存信息与文件时间/属性。
-- 线程与同步：`native_thread.cpp` 基于 `std::thread`/`std::mutex`/
+- 文件与资源：`cpp/environ/common/FileStream.cpp` 使用 POSIX（open/read/write/
+  lseek/fsync/ftruncate/stat/opendir/mkdir/remove/rename/getcwd），与 A/B 共用，
+  保留 append/update 打开失败时 <4 MiB 文件的 MemBuffer 回退写回和
+  `SetEndOfStorage` 截断；`unix_file.cpp` 继续提供媒体映射与大小写不敏感本地名
+  解析、内存信息与文件时间/属性/截断；C 组 `native_core.cpp` 的
+  `GetResourceStream` 仍从宿主注册的 AssetManager 读取 APK AAsset，不依赖本地
+  文件适配。
+- 线程与同步：`cpp/environ/common/Threads.cpp` 基于 `std::thread`/`std::mutex`/
   `std::condition_variable`/原子操作实现 `tTVPThread`、`tTVPThreadEvent`、
   `tTJSCriticalSection`（同线程重复加锁返回 false）、`tTVPCondition`、
   `tTJSSpinLock` 及线程任务/退出回调。
 - 音频：`native_audio.cpp` 为静默桩：`TVPInitDirectSound`/`TVPUninitDirectSound`
   为 no-op，`TVPCreateSoundBuffer` 记录一次提示并返回 `nullptr`；真实音频留待 S6。
 
-A/B 组与 C 组共享上述公共平台服务，仍分别保留 SDL/原生文件、线程与宿主适配。
-S5b/S5c/S5d 继续迁移线程/文件/UI，S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
+A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程/文件），仍分别保留
+SDL 宿主/对话框/音频与原生宿主/UI 适配。S5d 继续迁移 UI 与 JNI，S6 替换真实
+音频，S8 清理 vcpkg 与剩余 SDL 依赖。
 
 ## JNI、代际与线程约定
 
