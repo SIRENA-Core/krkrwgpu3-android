@@ -10,20 +10,34 @@
         "opusfile",
         "freetype",
         "plutovg",
-
-        "sdl3",
-        "sdl3-ttf",
         "glm",
         {
             "name": "glad",
-            "features": ["egl", "loader"],
+            "features": [
+                "egl",
+                "loader"
+            ],
             "platform": "android"
         }
     ],
     "features": {
+        "sdl": {
+            "description": "SDL3 host window/input for legacy-compatible A/B builds",
+            "dependencies": [
+                "sdl3",
+                "sdl3-ttf"
+            ]
+        },
         "vulkan": {
             "description": "SDL3 native Vulkan presentation",
-            "dependencies": [{ "name": "sdl3", "features": ["vulkan"] }]
+            "dependencies": [
+                {
+                    "name": "sdl3",
+                    "features": [
+                        "vulkan"
+                    ]
+                }
+            ]
         }
     },
     "builtin-baseline": "8e8dfb4ba483886936ded5ca201b500b8d8b0096",

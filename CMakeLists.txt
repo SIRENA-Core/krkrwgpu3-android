@@ -50,8 +50,6 @@ if(NOT _krkr_vcpkg_root)
 endif()
 set(CMAKE_TOOLCHAIN_FILE "${_krkr_vcpkg_root}/scripts/buildsystems/vcpkg.cmake")
 
-# Android uses SDL3.
-set(USE_SDL3 ON CACHE BOOL "Use SDL3" FORCE)
 # 视频解码后端: ON=FFmpeg, OFF=系统API(MediaFoundation/MediaCodec)
 # 感觉没必要禁用，OFF的实现基本没用༼ ༎ຶ ෴ ༎ຶ༽
 option(USE_FFMPEG "Use FFmpeg for video/audio decoding" ON)
@@ -93,9 +91,6 @@ if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
     set(KR_WGPU_ACTIVE ON)
 endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: wgpu = ${KR_WGPU_ACTIVE}")
-if(KR_ENABLE_VULKAN OR KR_WGPU_ACTIVE)
-    list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
-endif()
 
 # Group C/D: standalone Android native host (ANDROID_NATIVE + RUST scheduler).
 # Group C (KR_ENABLE_WGPU=ON) outputs through wgpu; group D (KR_ENABLE_WGPU=OFF)
@@ -120,6 +115,24 @@ if(KR_NATIVE_HOST)
     set(KR_NATIVE_HOST_ACTIVE ON)
 endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE} (wgpu output = ${KR_WGPU_ACTIVE})")
+
+# Decide the platform and vcpkg manifest features before project() so the
+# vcpkg toolchain resolves a dependency tree without SDL for the native host.
+# A/B compatibility builds enable the "sdl" feature; only the legacy SDL_GPU
+# comparison build enables SDL's "vulkan" feature.
+if(KR_NATIVE_HOST_ACTIVE)
+    set(USE_SDL3 OFF CACHE BOOL "Use SDL3" FORCE)
+else()
+    set(USE_SDL3 ON CACHE BOOL "Use SDL3" FORCE)
+endif()
+set(VCPKG_MANIFEST_FEATURES "")
+if(NOT KR_NATIVE_HOST_ACTIVE)
+    list(APPEND VCPKG_MANIFEST_FEATURES sdl)
+    if(KR_ENABLE_VULKAN)
+        list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
+    endif()
+endif()
+message(STATUS "krkrsdl3 ${ANDROID_ABI}: USE_SDL3=${USE_SDL3} vcpkg features=[${VCPKG_MANIFEST_FEATURES}]")
 
 # 建立项目
 project(krkrsdl3 VERSION "0.0.6" LANGUAGES C CXX)

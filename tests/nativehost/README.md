@@ -229,6 +229,66 @@ BACK 后 `KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误。显式�
 无 `KR wgpu ready:`，且回退日志出现在 `SoftwareOutput attach` 之前（交换链先关闭，
 再交付独立软件 Surface）。
 
+## 无 SDL 完整构建与单库打包（S8）
+
+- 平台与 vcpkg：`CMakeLists.txt` 在 `project()` 及 vcpkg 清单解析前完成
+  `KR_NATIVE_HOST_ACTIVE`/`KR_ENABLE_WGPU` 判定，原生模式强制
+  `USE_SDL3=OFF` 且 `VCPKG_MANIFEST_FEATURES` 为空；非原生 A/B 兼容构建自动启用
+  `vcpkg.json` 的 `sdl` feature（安装 `sdl3`/`sdl3-ttf`），只有旧 SDL_GPU 对照
+  `KR_ENABLE_VULKAN=ON` 才启用 `vulkan` feature。原生全新构建目录的
+  `vcpkg_installed` 不再包含任何 sdl 路径、`vcpkg/info/sdl*` 或状态包；`libSDL3.so`
+  不存在。`wgpu` A/B 窗口不再设置 `SDL_WINDOW_VULKAN`（输出走 EngineOutput），
+  与 SDL Vulkan feature 解耦。死文件 `cpp/environ/sdl3/sdl3_input.cpp` 与
+  `android/sdk/java/org/tvp/krkrsdl3/KRKRCall.java` 删除；旧 `android/sdk` 内的
+  `org.libsdl3.app` Java 胶水仅保留给 A/B 兼容包。
+- 全新原生构建需启用编译清单与链接映射，例如：
+
+```sh
+cmake -S . -B "$BUILD" -G Ninja -DANDROID=true -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$BUILD/libkrkrsdl3.map" \
+  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake" \
+  -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_RUST_SCHEDULER=ON \
+  -DKR_ENABLE_VULKAN=OFF -DKR_ENABLE_WGPU=ON   # D 组用 OFF
+cmake --build "$BUILD" --target krkrsdl3
+```
+
+- 单库打包（不改旧双库脚本）：A/B 兼容包继续用 `script/package-tyn.sh`（仍校验
+  `libkrkrsdl3.so`+`libSDL3.so` 双库身份、`SDL_main` 等）；原生单库使用新
+  `script/package-native.sh "$BUILD" "$DIST"`，只复制 `libkrkrsdl3.so` 并生成
+  `runtime.md`/`SHA256SUMS`，校验 AArch64、每个 LOAD 对齐 0x4000/0x10000、
+  Build ID、NEEDED 无 `libSDL*`/`libaaudio`、动态符号无 `SDL_`/无
+  `krwg_`/`kr_rust_` 泄漏、存在 `krkrsdl3_register_stage` 与
+  `SoftwareOutput_offer/withdraw`（wgpu 构建另有 `EngineOutput_offer/withdraw`）、
+  Rust `.sym` 含 `kr_rust_version/probe`。产物清单注明
+  `single library · no SDL runtime dependency` 与许可证（engine/Cubism Core，
+  SDL3 不安装不打包）。
+- 独立无 SDL 证明脚本：
+
+```sh
+ANDROID_SERIAL=... python3 -B script/check-native.py \
+  --build "$BUILD" --dist "$DIST" --map "$BUILD/libkrkrsdl3.map" --apk "$BUILD/NativeHost-debug.apk"
+```
+
+  检查项（通过打印 `PASS` 类别行）：CMakeCache `KR_NATIVE_HOST=ON`、
+  `USE_SDL3=OFF`、`KR_ENABLE_VULKAN=OFF`；vcpkg_installed 目录/状态/Depends 无
+  SDL 且含 ffmpeg/freetype 等 24 个包；compile_commands 无 `/sdl3/`/旧宿主源/
+  `_KRKRSDL3_USE_SDL3`/`KR_ENABLE_VULKAN=1` 且含 native_entry/audio_aaudio/
+  software_output；build.ninja 的 `libkrkrsdl3.so` 链接块与链接映射无 SDL；
+  dist 单库 SHA/runtime 标记/ELF 对齐/Build ID/NEEDED/动态符号与 `.sym` 无 SDL；
+  APK 的 `lib/` 仅 `arm64-v8a/libkrkrsdl3.so`、classes*.dex 无
+  `Lorg/libsdl3/`/`SDLActivity`/`SDLThread`/`SDLSurface`/`org.libsdl3`、assets
+  非空且无 SDL 名、APK 内 ELF 同样无 SDL。脚本先屏蔽 `krsdl3`/`krkrsdl3`
+  合法名称再搜索 `SDL`，避免把仓库/库名误判为 SDL。
+- 完整游戏隔离验证（G2《猫娘乐园1》）：只把只读源的 XP3、patch.tjs、plugin
+  复制到 `files/fixture`，不读取/复制原 `savedata` 与 `全cg存档·`，每组前清空隔离
+  `savedata`；C（wgpu）与 D（software）分别安装对应宿主 APK 启动，走语言确认→
+  GAME START→第一章剧情→Q.S 快速存档（生成隔离 `data100.bmp`/`datasc.ksd`/
+  `datasu.ksd`）→Q.L 快速读档并恢复剧情→BACK 退出；同时用 `run-as cat
+  /proc/<pid>/maps` 断言映射无 `libSDL` 且含 `libkrkrsdl3.so`。`software.py`
+  也新增进程映射无 SDL 断言。
+
 ## JNI、代际与线程约定
 
 - `nativeHostAttach(AssetManager)` 在 UI 线程调用，保存 JavaVM、Activity 与

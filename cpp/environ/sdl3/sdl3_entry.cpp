@@ -742,8 +742,10 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
 #ifdef KR_ENABLE_WGPU
     if (TVPSettings.renderer == "wgpu")
     {
+        // wgpu presents through EngineOutput's Surface; the SDL window only
+        // hosts input/lifecycle and does not need SDL's Vulkan window flag.
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
-                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+                              SDL_WINDOW_RESIZABLE);
         krkrsdl3::platform::CreateWindowWithProperties(props);
         SDL_Window* window = krkrsdl3::platform::Window();
         if (!window || !wg::Prepare(true))

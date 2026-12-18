@@ -70,6 +70,14 @@ def sample_game(frame, w, h, offset, gx, gy, expected, tolerance=6):
         raise SystemExit(f"game pixel {gx},{gy}: got {got}, expected {expected}")
 
 
+def assert_no_sdl_maps(pid):
+    maps = shell("run-as", PACKAGE, "cat", f"/proc/{pid}/maps")
+    if "libSDL" in maps:
+        raise SystemExit("process maps contain an SDL library")
+    if "libkrkrsdl3.so" not in maps:
+        raise SystemExit("process maps do not contain libkrkrsdl3.so")
+
+
 def check_frame(logs, alpha_expected):
     if not foreground():
         raise SystemExit("test activity is not foreground")
@@ -158,6 +166,7 @@ def main():
             raise SystemExit(f"unexpected software output format {fmt}")
     alpha_expected = (139, 153, 162)
     frame, w, h, offset, _scale = check_frame(logs, alpha_expected)
+    assert_no_sdl_maps(pid)
     # Two game corners through the software coordinate snapshot.
     for gx, gy in ((40, 30), (600, 330)):
         tap_game(w, h, gx, gy)
@@ -195,6 +204,7 @@ def main():
     assert_once(logs, "Startup script ended.", "resume")
     assert_once(logs, "S7-BOOT", "resume")
     frame, w, h, offset, _scale = check_frame(logs, alpha_expected)
+    assert_no_sdl_maps(pid)
     # The coordinate snapshot survives the new software surface generation.
     tap_game(w, h, 80, 60)
     deadline = time.monotonic() + 8

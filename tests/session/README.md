@@ -669,3 +669,15 @@ alpha=0 场景；`DrawWindowTextureScreen` 保持按 max(rgb) 键控合成），
   关闭交换链后经 Java `hostRequestSoftwareOutput` 撤销 wgpu 子图层并交付普通
   SurfaceView 的独立软件 Surface；D 组 `KR_ENABLE_WGPU=OFF` 显式/默认软件；统一
   真机脚本 `tests/nativehost/software.py` 校验颜色/方向/透明/黑边/触摸/恢复/退出。
+
+## S8 无 SDL 构建与兼容包说明
+
+`vcpkg.json` 将 `sdl3`/`sdl3-ttf` 移入 `sdl` feature，SDL Vulkan feature 仅在
+`KR_ENABLE_VULKAN=ON` 的旧对照构建启用；根 `CMakeLists.txt` 在 `project()` 前决定
+平台：非原生 A/B 构建自动启用 `sdl` feature，原生 `KR_NATIVE_HOST=ON` 强制
+`USE_SDL3=OFF` 且不安装 SDL，构建树无 `sdl3`/`sdl3-ttf`。A/B 的 wgpu 分支不再给
+SDL 窗口设置 `SDL_WINDOW_VULKAN`（画面经 EngineOutput Surface 呈现），因此 wgpu
+构建仅依赖 SDL3 core。旧双库打包脚本 `script/package-tyn.sh` 保持原样并继续供
+A/B 兼容包使用；原生单库打包/无 SDL 检查与完整游戏流程见
+`tests/nativehost/README.md` 的 S8 小节（`script/package-native.sh`、
+`script/check-native.py`）。

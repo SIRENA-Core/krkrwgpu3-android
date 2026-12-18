@@ -1664,3 +1664,124 @@ arm64 模拟器用 minSdk 26 D 宿主验证普通 SurfaceView 撤销/重建同�
   `vcpkg.json` 的 sdl3/sdl3-ttf/SDL Vulkan feature，独立原生源清单去 SDL 头/
   `SDL_main`/链接/旧 Java glue/打包规则，新检查脚本与产物说明，保留
   `script/package-tyn.sh` 旧双库身份检查；C/D 跑隔离完整游戏。
+
+## 2026-12-18 · S8 无 SDL 完整构建
+
+结论：原生宿主（C/D）在全新构建目录与全新 vcpkg 安装树中不再安装、编译、链接
+或打包任何 SDL 组件；新增单库打包 `script/package-native.sh` 与独立无 SDL 证明
+`script/check-native.py`，保留旧双库校验 `script/package-tyn.sh`。全新 C/D 构建
+通过编译清单、链接映射、vcpkg 依赖树、ELF、宿主 APK/DEX 与运行期进程 maps 无
+SDL 检查，并在隔离副本上跑完《猫娘乐园1》标题→新游戏→剧情→隔离存档/读档→退出；
+A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
+
+- 基线 `d8c6bcc`。改动：
+  - `vcpkg.json`：把 `sdl3`/`sdl3-ttf` 从基础依赖移入 `sdl` feature；`vulkan`
+    feature 继续只声明 `sdl3[vulkan]`。`CMakeLists.txt` 在 `project()`/vcpkg 解析前
+    完成平台判定：原生 `KR_NATIVE_HOST=ON` 强制 `USE_SDL3=OFF` 且
+    `VCPKG_MANIFEST_FEATURES` 为空；非原生 A/B 自动追加 `sdl` feature，仅
+    `KR_ENABLE_VULKAN=ON` 追加 `vulkan` feature。`KR_WGPU_ACTIVE` 不再隐式拉入
+    SDL Vulkan feature（旧 53→42 符号后 A/B wgpu 只依赖 SDL3 core）。
+  - `sdl3_entry.cpp`：wgpu 启动窗口只设 `SDL_WINDOW_RESIZABLE`，不再用
+    `SDL_WINDOW_VULKAN`（wgpu 画面经 EngineOutput Surface，SDL 窗口仅承载
+    input/lifecycle）；旧 `KR_ENABLE_VULKAN` SDL_GPU 分支保留该标志。这是切分
+    vcpkg feature 后全新 A 组首测暴露的问题（无 SDL Vulkan 编译的 SDL3 创窗口
+    失败导致 `window create failed` 回退软件），修复后 A 组 wgpu 与软件回退全过。
+  - 清理死 SDL/旧胶水文件：删除 `cpp/environ/sdl3/sdl3_input.cpp`（未编译的
+    `SDL3_ttf` 输入 UI）与 `android/sdk/java/org/tvp/krkrsdl3/KRKRCall.java`
+    （仅自身引用 `SDLActivity` 的旧 Java glue）；旧 `android/sdk` 的
+    `org.libsdl3.app`/`KRKRActivity` 仅保留给 A/B 兼容包，原生宿主源集不含它们。
+  - 新增 `script/package-native.sh`：仅接受 `KR_NATIVE_HOST=ON` 且
+    `USE_SDL3=OFF` 的构建；只复制单一 `libkrkrsdl3.so` 到 dist（dist 不得含
+    `libSDL*`），校验 AArch64、每个 LOAD 对齐 `0x4000`/`0x10000`、40 hex Build ID、
+    NEEDED 无 `libSDL*`/`libaaudio`、动态符号无 `SDL_` 定义/导入/无
+    `krwg_`/`kr_rust_` 泄漏、`krkrsdl3_register_stage` 与
+    `Java_org_tvp_wgpu_SoftwareOutput_offer/withdraw` 存在、WGPU 构建含
+    `EngineOutput_offer/withdraw`、Rust `.sym` 含 `kr_rust_version/probe`；生成
+    单库 `runtime.md`（无本地绝对路径，声明 wgpu/software 能力、Source、Build ID、
+    SHA 与 engine/Cubism Core 许可，注明 SDL3 未安装未打包）和仅含
+    `libkrkrsdl3.so` 的 `SHA256SUMS`。
+  - 新增 `script/check-native.py`：`--build/--dist` 加可选 `--map/--apk/--bin`；
+    屏蔽 `krsdl3`/`krkrsdl3` 合法名称后检查 CMakeCache（native/USE_SDL3=OFF/
+    KR_ENABLE_VULKAN=OFF）、vcpkg_installed 目录/status/info 无 sdl 且含
+    ffmpeg/freetype 等 24 个唯一包/无 sdl3 与 sdl3-ttf、compile_commands.json
+    无 `/sdl3/`/旧宿主源/`_KRKRSDL3_USE_SDL3`/`KR_ENABLE_VULKAN=1` 且包含
+    native_entry/audio_aaudio/software_output、build.ninja 的 `libkrkrsdl3.so`
+    链接块无 SDL、链接映射非空且无 SDL、dist 单库 SHA/runtime 标记/ELF/符号/sym、
+    APK 的 `lib/` 仅 `lib/arm64-v8a/libkrkrsdl3.so`、classes*.dex 无
+    `Lorg/libsdl3/`/`SDLActivity`/`SDLThread`/`SDLSurface`/`org.libsdl3`、assets
+    非空无 SDL 名、APK 内 ELF 同样检查。旧 `script/package-tyn.sh` 未改动并继续
+    校验 A/B 双库身份。
+  - 测试脚本 `tests/nativehost/software.py` 增加启动后与恢复后 `run-as cat
+    /proc/<pid>/maps` 断言无 `libSDL` 且含 `libkrkrsdl3.so`。README
+    （`tests/session/README.md`、`tests/nativehost/README.md`）补充 S8 构建、
+    feature 拆分、打包/检查脚本与完整游戏路线说明。
+- 构建与身份（全新构建目录 + 全新 vcpkg 安装树；`Release arm64-v8a API 28 NDK
+  28.0.13004108`；C/D 启用 `CMAKE_EXPORT_COMPILE_COMMANDS=ON` 与
+  `-Wl,-Map=...`）：
+
+| 组 | 构建目录 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | --- | ---: | --- | --- |
+| A（兼容） | `S8/A` | 32,535,560 | `55101dac257f6d0c8e090078faeb7138be7fee7a` | `13218ee38ed30f16ddbe82577308d2f1e029ee7495f638448fd3f62cc10842bf` |
+| B（兼容） | `S8/B` | 32,557,704 | `6b1b697878edba134b9984c9f83958ea760ef0d2` | `36aad173cc7889ff13b4bf097ff032c9d69b736dce4c6366fade69423424b524` |
+| C（原生 wgpu） | `S8/C` | 32,556,680 | `35b69dbc140f417d05208388b0cadae20e4e1bbc` | `c3225b0716419384e25262f27bdbd08e3031e48c47009602eab6f82f2b107212` |
+| D（原生 software） | `S8/D` | 28,758,184 | `942d33136b34a7757e6ee39b63b0ee4599f5de88` | `072460c21288d302939081730bf19fd0fdc8c21956cdf2436f46d7128ebd2fef` |
+
+  兼容 A/B 全新构建的 `vcpkg_installed` 含 `sdl3`、`sdl3-ttf` 但 `Feature: vulkan`
+  计数 0，新 dist `libSDL3.so` 2,053,272 字节 Build ID
+  `c6ae4383b991cdf2c14bc5555f7273923e47581a` SHA-256
+  `9b1ae950c5b90168193f474c3f53dbcf7eba7230729ae025dcdba83f34def790`；旧
+  `package-tyn.sh` 校验通过，A/B `SDL_` 未定义均 42 且无 SDL_Render* 符号。
+  C/D 原生构建 `vcpkg_installed` 无任何 sdl 路径/info/status 包，`compile_commands`
+  分别 313/312 条且无 SDL/旧宿主源/禁止宏，`libkrkrsdl3.map` 32,723,575 /
+  24,239,074 字节无 SDL；`libkrkrsdl3.so` NEEDED 8 项无 SDL/libaaudio，`SDL_`
+  动态定义/导入 0，无 `krwg_`/`kr_rust_` 动态导出；`script/check-native.py` 对 C/D
+  均输出 `PASS cmake/config`、`PASS vcpkg (24 packages, no SDL)`、
+  `PASS compile_commands`、`PASS build/link inputs`、`PASS link map`、
+  `PASS dist`、`PASS apk (4 dex, 2 assets entries, no SDL)` 与
+  `native no-SDL checks passed`。宿主 APK SHA-256：S8/C
+  `5f89c515dfd7a505bbe9fece3e5173ffbec9c2a2f3bc0bb6a94a0f2f2e44f3f5`（APK lib
+  仅 `lib/arm64-v8a/libkrkrsdl3.so`，assets 根为 `D3DEmote.tjs` 与
+  `DroidSansFallback.ttf`）、S8/D
+  `55940be58c62a31decb0587497c9c690ec4d22ba7b0097716f4cb573f53f6b60`；兼容
+  `SessionTest-A/B.apk` 哈希 `0cd91860087616c6e0c54caaf5b43b929b3b4a7c2b44b3f3fa86d555bf0f7620`
+  / `dd6c3dce4f8e41551fe0b76df05beb131e67fb68902c790297091d2642e59838`。
+- 真机与模拟器验证（TB375FC，Android 16，arm64）：
+  - 全新 A/B 兼容构建：`wgpu.py --isolated`（含触控、静态恢复 3 代、黑帧、默认、
+    `wgpu-no-output` 软件回退）均通过；`package-tyn.sh` 通过。S8 修改未触碰 C/D
+    之外的运行时代码，S7 的 A/B `startup/dialogs/scheduler/renderer_args` 回归保持
+    有效。C 全新构建 `tests/nativehost/check.py --isolated` 11 项通过；D 全新构建
+    `tests/nativehost/software.py --isolated --explicit-software` 通过（含 maps
+    断言）。
+  - 完整游戏（G2《猫娘乐园1》，仅复制 XP3/patch.tjs/plugin 到隔离 fixture，
+    savedata 每组前清空，不读取原 `savedata`/`全cg存档·`）：
+    * C（`S8/C/NativeHost-C.apk`）：`Render selection: requested=(none)
+      effective=wgpu`、`KR wgpu ready: Vulkan`、`Render backend initialized: wgpu`、
+      `KR wgpu submitted generation 1`；启动语言页显示正常，点 OK → 标题（GAME
+      START/DATA LOAD/CONFIG/EXTRA/EXIT）→ GAME START 进入序章天空与
+      “Pâtisserie La Soleil / Kashou”剧情对话；点击 Q.S 后隔离 savedata 生成
+      `data100.bmp`(136464 B)/`datasc.ksd`(5580 B)/`datasu.ksd`(3986 B)；点击 Q.L
+      并点击推进后恢复同一剧情对话；`/proc/9575/maps` 中 `libSDL` 0 行、
+      `libkrkrsdl3` 3 行；BACK 后 `KRKRSDL3 quit successfully!` 一次，无
+      ShowException/FATAL/TJS 脚本错误。
+    * D（`S8/D/NativeHost-D.apk`，默认 software）：`Render selection:
+      requested=(none) effective=software`、`KR software ready: native`、
+      `Render backend initialized: software`、`Software output window=2944x1840
+      buffer=2944x1840 stride=2944 format=1`、`KR software submitted generation 1`；
+      同一路线进入语言页/标题/剧情对话，Q.S 生成隔离 `data100.bmp`(136916 B)/
+      `datasc.ksd`(5576 B)/`datasu.ksd`(3950 B)，Q.L 恢复剧情，`/proc/10348/maps`
+      中 `libSDL` 0 行、`libkrkrsdl3` 3 行；BACK 正常退出且无错误日志。C/D 画面
+      方向、颜色与文字内容均通过真机截图核对；未覆盖标题 DATA LOAD/CONFIG/EXTRA
+      子页与更长章节。
+- 未执行与风险：未生成新的原生 SDK AAR（旧 `android/sdk` AAR 继续作为 A/B 兼容
+  包保留 SDL Java 胶水与双库；原生交付本次以单库 dist + 原生宿主 APK 证明，
+  TYN AAR/宿主接入按计划在 S10 另行处理）；未重跑 S8 全新构建的 API 26 模拟器
+  路径（S7 已验证同一 SurfaceHolder 软件路径，S8 只改构建/依赖）；未覆盖其他游戏、
+  v7a、长稳/性能与所有菜单分支；遗留的旧 SDL_GPU 对照构建与 `SDL_GetNumRenderDrivers`
+  仅存在于兼容配置，不影响原生无 SDL 证明；`script/check-native.py` 以
+  `krsdl3` 名称屏蔽避免误报，检查的是本次全新 C/D 构建与 APK（含 DEX/资产/ELF/
+  链接映射/maps）。失败回退：回 `d8c6bcc` 并配对重建该提交的 A/B/C/D 宿主与库，
+  不混装不同阶段宿主/运行库。
+- 下阶段准入：S9 第二平台完整游戏（首选 macOS Metal），先审计 Android 专用
+  CMake/JNI/资源/解码/插件条件，再补桌面窗口/输入/时钟/音频/关闭事件，用同一
+  Rust 调度/渲染核心完成目录与 XP3 启动、脚本、输入、音频、缩放、后台恢复、
+  存读档与退出，并列明插件/授权限制。
