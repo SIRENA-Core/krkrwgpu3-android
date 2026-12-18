@@ -313,8 +313,10 @@ force-stop 且不清除 fixture），需要通过 `run-as` 移动隔离夹具：
 `files/fixture/other/g2`（《猫娘乐园1》XP3/patch.tjs/plugin/voice 等）、
 `files/fixture/other/l2d`（《炎孕6》data/live2d/scn/video/voice 等与 plugin）、
 `files/fixture/other/video`（自建 `startup.tjs` 与 `sample.mp4`）。主会话需预先准备
-这些目录；脚本按阶段把固定条目在 `other/<phase>` 与 fixture 根之间 `mv`，
-默认启动参数（不使用 rawargs）读取根目录，根 `other` 目录保留。存档只从设备上的
+这些目录；脚本按阶段把固定条目在 `other/<phase>` 与 fixture 根之间 `mv`
+（`other/video/startup.tjs` 保留原稿并覆盖根目录同名脚本，避免此前的
+`software.py`/菜单测试脚本残留为下一阶段启动脚本），默认启动参数（不使用
+rawargs）读取根目录，根 `other` 目录保留。存档只从设备上的
 只读 zip 副本流式提取到内存/临时文件并写入隔离 `files/fixture/savedata`：
 `/sdcard/galgame/猫娘乐园1_saves.zip`（Emote 样本
 `datasc.ksd datasu.ksd data_anchor.ksd data0.bmp data.cfu savecheck`）与
@@ -337,7 +339,9 @@ ANDROID_SERIAL=... python3 -B tests/nativehost/soak.py --isolated --group c --dr
 阶段按总时长分配：G2 新游戏/真实存读档/菜单 30%、G2 Emote 与菜单 10%、Live2D 40%、
 Video 20%；G2 清空隔离 savedata 走语言页 OK→GAME START→剧情推进/Q.S/Q.L
 （检查 `data100.bmp`/`datasc.ksd`/`datasu.ksd` 存在且大小合理、读档后仍可推进且
-截图非黑）与齿轮 CONFIG 开关；Emote 走标题→DATA LOAD→槽位 01 LOAD（等待 8 s，
+截图非黑；入口先等待 `UILoader.tjs`/`KAGEnvPlayer.tjs` 加载日志并重试 Q.S，避免
+软件输出较慢时固定延时点击落空）与齿轮 CONFIG 开关；Emote 走标题→DATA LOAD→
+槽位 01 LOAD（等待 8 s，
 检查 `krkrsdl3-emote:` 日志与非黑截图）；Live2D 走标题「つづきから」→「ロード」→YES
 并等待 `Live2D hooks registered`/`Live2DModel.draw masks`/`Live2D underlay hook`
 （默认缺失即失败，`--allow-missing-l2d` 仅告警跳过该阶段）；Video 等待

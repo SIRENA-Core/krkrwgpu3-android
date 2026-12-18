@@ -396,11 +396,25 @@ def stage_fixture(phase):
         for entry in entries:
             root = f"{FIXTURE}/{entry}"
             home = f"{FIXTURE}/other/{owner}/{entry}"
-            lines.append(f'if [ -e "{root}" ] && [ ! -e "{home}" ]; then mv "{root}" "{home}"; fi')
+            if owner == "video" and entry == "startup.tjs":
+                # Keep the canonical copy in other/video; a stale/test script at
+                # the root must not shadow the next game's startup.
+                lines.append(
+                    f'if [ -e "{root}" ] && [ -e "{home}" ]; then rm -f "{root}"; '
+                    f'elif [ -e "{root}" ]; then mv "{root}" "{home}"; fi')
+            else:
+                lines.append(f'if [ -e "{root}" ] && [ ! -e "{home}" ]; then mv "{root}" "{home}"; fi')
     for entry in GAME_ENTRIES[phase]:
         root = f"{FIXTURE}/{entry}"
         home = f"{FIXTURE}/other/{phase}/{entry}"
-        lines.append(f'if [ -e "{home}" ] && [ ! -e "{root}" ]; then mv "{home}" "{root}"; fi')
+        # software.py/menu tests may leave a same-named root file (startup.tjs);
+        # always restore the canonical fixture entry for this phase. Keep a
+        # canonical copy of the tiny video startup.tjs in other/video so a test
+        # script left at the root can never overwrite it on the next staging.
+        if entry == "startup.tjs" and phase == "video":
+            lines.append(f'if [ -e "{home}" ]; then cp -f "{home}" "{root}"; fi')
+        else:
+            lines.append(f'if [ -e "{home}" ]; then rm -rf "{root}"; mv "{home}" "{root}"; fi')
     lines.append(f'mkdir -p "{FIXTURE}/savedata"')
     for entry in GAME_ENTRIES[phase]:
         root = f"{FIXTURE}/{entry}"
@@ -1279,15 +1293,17 @@ def verify_savedata(context):
 
 
 def g2_save_load_check(phase, pid):
-    tap_coord("center", 0.5)
-    tap_coord("center", 0.5)
-    tap_coord("qs", 0.2)
-    try:
-        sizes = verify_savedata(f"{phase}/qsave")
-    except SoakFailure:
-        tap_coord("center", 0.8)
-        tap_coord("qs", 0.2)
-        sizes = verify_savedata(f"{phase}/qsave")
+    sizes = None
+    for attempt in range(3):
+        tap_coord("center", 0.5)
+        tap_coord("qs", 0.3 if attempt == 0 else 0.5)
+        try:
+            sizes = verify_savedata(f"{phase}/qsave")
+            break
+        except SoakFailure:
+            if attempt == 2:
+                raise
+            time.sleep(0.8)
     time.sleep(0.8)
     tap_coord("ql", 1.6)
     tap_coord("center", 0.7)
@@ -1306,11 +1322,17 @@ def g2_menu_check(phase, pid):
 
 
 def enter_g2_new(phase, pid):
-    time.sleep(2.0)
+    time.sleep(1.0)
     screenshot_nonblack(f"{phase}/launch")
-    tap_coord("ok", 1.8)
+    # The first-boot language page (UILoader) finishes loading well after
+    # "Startup script ended.", especially on the software/emulator path.
+    wait_for_log(pid, "UILoader.tjs", timeout=35, context=f"{phase}/language")
+    time.sleep(0.5)
+    tap_coord("ok", 2.0)
     screenshot_nonblack(f"{phase}/title")
-    tap_coord("game_start", 2.5)
+    tap_coord("game_start", 0.5)
+    wait_for_log(pid, "KAGEnvPlayer.tjs", timeout=25, context=f"{phase}/story-load")
+    time.sleep(3.5)
     screenshot_nonblack(f"{phase}/story")
     refresh_logs(pid, f"{phase}/story")
     g2_save_load_check(phase, pid)
@@ -1319,8 +1341,10 @@ def enter_g2_new(phase, pid):
 
 
 def enter_g2_emote(phase, pid):
-    time.sleep(2.5)
+    time.sleep(1.0)
     screenshot_nonblack(f"{phase}/launch")
+    wait_for_log(pid, "UILoader.tjs", timeout=35, context=f"{phase}/title")
+    time.sleep(0.5)
     tap_coord("data_load", 1.5)
     screenshot_nonblack(f"{phase}/loadlist")
     load_click = time.monotonic()

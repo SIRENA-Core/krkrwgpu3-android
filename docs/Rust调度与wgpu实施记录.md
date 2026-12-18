@@ -2492,3 +2492,86 @@ CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、G
   重跑/改动。回退：撤回本项 macOS 文件与共享 wgpu 修复（`Backend.inc`/
   `rust/presenter/src/gpu.rs`）并重建对应产物；macOS 变体与 Android 分支相互
   独立，可整体撤回 `macos/` 与根 CMake Apple 分支。
+
+## 2026-12-19 · 收尾 06 事件队列压力与长稳验证（三）正式 C/D 长稳、多设备与夹具修正
+
+结论：C/D 两组在联想平板 TB375FC 上各完成一次 20 分钟（实测 22.45/22.34 min）
+四阶段混合长稳，均 `soak: PASS`、`errors=0`；事件队列压力（本项一）、多设备
+（Pixel_10a Android 17/16KB 页 C wgpu Vulkan；API26 arm64 模拟器 D android-26
+软件输出）、D 显式软件与 C 启动失败降级复跑均通过。旋转动作 10 次均因测试宿主
+`AndroidManifest.xml` 固定 `screenOrientation="landscape"` 记录为 skip，未实际旋转；
+其余生命周期/存档/画面/音频路径无崩溃、死锁、重复启动、黑屏或存档损坏。
+
+- 基线 `2163502`（06 初始）/`b0d1731`（纳入 09 共享 wgpu 合成修复后的最终库）。
+  本项（三）修正 `tests/nativehost/soak.py` 与 README：
+  - 首次 D 20min 在 `g2_new/qsave` 失败为软件路径首屏时序：`Startup script
+    ended.` 之后 `UILoader.tjs`/`KAGEnvPlayer.tjs` 仍需数秒加载，固定 sleep 点击
+    OK/GAME START 落在语言页或过渡页，后续 Q.S 未命中。改为等待
+    `UILoader.tjs`、`KAGEnvPlayer.tjs` 日志并等待 3.5s，Q.S 最多重试 3 轮；
+    `enter_g2_emote` 同样先等 `UILoader.tjs`。D 短跑 60s PASS（`/tmp/soak_d_dry60.log`）。
+  - 夹具切换修正：`software.py`/测试脚本会在 fixture 根留下同名 `startup.tjs`，
+    原 `stage_fixture` 在 `other/video/startup.tjs` 与根同名文件同时存在时保留旧根
+    文件，导致下一轮 video 阶段缺 `VID-START`；改为按阶段从 `other/<phase>` 强制
+    恢复根条目，`other/video/startup.tjs` 作为原稿保留并 `cp` 到根，非 video 阶段
+    清除根的同名残留。修正调试时误删的 L2D 隔离副本同名条目（data/evimage/patch/
+    patch2/voice/plugin）已从只读 `/sdcard/galgame/炎孕6` 重新复制回 `other/l2d`
+    （未读写其 `savedata`/`全cg存档`），C 短跑 40s 四阶段 PASS（`/tmp/soak_c_dry_fix4.log`）。
+  - README 记录两个加载等待与夹具原稿规则。
+- 最终真机长稳（均平板 HA2DY81R/TB375FC，Android 16/API 36，arm64-v8a，4 KiB 页，
+  Mali-G615 MC5，2944×1840，隔离 fixture；只写测试包私有 `files/fixture`）：
+  - C 组（wgpu/Vulkan，`/tmp/NativeHost-C-09.apk` 内 `libkrkrsdl3.so` Build ID
+    `e2800ae937e45ad307f4e1c9fd231205149f9b88`，SHA-256
+    `5a46fc3325f559453734285ea754a5acfc611215beac109560276666587c820e`）：
+    `/tmp/soak_c_20_final.log` PASS，`minutes=22.45 phases=g2_new=ok,g2_emote=ok,
+    l2d=ok,video=ok home_resume=10 rotate=10 audio=10 cold=3 errors=0`；
+    G2 Q.S `data100.bmp=136916/135204`、`datasc.ksd=5576..5582`、
+    `datasu.ksd=3952..4686`，Q.L 非黑、菜单开关正常；Emote `emote_logs=747`；
+    Live2D `live2d_markers=ok`、强杀冷启 pid 轮换；Video 64 ticks
+    `pos=1839..127846 frame=55..3831`；CSV rows=172。趋势：PSS 按阶段
+    590.5–602.5 / 771.6–775.3 / 1065.9–1200.2 / 422.6–475.3 MB（L2D 资源峰值后随
+    视频进程冷启回落，无单调泄漏）；线程 45–57（视频/FFmpeg 阶段 54–57，其余
+    45–49）；FD 219–245 有界；`TVP wgpu` 层恒为 2；output generation 计数
+    1→18 随前后台/冷启增长；AAudio `closes=6 submitted=1,472,970
+    played=1,370,058 underruns=35 underrunFrames=7,990 errors=0`（欠载集中切换/视频
+    启动瞬态）；tap 延迟 n=20 min 61.7 / median 80.4 / max 130.7 ms；SurfaceFlinger
+    3 轮 60s 帧探针本轮均提示无 presentation timestamps 而跳过（08 已单独完成
+    Live2D 三轮 60s 帧间隔）。
+  - D 组（software，D 库 Build ID `7065413a0c592ee6271402a52eb60163da58b8db`，
+    SHA-256 `aa2ea3b2e68fea9d79063af825e08dc2621775cb642160a9bad3ae6bab87221a`）：
+    `/tmp/soak_d_20_final.log` PASS，`minutes=22.34 phases=g2_new=ok,g2_emote=ok,
+    l2d=ok,video=ok home_resume=10 rotate=10 audio=10 cold=3 errors=0`；
+    G2 Q.S 同上尺寸范围，Q.L/菜单正常；Emote `emote_logs=452`；Live2D 三轮 60s
+    SurfaceFlinger `frames=171`、P50=349.88 / P95=366.56–366.61 / P99=366.62–383.20
+    ms、>100ms=170（软件合成约 2.85 fps）；Video 65 ticks
+    `pos=1831..129830 frame=54..3891`；CSV rows=144。趋势：PSS 阶段峰值
+    440.8–475.9 / 519.5–547.1 / 814.8–866.6 / 265.8–286.7 MB（同样随阶段/冷启回落）；
+    线程 43–54；FD 178–222 有界；`gpu_layers=0`（软件输出无 GPU 层）；generation
+    计数 1→18；AAudio `closes=8 submitted=1,876,368 played=1,774,495
+    underruns=54 underrunFrames=12,791 errors=0`；tap 延迟 n=20 min 58.5 / median
+    76.2 / max 96.4 ms；无 FATAL/ShowException/TJS/ANR/重复启动/黑屏/存档异常。
+- 多设备与低版本（ABI 均 arm64-v8a）：
+  - 平板 TB375FC：Android 16/API 36，4 KiB 页，Mali-G615 MC5，2944×1840；
+    C wgpu/Vulkan 与 D software 上述 20min 长稳。
+  - Pixel_10a AVD：Android 17/API 37，16 KiB 页（`getconf PAGE_SIZE=16384`，
+    `system-images/android-37.2/google_apis_playstore_ps16k/arm64-v8a`，1080×2424）；
+    C 组 APK（08 库）启动/渲染/退出正常，日志 `KR wgpu ready: Vulkan`、
+    `Render backend initialized: wgpu`、`KRKRSDL3 quit successfully!`，截图
+    `/tmp/emu_c_scene.png`；未在该 AVD 跑 20min 混合。
+  - `kr_api26` AVD：Android 8.0/API 26，arm64-v8a，2560×1600，SwiftShader；D 组
+    `-DANDROID_PLATFORM=android-26` 构建（含 `glob_compat.cpp`）产物
+    `/tmp/NativeHost-D-api26.apk` 以 `software.py --isolated --explicit-software`
+    通过；C 组 API26 不在支持范围（wgpu 子图层 API29+）。
+  - 复跑：更新 C 注入库（`S12/C-inject`，`KR_TEST_WGPU_STARTUP_FAIL=ON`）构建
+    `/tmp/NativeHost-C-inject-06.apk` 后 `software.py --isolated --fallback-inject`
+    输出 `software-output fallback ok`；D `software.py --isolated --explicit-software`
+    输出 `software-output explicit ok`；C/D `package-native.sh`+`check-native.py`
+    在 `b0d1731` 后复跑均 PASS（C Build ID `e2800ae9…` 8 NEEDED、APK 4 dex/2 assets；
+    D Build ID `7065413a…` 8 NEEDED、APK 4 dex/2 assets）。Rust `cargo test
+    --locked --features scheduler` 57 项通过，presenter `cargo test --locked
+    --release` 3 项通过。
+- 未覆盖/限制：测试宿主 manifest 固定横屏导致两轮 20min 中 10 次 rotate 均为
+  skip，旋转后 Surface/生成代际恢复实际未验证；C 最终长稳的 SurfaceFlinger 帧探针
+  3 轮跳过；多设备中的 Pixel_10a/API26 仅做启动/显式软件检查，未跑 20min；未在
+  真实不同 GPU 手机/平板做 20min 交叉；未做音频蓝牙/焦点切换（04 记录已列未测）；
+  原始日志、CSV、截图、游戏资源和存档未入库。回退：撤回本项 `tests/nativehost/
+  soak.py`/README/文档改动即可回到 06(二) 脚本；产品库回退参见 08/09 记录。
