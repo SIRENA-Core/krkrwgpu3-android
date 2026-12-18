@@ -336,6 +336,18 @@ ANDROID_SERIAL=... python3 -B script/check-native.py \
   `Lorg/libsdl3/`/`SDLActivity`/`SDLThread`/`SDLSurface`/`org.libsdl3`、assets
   非空且无 SDL 名、APK 内 ELF 同样无 SDL。脚本先屏蔽 `krsdl3`/`krkrsdl3`
   合法名称再搜索 `SDL`，避免把仓库/库名误判为 SDL。
+- CI 单库流水线与负向自测（05）：`.github/workflows/native-runtime.yml` 仅手动触发，
+  `verify-c` 从干净目录构建 C 组（`KR_NATIVE_HOST=ON`、`KR_ENABLE_RUST=ON`、
+  `KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`，核对 `USE_SDL3=OFF`），`verify-d`
+  只验证 D 组（`KR_ENABLE_WGPU=OFF`）且不上传发布，`redownload-verify`/`publish`
+  在下载后再次按白名单复核。`runtime.md` 记录 `Platform:`、`Minimum:`、
+  `Host constraints:`、`Fallback:` 等字段。打包与校验只接受
+  `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三个普通文件（无符号链接/额外文件），
+  `SHA256SUMS` 恰好一行 `libkrkrsdl3.so`；`check-native.py --dist-only --dist DIR`
+  可在没有构建目录时复核下载产物。负向自测：
+  `bash script/test-native-guards.sh "$BUILD" "$DIST" [check-native 可选参数...]`
+  会篡改 dist 副本（额外文件、旧 `libSDL3.so`、错误哈希、额外校验行、非 AArch64
+  ELF、缺失 runtime 标记、符号链接），要求全部被 `check-native.py` 拒绝。
 - 完整游戏隔离验证（G2《猫娘乐园1》）：只把只读源的 XP3、patch.tjs、plugin
   复制到 `files/fixture`，不读取/复制原 `savedata` 与 `全cg存档·`，每组前清空隔离
   `savedata`；C（wgpu）与 D（software）分别安装对应宿主 APK 启动，走语言确认→

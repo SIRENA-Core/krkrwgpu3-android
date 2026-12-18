@@ -30,8 +30,58 @@ grep -q '^KR_ENABLE_RUST:BOOL=ON$' "$cache" && rust=ON
 [[ -f "$build/libkrkrsdl3.so" ]] || die "missing $build/libkrkrsdl3.so"
 mkdir -p "$dist"
 
+whitelist=(libkrkrsdl3.so SHA256SUMS runtime.md)
+is_whitelisted() {
+  local name=$1 allowed
+  for allowed in "${whitelist[@]}"; do
+    [[ "$name" == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+# Refuse to mix the single library with stale/extra files (old SDL packages,
+# old libraries, checksums for other names, etc.).
+check_dist_entries() {
+  local stage=$1 entry name extra='' extra_count=0
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    name=${entry##*/}
+    if ! is_whitelisted "$name"; then
+      extra="${extra:+$extra }$name"
+      extra_count=$((extra_count + 1))
+      continue
+    fi
+    if [[ -L "$entry" || ! -f "$entry" ]]; then
+      die "dist entry must be a regular file (not a symlink or directory): $entry"
+    fi
+  done < <(find "$dist" -mindepth 1 -maxdepth 1 -print)
+  if (( extra_count > 0 )); then
+    die "dist contains unexpected entries ($stage): $extra (allowed: ${whitelist[*]})"
+  fi
+}
+
+check_dist_exact() {
+  local entry name seen='' count=0
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    name=${entry##*/}
+    if ! is_whitelisted "$name"; then
+      die "dist contains unexpected entry: $name (allowed: ${whitelist[*]})"
+    fi
+    if [[ -L "$entry" || ! -f "$entry" ]]; then
+      die "dist entry must be a regular file (not a symlink or directory): $entry"
+    fi
+    seen="${seen:+$seen }$name"
+    count=$((count + 1))
+  done < <(find "$dist" -mindepth 1 -maxdepth 1 -print)
+  if (( count != 3 )); then
+    die "dist must contain exactly: ${whitelist[*]} (found: ${seen:-none})"
+  fi
+}
+
 stale=$(find "$dist" -maxdepth 1 -iname 'libSDL*' -print)
 [[ -z "$stale" ]] || die "dist contains forbidden SDL library: $stale"
+check_dist_entries before-packaging
 
 host_tag="$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64"
 bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host_tag/bin"
@@ -108,15 +158,21 @@ file_size() {
 {
   echo 'Android arm64-v8a · native host · single library · no SDL runtime dependency'
   echo
+  echo 'Platform: Android arm64-v8a (AArch64), native single-library host, no SDL runtime dependency.'
   if [[ "$wgpu" == ON ]]; then
     echo 'Host-facing renderers: wgpu (default) and software (-render=software, startup fallback).'
+    echo 'Minimum: Android API 29+ for the native wgpu host (group C); software-only validation host (group D) API 26+; AAudio audio requires Android 8.0 / API 26+ at runtime (library remains loadable on older APIs without audio).'
+    echo 'Fallback: wgpu is default; startup/init failure falls back to native software output (-render=software); no GLES/OpenGL/Vulkan/SDL fallback is compiled.'
   else
     echo 'Host-facing renderers: software only (-render=software; default). Native wgpu output is not compiled.'
+    echo 'Minimum: Software-only validation host (group D, no wgpu) API 26+; native wgpu host (group C) API 29+; AAudio audio requires Android 8.0 / API 26+ at runtime (library remains loadable on older APIs without audio).'
+    echo 'Fallback: software-only (-render=software); native wgpu output is not compiled in this validation build.'
   fi
   if [[ "$rust" == ON ]]; then
     echo 'Rust session/scheduler enabled.'
   fi
   echo "Source: $commit"
+  echo 'Host constraints: Java host must load only libkrkrsdl3.so via System.loadLibrary("krkrsdl3") and must not require libSDL3.so; it must provide org.tvp.wgpu.EngineOutput/SoftwareOutput JNI targets and the current org.tvp.nativehost.NativeEngineActivity JNI bridge (production TYN host bridge not included yet; see docs/原生宿主交接清单.md).'
   echo
   echo "- libkrkrsdl3.so · Build ID $id · $(file_size "$dist/libkrkrsdl3.so") bytes"
   if [[ -f "$build/libkrkrsdl3.so.sym" ]]; then
@@ -135,5 +191,6 @@ fi
 
 stale=$(find "$dist" -maxdepth 1 -iname 'libSDL*' -print)
 [[ -z "$stale" ]] || die "dist contains forbidden SDL library: $stale"
+check_dist_exact
 
 echo "Packaged $dist/libkrkrsdl3.so (Build ID $id)"

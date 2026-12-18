@@ -2169,3 +2169,69 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
   视频音画同步与视频音频真实播放（VideoPlayerAudio 仅静态修复+编译通过，无设备视频
   夹具，S6 亦未做设备验证）；API26–28 真机出声、长稳/跨设备/进程强制结束未覆盖。
   回退：撤回本项各源/测试/脚本改动并重建 A/B/C/D 库与测试宿主，不混装。
+
+## 2026-12-19 · 收尾 05 建立原生单库 CI/CD
+
+结论：建立仅手动触发的原生单库工作流；首轮以 `publish=false` 只构建/校验 C/D 并
+检查实际 artifact，正式发布保留显式 `publish=true`、新标签与 `release` 环境门禁，
+本轮不触发发布。
+
+- 基线 `60c9f0c`。改动：
+  - 新增 `.github/workflows/native-runtime.yml`：仅 `workflow_dispatch`（输入
+    `publish` 默认 false，仅授权发布时使用）；`verify-c` 在 ubuntu-24.04 干净
+    `build-c` 配置 `KR_NATIVE_HOST=ON/KR_ENABLE_RUST=ON/KR_ENABLE_WGPU=ON/
+    KR_ENABLE_VULKAN=OFF/KR_RUST_SCHEDULER=ON/KR_RUST_LOOP=OFF`、Release、arm64-v8a、
+    android-28、`CMAKE_EXPORT_COMPILE_COMMANDS=ON`、链接 map、contracts.cmake，
+    核对 cache 实际 `USE_SDL3=OFF` 等，构建 `krkrsdl3 rust_contract pump_contract
+    audio_contract`，`package-native.sh` 出 `dist-c`，用同一库构建隔离
+    `NativeHost-debug.apk`，运行 `check-native.py --apk --map --expect-wgpu on` 与
+    负向拒绝自测，上传 artifact `native-arm64-single`（仅 `libkrkrsdl3.so`、
+    `SHA256SUMS`、`runtime.md`）；`redownload-verify` 在新 job 下载 artifact 并按
+    精确三项文件/单行校验/SHA-256/`check-native.py --dist-only` 复核；
+    `verify-d` 干净 `build-d` 配置 `KR_ENABLE_WGPU=OFF` 只构建校验 D 组且不上传/
+    不进入发布；`publish` 仅在 `inputs.publish==true && main` 且 `needs: [verify-c,
+    redownload-verify, verify-d]` 后执行（`contents: write`、`environment: release`，
+    下载后再次白名单+dist-only 复核，拒绝覆盖已存在 tag/Release，新标签
+    `native-arm64-<sha7>-<run>`，资产为白名单三项，不禁用/修改历史 Release）。
+    锁定 NDK 28.0.13004108、CMake 3.31.1、vcpkg `a1cae005...`、Rust 1.96.0
+    （rust-toolchain.toml）、Cubism 私有库固定提交 `6059fb5c...` + `sha256sum -c
+    SHA256SUMS`（`cubism-build` 环境 `CUBISM_DEPLOY_KEY`，不缓存/不上传私库）；
+    C/D vcpkg 二进制缓存目录与 key 分离（`.vcpkg-cache-c`/`.vcpkg-cache-d`）；actions
+    按既有 pinned SHA。
+  - `script/package-native.sh`：dist 打包前拒绝非白名单条目/符号链接，打包后复核
+    恰好 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三个普通文件；runtime.md 新增
+    `Platform:`、`Minimum:`（C API29+ wgpu / D API26+ 软件验证 / AAudio API26+）、
+    `Host constraints:`（仅加载 libkrkrsdl3.so、org.tvp.wgpu EngineOutput/
+    SoftwareOutput 与当前 org.tvp.nativehost.NativeEngineActivity JNI 桥、生产 TYN
+    桥未包含）、`Fallback:`（wgpu 默认、启动失败回退原生软件、无 GLES/GL/Vulkan/SDL
+    回退；D 仅软件）等字段。
+  - `script/check-native.py`：配置校验强制 `ANDROID_ABI=arm64-v8a`、
+    `KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`、`KR_ENABLE_VULKAN=OFF`、
+    `KR_ENABLE_RUST=ON`、`KR_RUST_SCHEDULER=ON`、Release，新增
+    `--expect-wgpu {on,off,any}`（默认 any，`--dist-only` 默认 on）；dist 精确三项
+    普通文件（拒绝符号链接/额外项）、`SHA256SUMS` 恰好一行仅 `libkrkrsdl3.so`、
+    runtime.md 全 marker 无本地路径；新增 `--dist-only --dist` 供下载后/发布前无
+    构建树复核。
+  - 新增 `script/test-native-guards.sh`：正向（build+dist 与 dist-only）通过后对
+    dist 临时副本注入 7 类篡改并断言 `check-native.py` 拒绝：extra-file、
+    old-sdl-library、wrong-hash、checksum-extra-entry、wrong-abi（非 AArch64 ELF +
+    重写合法哈希）、missing-runtime-marker、symlink。`tests/nativehost/README.md`
+    补 CI 单库流水线/负向自测说明。
+- 本地验证（S8 C/D 构建目录 + 04 测试宿主 APK，非干净目录）：
+  - `bash script/package-native.sh C /tmp/kr05-dist-c`（Build ID `18ee7c4f...`）、D
+    `/tmp/kr05-dist-d`（`d95b75fe...`）成功；`check-native.py --build C --dist
+    /tmp/kr05-dist-c --apk NativeHost-debug.apk --map C/libkrkrsdl3.so.map
+    --expect-wgpu on` 全 PASS（cmake/config、vcpkg 24 包无 SDL、compile_commands
+    318 项、build/link、link map 32,728,551 B、dist、apk 4 dex/2 assets、无 SDL）；
+    D `--expect-wgpu off` 全 PASS（compile_commands 317 项、map 24,242,881 B）；
+    `--dist-only` C PASS。
+  - `bash script/test-native-guards.sh C /tmp/kr05-dist-c --apk ... --map ...
+    --expect-wgpu on` 通过，打印 `REJECTED` 7 类与 `native package guard checks
+    passed`；Ruby YAML 解析 `yaml ok`；`.github/workflows/native-runtime.yml` 无
+    `package-tyn`/`libSDL3.so`/`tyn-runtime`/旧实验输入引用。
+  - `git diff --check` 通过。
+- 远端首轮运行与 artifact 身份：待下一提交记录（本轮先提交工作流/脚本，随后
+  push 并触发 `publish=false` 的 verify-only 运行，记录 run id、结论与下载复核实）。
+- 未测/风险：远端工作流首次执行依赖 runner 预接受 Android SDK 许可、JDK17
+  `/usr/lib/jvm/java-17-openjdk-amd64`、Gradle 下载与 Rust 1.96.0/vcpkg 拉取；
+  D 组仅构建与静态校验（未在 CI 运行设备测试）；正式 publish 未授权未触发。

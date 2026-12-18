@@ -1,0 +1,345 @@
+name: Native single-library runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new native single-library GitHub Release (only after explicit authorization)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NDK: 28.0.13004108
+  CMAKE: 3.31.1
+  VCPKG_REV: a1cae005c39be7b18ba319fced856b68d7276271
+
+jobs:
+  verify-c:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: cubism-build
+    timeout-minutes: 120
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache-c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Checkout private Cubism Core
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Weiss-UltimateSavior/krsdl3-live2d
+          ref: 6059fb5c2cbbe13a65295da09f4dbd49f7eb3c4b
+          path: .cubism-sdk
+          ssh-key: ${{ secrets.CUBISM_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Verify Cubism Core
+        working-directory: .cubism-sdk
+        run: sha256sum -c SHA256SUMS
+      - name: Fetch pinned presenter Rust dependencies
+        working-directory: rust/presenter
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target aarch64-linux-android
+      - name: Fetch pinned runtime Rust dependencies
+        working-directory: rust
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target aarch64-linux-android
+      - name: Install Android and host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build nasm yasm autoconf automake libtool pkg-config gperf openjdk-17-jdk-headless
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "cmake;$CMAKE" \
+            "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/$CMAKE/bin" >> "$GITHUB_PATH"
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x android/gradlew
+      - name: Bootstrap pinned vcpkg
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_REV"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Create vcpkg binary cache
+        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .vcpkg-cache-c
+          key: variant-c-arm64-${{ env.NDK }}-${{ env.VCPKG_REV }}-${{ hashFiles('vcpkg*.json', 'vcpkg/**') }}
+      - name: Configure clean C build (wgpu)
+        run: |
+          cmake -S . -B build-c -G Ninja \
+            -DANDROID=ON -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCUBISM_CORE_ROOT="$GITHUB_WORKSPACE/.cubism-sdk/CubismCore" \
+            -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_ENABLE_WGPU=ON \
+            -DKR_ENABLE_VULKAN=OFF -DKR_RUST_SCHEDULER=ON -DKR_RUST_LOOP=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-c/libkrkrsdl3.map" \
+            -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
+      - name: Verify C CMake cache
+        run: |
+          grep -Eq '^ANDROID_ABI:[^=]+=arm64-v8a$' build-c/CMakeCache.txt
+          for expected in \
+            'KR_NATIVE_HOST:BOOL=ON' \
+            'USE_SDL3:BOOL=OFF' \
+            'KR_ENABLE_RUST:BOOL=ON' \
+            'KR_ENABLE_WGPU:BOOL=ON' \
+            'KR_ENABLE_VULKAN:BOOL=OFF' \
+            'KR_RUST_SCHEDULER:BOOL=ON' \
+            'KR_RUST_LOOP:BOOL=OFF' \
+            'CMAKE_BUILD_TYPE:STRING=Release'; do
+            grep -Fxq "$expected" build-c/CMakeCache.txt || {
+              echo "missing $expected in build-c/CMakeCache.txt" >&2
+              exit 1
+            }
+          done
+      - name: Build C targets
+        run: cmake --build build-c --target krkrsdl3 rust_contract pump_contract audio_contract --parallel 4
+      - name: Package native single library
+        run: bash script/package-native.sh build-c dist-c
+      - name: Build isolated native host APK
+        run: |
+          mkdir -p ci/nativehost-libs/arm64-v8a
+          cp build-c/libkrkrsdl3.so ci/nativehost-libs/arm64-v8a/
+          NATIVE_HOST_LIBS="$GITHUB_WORKSPACE/ci/nativehost-libs" \
+            ./android/gradlew -p tests/nativehost/host assembleDebug --no-daemon
+          test -f tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk
+      - name: Check native single-library package
+        run: |
+          python3 script/check-native.py \
+            --build build-c \
+            --dist dist-c \
+            --apk tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk \
+            --map build-c/libkrkrsdl3.map \
+            --expect-wgpu on
+      - name: Negative guard self-test
+        run: |
+          bash script/test-native-guards.sh build-c dist-c \
+            --apk tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk \
+            --map build-c/libkrkrsdl3.map \
+            --expect-wgpu on
+      - name: Verify dist whitelist before upload
+        run: |
+          dir=dist-c
+          test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
+          test "$(find "$dir" -type f | wc -l)" -eq 3
+          test -z "$(find "$dir" -mindepth 1 ! -type f)"
+          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/SHA256SUMS"
+          test -f "$dir/runtime.md"
+          lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
+          test "$lines" -eq 1
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+            echo "SHA256SUMS contains unexpected entries" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-arm64-single
+          path: |
+            dist-c/libkrkrsdl3.so
+            dist-c/SHA256SUMS
+            dist-c/runtime.md
+          if-no-files-found: error
+
+  redownload-verify:
+    needs: verify-c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-arm64-single
+          path: downloaded
+      - name: Verify downloaded artifact whitelist
+        run: |
+          dir=downloaded
+          test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
+          test "$(find "$dir" -type f | wc -l)" -eq 3
+          test -z "$(find "$dir" -mindepth 1 ! -type f)"
+          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/SHA256SUMS"
+          test -f "$dir/runtime.md"
+          lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
+          test "$lines" -eq 1
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+            echo "SHA256SUMS contains unexpected entries" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c SHA256SUMS)
+      - name: Recheck downloaded artifact without build tree
+        run: python3 script/check-native.py --dist-only --dist downloaded --expect-wgpu on
+
+  verify-d:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: cubism-build
+    timeout-minutes: 120
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache-d
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Checkout private Cubism Core
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Weiss-UltimateSavior/krsdl3-live2d
+          ref: 6059fb5c2cbbe13a65295da09f4dbd49f7eb3c4b
+          path: .cubism-sdk
+          ssh-key: ${{ secrets.CUBISM_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Verify Cubism Core
+        working-directory: .cubism-sdk
+        run: sha256sum -c SHA256SUMS
+      - name: Fetch pinned presenter Rust dependencies
+        working-directory: rust/presenter
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target aarch64-linux-android
+      - name: Fetch pinned runtime Rust dependencies
+        working-directory: rust
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target aarch64-linux-android
+      - name: Install Android and host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build nasm yasm autoconf automake libtool pkg-config gperf openjdk-17-jdk-headless
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "cmake;$CMAKE" \
+            "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/$CMAKE/bin" >> "$GITHUB_PATH"
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x android/gradlew
+      - name: Bootstrap pinned vcpkg
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_REV"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Create vcpkg binary cache
+        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .vcpkg-cache-d
+          key: variant-d-arm64-${{ env.NDK }}-${{ env.VCPKG_REV }}-${{ hashFiles('vcpkg*.json', 'vcpkg/**') }}
+      - name: Configure clean D build (software only)
+        run: |
+          cmake -S . -B build-d -G Ninja \
+            -DANDROID=ON -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCUBISM_CORE_ROOT="$GITHUB_WORKSPACE/.cubism-sdk/CubismCore" \
+            -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_ENABLE_WGPU=OFF \
+            -DKR_ENABLE_VULKAN=OFF -DKR_RUST_SCHEDULER=ON -DKR_RUST_LOOP=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-d/libkrkrsdl3.map" \
+            -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
+      - name: Verify D CMake cache
+        run: |
+          grep -Eq '^ANDROID_ABI:[^=]+=arm64-v8a$' build-d/CMakeCache.txt
+          for expected in \
+            'KR_NATIVE_HOST:BOOL=ON' \
+            'USE_SDL3:BOOL=OFF' \
+            'KR_ENABLE_RUST:BOOL=ON' \
+            'KR_ENABLE_WGPU:BOOL=OFF' \
+            'KR_ENABLE_VULKAN:BOOL=OFF' \
+            'KR_RUST_SCHEDULER:BOOL=ON' \
+            'KR_RUST_LOOP:BOOL=OFF' \
+            'CMAKE_BUILD_TYPE:STRING=Release'; do
+            grep -Fxq "$expected" build-d/CMakeCache.txt || {
+              echo "missing $expected in build-d/CMakeCache.txt" >&2
+              exit 1
+            }
+          done
+      - name: Build D targets
+        run: cmake --build build-d --target krkrsdl3 rust_contract pump_contract audio_contract --parallel 4
+      - name: Package D validation library
+        run: bash script/package-native.sh build-d dist-d
+      - name: Check D validation package (not published)
+        run: |
+          python3 script/check-native.py \
+            --build build-d \
+            --dist dist-d \
+            --map build-d/libkrkrsdl3.map \
+            --expect-wgpu off
+
+  publish:
+    if: inputs.publish == true && github.ref == 'refs/heads/main'
+    needs: [verify-c, redownload-verify, verify-d]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-arm64-single
+          path: dist
+      - name: Verify release package whitelist
+        run: |
+          dir=dist
+          test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
+          test "$(find "$dir" -type f | wc -l)" -eq 3
+          test -z "$(find "$dir" -mindepth 1 ! -type f)"
+          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/SHA256SUMS"
+          test -f "$dir/runtime.md"
+          lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
+          test "$lines" -eq 1
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+            echo "SHA256SUMS contains unexpected entries" >&2
+            exit 1
+          fi
+          (cd "$dir" && sha256sum -c SHA256SUMS)
+      - name: Recheck release package without build tree
+        run: python3 script/check-native.py --dist-only --dist dist --expect-wgpu on
+      - name: Publish new native single-library release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          tag="native-arm64-${GITHUB_SHA:0:7}-${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $tag already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "tag $tag already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          # Release assets stay within the dist whitelist (runtime.md is also the notes).
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Android arm64-v8a native single library · ${tag#native-arm64-}" \
+            --notes-file runtime.md \
+            libkrkrsdl3.so SHA256SUMS runtime.md

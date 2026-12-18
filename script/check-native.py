@@ -2,6 +2,7 @@
 """S8 checks for the Android native host single-library package (no SDL).
 
 Usage: check-native.py --build BUILD --dist DIST [--apk APK] [--map MAP] [--bin NDK_BIN]
+       check-native.py --dist-only --dist DIST [--bin NDK_BIN] [--expect-wgpu on|off|any]
 The names krsdl3-android / krkrsdl3 / KRKRSDL3 legitimately contain "sdl3", so they
 are masked before searching for SDL references.
 """
@@ -78,23 +79,72 @@ def resolve_llvm_bin(explicit):
     return bin_dir
 
 
-def check_config(build):
+CACHE_EXPECTED = (
+    ("ANDROID_ABI", "arm64-v8a"),
+    ("KR_NATIVE_HOST", "ON"),
+    ("USE_SDL3", "OFF"),
+    ("KR_ENABLE_VULKAN", "OFF"),
+    ("KR_ENABLE_RUST", "ON"),
+    ("KR_RUST_SCHEDULER", "ON"),
+)
+DIST_WHITELIST = ("SHA256SUMS", "libkrkrsdl3.so", "runtime.md")
+RUNTIME_SUBSTRING_MARKERS = ("single library", "Build ID")
+RUNTIME_LINE_MARKERS = (
+    "Host-facing renderers:",
+    "Source:",
+    "Platform:",
+    "Minimum:",
+    "Host constraints:",
+    "Fallback:",
+    "Licenses:",
+)
+
+
+def parse_cmake_cache(text):
+    cache = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "//")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.split(":", 1)[0].strip()
+        if key:
+            cache[key] = value.strip()
+    return cache
+
+
+def check_config(build, expect_wgpu="any"):
     path = build / "CMakeCache.txt"
     if not path.is_file():
         fail(f"missing {path}")
     text = path.read_text(encoding="utf-8", errors="replace")
-    lines = {line.strip() for line in text.splitlines()}
-    for expected in ("KR_NATIVE_HOST:BOOL=ON", "USE_SDL3:BOOL=OFF",
-                     "KR_ENABLE_VULKAN:BOOL=OFF"):
-        if expected not in lines:
-            fail(f"CMakeCache.txt must contain {expected} (not a native-host build)")
-    cache = {}
-    for line in text.splitlines():
-        if "=" in line and not line.lstrip().startswith(("#", "//")):
-            key, value = line.split("=", 1)
-            cache[key.split(":", 1)[0].strip()] = value.strip()
-    wgpu = cache.get("KR_ENABLE_WGPU", "OFF") == "ON"
-    rust = cache.get("KR_ENABLE_RUST", "OFF") == "ON"
+    cache = parse_cmake_cache(text)
+    errors = []
+    for key, want in CACHE_EXPECTED:
+        actual = cache.get(key)
+        if actual != want:
+            if actual is None:
+                errors.append(f"{key} is missing (expected {want})")
+            else:
+                errors.append(f"{key}={actual!r} (expected {want})")
+    build_type = cache.get("CMAKE_BUILD_TYPE")
+    if build_type != "Release":
+        if build_type is None:
+            errors.append("CMAKE_BUILD_TYPE is missing (expected Release)")
+        else:
+            errors.append(f"CMAKE_BUILD_TYPE={build_type!r} (expected Release)")
+    if errors:
+        fail("CMakeCache.txt is not a Release arm64-v8a native-host build: "
+             + "; ".join(errors))
+    wgpu_value = cache.get("KR_ENABLE_WGPU", "OFF")
+    if wgpu_value not in ("ON", "OFF"):
+        fail(f"CMakeCache.txt: KR_ENABLE_WGPU must be ON or OFF, got {wgpu_value!r}")
+    wgpu = wgpu_value == "ON"
+    if expect_wgpu == "on" and not wgpu:
+        fail("CMakeCache.txt: KR_ENABLE_WGPU must be ON for the group C wgpu build, got OFF")
+    if expect_wgpu == "off" and wgpu:
+        fail("CMakeCache.txt: KR_ENABLE_WGPU must be OFF for the group D software-only build, got ON")
+    rust = cache.get("KR_ENABLE_RUST") == "ON"
     return text, wgpu, rust
 
 
@@ -329,47 +379,66 @@ def check_sym_file(llvm_bin, sym_path, rust_enabled):
 
 
 def check_dist_files(build, dist):
+    entries = list(dist.iterdir())
+    names = sorted(entry.name for entry in entries)
+    expected = sorted(DIST_WHITELIST)
+    unexpected = [name for name in names if name not in expected]
+    missing = [name for name in expected if name not in names]
+    if unexpected or missing:
+        details = []
+        if unexpected:
+            details.append("unexpected: " + ", ".join(unexpected))
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        fail("dist entries must be exactly " + ", ".join(DIST_WHITELIST)
+             + " (" + "; ".join(details) + ")")
+    for entry in entries:
+        if entry.is_symlink():
+            fail(f"dist entry must not be a symlink: {entry.name}")
+        if not entry.is_file():
+            fail(f"dist entry must be a regular file: {entry.name}")
+        if has_sdl_name(entry.name):
+            fail(f"dist contains SDL-named entry: {entry.name}")
     lib = dist / "libkrkrsdl3.so"
     sums = dist / "SHA256SUMS"
     runtime = dist / "runtime.md"
-    for path in (lib, sums, runtime):
-        if not path.is_file():
-            fail(f"missing dist file: {path}")
-    for entry in dist.iterdir():
-        if has_sdl_name(entry.name):
-            fail(f"dist contains SDL-named entry: {entry.name}")
-    entries = []
-    for line in sums.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        match = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
-        if not match:
-            fail(f"malformed SHA256SUMS line: {line}")
-        entries.append((match.group(1).lower(), match.group(2)))
-    if not entries:
-        fail("SHA256SUMS is empty")
-    names = [name for _, name in entries]
-    if names != ["libkrkrsdl3.so"]:
-        fail(f"SHA256SUMS must reference only libkrkrsdl3.so, got {names}")
-    if hashlib.sha256(lib.read_bytes()).hexdigest() != entries[0][0]:
+    lines = [line.strip() for line in
+             sums.read_text(encoding="utf-8", errors="replace").splitlines()]
+    if len(lines) != 1 or not lines[0]:
+        fail("SHA256SUMS must contain exactly one line for libkrkrsdl3.so, "
+             f"got {len(lines)} lines")
+    match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](libkrkrsdl3\.so)", lines[0])
+    if not match:
+        fail("malformed SHA256SUMS line (expected '<sha256>  libkrkrsdl3.so'): "
+             + lines[0])
+    if hashlib.sha256(lib.read_bytes()).hexdigest() != match.group(1).lower():
         fail("SHA256SUMS hash does not match libkrkrsdl3.so")
     runtime_text = runtime.read_text(encoding="utf-8", errors="replace")
-    for marker in ("single library", "Build ID", "Source:", "Licenses:"):
+    for marker in RUNTIME_SUBSTRING_MARKERS:
         if marker not in runtime_text:
             fail(f"runtime.md does not mention {marker!r}")
-    for path in (build, dist):
-        absolute = os.path.abspath(str(path))
-        if absolute not in ("/", "") and absolute in runtime_text:
-            fail(f"runtime.md leaks local path: {absolute}")
+    for marker in RUNTIME_LINE_MARKERS:
+        if not re.search(r"(?m)^" + re.escape(marker) + r"[ \t]*\S", runtime_text):
+            fail(f"runtime.md does not contain a non-empty {marker!r} line")
+    paths = [dist] if build is None else [build, dist]
+    for path in paths:
+        candidates = {os.path.abspath(str(path))}
+        try:
+            candidates.add(str(path.resolve()))
+        except OSError:
+            pass
+        for absolute in candidates:
+            if absolute not in ("/", "", ".") and absolute in runtime_text:
+                fail(f"runtime.md leaks local path: {absolute}")
     return lib
 
 
 def check_dist_elf(build, lib, wgpu, rust, llvm_bin):
     build_id, needed = check_elf_and_symbols(llvm_bin, lib, wgpu)
-    sym = build / "libkrkrsdl3.so.sym"
-    if sym.is_file():
-        check_sym_file(llvm_bin, sym, rust)
+    if build is not None:
+        sym = build / "libkrkrsdl3.so.sym"
+        if sym.is_file():
+            check_sym_file(llvm_bin, sym, rust)
     return build_id, needed
 
 
@@ -426,19 +495,44 @@ def check_apk(apk_path, wgpu, llvm_bin):
 def main():
     parser = argparse.ArgumentParser(
         description="Check that an S8 native single-library package has no SDL dependency")
-    parser.add_argument("--build", required=True, help="native host CMake build directory")
+    parser.add_argument("--build", help="native host CMake build directory (required unless --dist-only)")
     parser.add_argument("--dist", required=True, help="packaged dist directory")
     parser.add_argument("--apk", help="optional native host APK to inspect")
     parser.add_argument("--map", help="optional linker map file to inspect")
     parser.add_argument("--bin", dest="llvm_bin", help="NDK LLVM bin directory")
+    parser.add_argument("--dist-only", action="store_true",
+                        help="only verify the dist package (exact whitelist, SHA256SUMS, runtime.md, "
+                             "ELF/JNI); requires --dist and skips build tree checks")
+    parser.add_argument("--expect-wgpu", choices=("on", "off", "any"), default=None,
+                        help="expected KR_ENABLE_WGPU variant (default: any; on with --dist-only)")
     args = parser.parse_args()
-    build, dist = Path(args.build), Path(args.dist)
+    if not args.dist_only and not args.build:
+        parser.error("--build is required unless --dist-only is used")
+    expect_wgpu = args.expect_wgpu or ("on" if args.dist_only else "any")
+    dist = Path(args.dist)
     try:
-        if not build.is_dir():
-            fail(f"build directory not found: {build}")
         if not dist.is_dir():
             fail(f"dist directory not found: {dist}")
-        cache_text, wgpu, rust = check_config(build)
+        if args.dist_only:
+            # No build tree is available: the default expectation is the C group
+            # (wgpu) artifact; rust is treated as enabled but .sym cannot be read.
+            wgpu = expect_wgpu != "off"
+            rust = True
+            dist_lib = check_dist_files(None, dist)
+            print("PASS dist whitelist (libkrkrsdl3.so, SHA256SUMS, runtime.md; no SDL)")
+            llvm_bin = resolve_llvm_bin(args.llvm_bin)
+            build_id, needed = check_dist_elf(None, dist_lib, wgpu, rust, llvm_bin)
+            print(f"PASS dist ({build_id}, {len(needed)} NEEDED, "
+                  "exact whitelist/SHA256SUMS/runtime.md ok, no SDL)")
+            if args.apk:
+                dex_count, asset_count = check_apk(args.apk, wgpu, llvm_bin)
+                print(f"PASS apk ({dex_count} dex, {asset_count} assets entries, no SDL)")
+            print("native no-SDL checks passed")
+            return 0
+        build = Path(args.build)
+        if not build.is_dir():
+            fail(f"build directory not found: {build}")
+        cache_text, wgpu, rust = check_config(build, expect_wgpu)
         print(f"PASS cmake/config (native host, USE_SDL3=OFF, "
               f"wgpu={'ON' if wgpu else 'OFF'}, rust={'ON' if rust else 'OFF'})")
         packages = check_vcpkg(build)
