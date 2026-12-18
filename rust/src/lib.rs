@@ -4,14 +4,16 @@ mod clock;
 #[cfg(feature = "scheduler")]
 mod event;
 #[cfg(feature = "scheduler")]
-mod session;
-#[cfg(feature = "scheduler")]
 mod ffi;
-
-// Scheduler ABI. Session ownership lives in `session`/`ffi`; the older R3
-// probe and dispatch exports remain for A/B contract comparison.
 #[cfg(feature = "scheduler")]
-mod scheduler {
+mod scheduler;
+#[cfg(feature = "scheduler")]
+mod session;
+
+// Older R3 probe and dispatch exports remain for A/B contract comparison.
+// The new frame scheduler lives in `scheduler.rs`.
+#[cfg(feature = "scheduler")]
+mod r3_dispatch {
     const ABI_VERSION: u32 = 1;
 
     #[unsafe(no_mangle)]

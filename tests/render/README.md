@@ -221,3 +221,44 @@ cmake --build "$BUILD_B" --target krkrsdl3 rust_contract
 拒绝与跨线程 post 文本副本、队列先于当前事件、Close 计数与 tick 顺序、回调内
 重入 post/stop/quit 及失败后 stale 语义；进程退出码应为 0。由于单会话约束，
 每个进程只运行一次该契约程序。
+
+## S3 Rust 帧调度契约
+
+B 组默认使用 Rust 帧调度（`-DKR_RUST_SCHEDULER=ON`，仅 `KR_ENABLE_RUST=ON` 的
+arm64 构建生效）。Rust `scheduler.rs` 独立决定每轮推进、等待、呈现/保活、重试
+（前两次 16 ms、之后 500 ms、最多 9 次）、输出代际重置、无窗口与致命失败，并记录
+执行原因、推进耗时与事件排队延迟；`ffi.rs` 导出独立编号的调度 ABI v1
+（`kr_sched_abi_version()==1`，沿用会话 id、owner 校验与 `KR_SESSION_ERR_*` 错误
+码），结构均带 `size` 且 32/64 位偏移一致。`cpp/environ/common/PlatformPump.h`
+定义不暴露 SDL 类型的 poll/wait/wake/quit-peek/单调时钟接口，`sdl3/sdl3_pump.cpp`
+用 `SDL_PollEvent`、`SDL_WaitEventTimeout` 和注册的 SDL 用户事件实现跨线程唤醒，
+并过滤 TERMINATING（调用 `RequestSessionStop`）。`HostTick`/`HostEvent` 统一
+`SDL_App*` 回调、`StartEngine` 首次迭代、`TVPDrawSceneOnce` 和 Rust 主动循环的
+入口；`CancelDialogWait` 通过平台泵检查待处理 QUIT。
+
+在调度构建中，C++ 约每 1000 ms 输出一行稳定字段的汇总日志：
+
+```text
+KRSched rounds=<n> presents=<n> retries=<n> advance_us=<n> queue_us=<n> reason=<name> wait_ms=<n> next_deadline_ms=<n>
+```
+
+`advance_us` 为窗口内最近一次 `Application::Run()` 耗时（微秒），`queue_us` 为累计
+最大事件排队延迟，`wait_ms` 为当前有界等待上限（≤16 ms），`next_deadline_ms` 为
+最近期限的绝对毫秒值，`reason` 为最近决策/上报原因名（如 `Advance`、
+`KeepAliveSkip`、`RequestedPresent`、`Background`、`RetryWait`、`NoWindow`、
+`Fatal`），`retries` 为累计失败呈现上报次数。现有 `KR wgpu submitted generation`、
+`GLRender present`、`SWRender present` 与恢复日志的数量语义保持不变。
+
+`-DKR_RUST_SCHEDULER=OFF` 回退 S2 单步：Rust 会话与旧队列保留，`TickEngine` 走原
+C++ 单步行为。`-DKR_RUST_LOOP=ON` 启用独立 SDL 变体（默认 OFF，要求 arm64
+`KR_ENABLE_RUST=ON` 且 `KR_RUST_SCHEDULER=ON`，否则配置失败）：不编译
+`SDL_AppInit/AppEvent/AppIterate/AppQuit`，经普通 `SDL3/SDL_main.h` 导出
+`SDL_main`，由 Rust 调度驱动的平台事件泵循环运行，并在每次等待后调用单次
+`HostTick()`；与回调模式编译期互斥，`contracts.cmake` 在该变体跳过依赖
+`SDL_App*` 的 `session_contract`，其余契约目标继续生成。`rust_contract` 新增 S3
+断言：ABI 版本与结构布局、非法/过期/非 owner 拒绝、`enter` 优先级（输出失败、
+终止、呈现中、后台、GL 丢失、尺寸无效、推进）、`present` 请求/首次/500 ms 保活
+边界（499/500）、generation 重置、重试 16/16/500… 第 9 次失败与首次警告、
+`report_presented` 恢复计数、无窗口不计失败、致命失败、推进/等待统计、
+`next_wait_ms` 上限与停止归零，以及销毁后的 stale 错误码。设备端
+`scheduler.py` 用例见[会话宿主说明](../session/README.md#s3-rust-帧调度与独立循环)。

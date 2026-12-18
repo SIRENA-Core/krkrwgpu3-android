@@ -216,6 +216,13 @@ def run_case(serial, case):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 pass
             if "Render backend initialized:" in logs or time.monotonic() >= deadline:
+                if "Render backend initialized:" in logs:
+                    # Let host binding/attach Java logs settle before the final snapshot.
+                    time.sleep(0.15)
+                    try:
+                        logs = read_logs(serial, pid)
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                        pass
                 break
             time.sleep(POLL_INTERVAL)
     except subprocess.TimeoutExpired:

@@ -145,6 +145,14 @@ endif()
 if(KR_RUST_ACTIVE)
     set_property(SOURCE cpp/environ/sdl3/EngineSession.cpp cpp/environ/sdl3/sdl3_entry.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS KR_ENABLE_RUST=1)
+    if(KR_RUST_SCHEDULER_ACTIVE)
+        set_property(SOURCE cpp/environ/sdl3/EngineSession.cpp cpp/environ/sdl3/sdl3_entry.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS KR_RUST_SCHEDULER=1)
+    endif()
+    if(KR_RUST_LOOP)
+        set_property(SOURCE cpp/environ/sdl3/EngineSession.cpp cpp/environ/sdl3/sdl3_entry.cpp
+            APPEND PROPERTY COMPILE_DEFINITIONS KR_RUST_LOOP=1)
+    endif()
     add_executable(rust_contract EXCLUDE_FROM_ALL tests/render/rust_contract.cpp)
     target_include_directories(rust_contract PRIVATE cpp/environ)
     if(KR_WGPU_ACTIVE)

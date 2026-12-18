@@ -252,3 +252,46 @@ clang++ -std=c++17 -pthread -Icpp/environ tests/session/protocol_contract.cpp -o
 `sdl3/SurfaceGate.h`；`tests/session/session_contract.cpp` 改为包含
 `common/EngineSession.h` 与 `common/SessionWait.h`，SDL 适配器的早退、重复启动、
 TVPBreathe 与清理断言保持不变。
+
+## S3 Rust 帧调度与独立循环
+
+B 组默认启用 Rust 帧调度（`-DKR_RUST_SCHEDULER=ON`，仅 `KR_ENABLE_RUST=ON` 的
+arm64 构建生效）。每轮由 Rust 根据停止、终止、呈现中、后台、重试等待、GL 上下文
+丢失、尺寸无效等标志决定推进、等待或失败，并管理 `present`/500 ms 保活、首次两次
+16 ms 后 500 ms 最多 9 次的重试、输出代际重置、无窗口与致命失败区分以及推进/排队
+统计；C++ 只执行窗口、引擎与后端调用。`-DKR_RUST_SCHEDULER=OFF` 回退 S2 单步：
+Rust 会话仍存在，但 `TickEngine` 使用原 C++ 计数与延迟逻辑。
+
+独立 SDL 变体使用单独 CMake 目录并开启 `-DKR_RUST_LOOP=ON`（要求 arm64
+`KR_ENABLE_RUST=ON` 且 `KR_RUST_SCHEDULER=ON`，默认关闭）。该变体不编译
+`SDL_AppInit/AppEvent/AppIterate/AppQuit`，由 `EngineSession.cpp` 经普通
+`SDL3/SDL_main.h` 导出 `SDL_main`，以 Rust 决策驱动平台泵循环：轮询/等待平台事件
+或内部推入的 SDL 用户唤醒事件，处理 TERMINATING/Close 后进入 `HostTick()`，并用
+`kr_sched_next_wait_ms` 决定有界等待（停止时为 0）。`TVPDrawSceneOnce`、
+`CancelDialogWait` 和 `StartEngine` 首次迭代走同一 `HostTick`/`HostEvent` 与平台
+泵路径；`contracts.cmake` 在该变体不生成依赖 `SDL_App*` 的 `session_contract`，
+其余目标（`krkrsdl3`、`renderer_contract`、`rust_contract`、`stage_contract`）
+保持。打包与宿主装配步骤与 S2 相同，但在独立构建目录重新打包两库并重装测试宿主，
+不得在回调包与 loop 包之间混装 `libkrkrsdl3.so`/`libSDL3.so`。之后可在该包上执行
+`wgpu.py`、`renderer_args.py`、`dialogs.py`、`startup.py`、`scheduler.py` 与
+`baseline_metrics.py` 回归，日志标记保持一致。
+
+在上述独立测试包（回调或 loop 变体，渲染器 wgpu）上执行：
+
+```sh
+python3 -B tests/session/scheduler.py --isolated
+```
+
+脚本只输出摘要、失败退出非零，结束时 force-stop 测试包。依次检查：启动动画场景
+并等待首帧日志；抓取至少两行 `KRSched` 汇总，要求 `rounds` 与 `presents` 增长，
+每行稳定包含 `KRSched rounds= presents= retries= advance_us= queue_us= reason=
+wait_ms= next_deadline_ms=` 字段；按 Home 1.2 s 后 `--activity-single-top` 恢复，
+要求同一 pid、`Startup script ended.` 仅一次、出现 generation 2 且 `KRSched` 继续；
+以 `--ez destroy true` 启动后在约 0.3–0.5 s 按 Home，约 4 s 后核对 `onPause()`、
+`onDestroy()` 与 `KRKRSDL3 quit successfully!` 各一次（后台停止，Android 16 可缓存
+进程，不要求 pid 消失）；最后启动启动期 `showModal()` 且 `destroy=true` 的场景，
+核对嵌套期间退出正常并完成清理。`KRSched` 的 `advance_us` 为窗口内最近一次推进
+耗时，`queue_us` 为累计最大事件排队延迟，`wait_ms` 为当前有界等待上限，
+`next_deadline_ms` 为绝对单调时钟毫秒，`reason` 为最近决策/上报原因名，
+`retries` 为累计失败呈现上报次数。Rust 调度契约另见
+[渲染契约说明](../render/README.md#s3-rust-帧调度契约)。

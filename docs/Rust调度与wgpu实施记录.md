@@ -1012,3 +1012,109 @@ C++ 会话。主机单测、设备契约与 A/B 会话脚本结果一致，清�
   过渡期唤醒；`TVPDrawSceneOnce`/`CancelDialogWait`/首次迭代共用决策，记录每轮
   原因/延迟/耗时/呈现/下一期限，保持两次短间隔后 500 ms 最多 9 次重试并区分无窗口
   与提交失败；通过 §3 重入、后台停止、丢唤醒压力测试，失败切回 S2 单步模式。
+
+## S3 · 2026-12-18 · Rust 帧调度与独立驱动循环
+
+结论：B 组默认回调模式中 Rust 帧调度器独立决定推进、呈现/保活跳过、等待、重试与
+终止；独立 `KR_RUST_LOOP` 变体由 Rust 主动事件泵循环运行（无 SDL_App* 回调符号），
+A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输出契约、A/B/loop 三组
+真机回归与基线指标通过，S3 出口项满足。
+
+- 基线 `2f07087`。新增 `rust/src/scheduler.rs`（`Scheduler`：`plan_enter` 按
+  output_failed→terminate→presenting→background→retry 等待→GL 丢失→尺寸无效→
+  advance 的优先级；`plan_present` 的 requested/surface_ready/首次/500 ms 保活；
+  重试 16/16/500 ms、第 9 次失败、首失败警告、generation 变化重置；`no_window`
+  不计失败、`fatal`；推进耗时与排队延迟统计、下一期限、`next_wait_ms`；可替换
+  `ManualClock`/`SystemClock`）。`session.rs` 持有 `Mutex<Scheduler>` 并在 drain 记录
+  排队延迟、停止时收敛等待；`ffi.rs` 导出独立编号 `KR_SCHED_ABI_VERSION=1` 的
+  `kr_sched_abi_version/enter/present/note_generation/report_presented/report_retry/
+  report_no_window/report_fatal/note_advance/note_wait/get_stats/next_wait_ms`
+  （带 size/owner/stale/invalid 校验；`RustBridge.h` 结构偏移/sizeof 与 Rust 测试
+  双向断言）。`cpp/wgpu.cmake`/`rust.cmake` 加入 `scheduler.rs` 依赖。
+- C++ 接入：新增 `cpp/environ/common/PlatformPump.h`（中性 `PollEvent/WaitEvent/
+  Wake/QuitPending/NowNs/InitializePump/ShutdownPump`）与 `sdl3/sdl3_pump.{h,cpp}`
+  （`SDL_Event→EngineEvent` 转换、Poll、TERMINATING 过滤、`QuitPending` 与 Wake）。
+  `sdl3_entry.cpp` 在 `KR_ENABLE_RUST && KR_RUST_SCHEDULER` 下按计划执行：进入决策
+  （Fail/Terminate/Wait/Advance 与 request_present）、Run 计时上报、wgpu/GL/software
+  呈现决策与 wgpu/GL/software/Vulkan 提交结果上报（`-2`/无窗口、0/重试、<0/致命，
+  保持原日志与恢复提示）、~1 秒 `KRSched rounds= presents= retries= advance_us=
+  queue_us= reason= wait_ms= next_deadline_ms=` 汇总（`advance_us` 为累计最大推进
+  耗时，`queue_us` 为最大排队延迟）。`EngineSession.cpp`/`common/EngineSession.h`
+  增 `HostTick()`/`HostEvent()` 供 `SDL_AppIterate`、`SDL_AppEvent`、启动首次迭代
+  与 `TVPDrawSceneOnce` 共用；`CancelDialogWait` 经 `platform::QuitPending()`。
+  CMake 选项 `KR_RUST_SCHEDULER`（默认 ON，`-DKR_RUST_SCHEDULER=OFF` 回退 S2 单步）
+  与 `KR_RUST_LOOP`（默认 OFF，要求 Rust 调度激活；`contracts.cmake` 在该变体下跳过
+  `session_contract`）。`KR_RUST_LOOP` 不定义 SDL_AppInit/Event/Iterate/Quit，以普通
+  `SDL3/SDL_main.h` 导出 `SDL_main`，在 `main()` 中创建/启动 Rust 会话后循环：
+  平台 Poll→事件处理、`HostTick`、按 `kr_sched_next_wait_ms`（有界）`WaitEvent`，
+  停止由 `RequestSessionStop` 调 `Wake` 立即打断；旧回调与主动泵编译期互斥。
+- 主会话验收修正（随阶段提交）：① `KRSched` 的 `advance_us` 从最近一轮改为累计最大
+  值（避免静态轮 `Run()` 亚微秒显示 0，使推进耗时真实可观测）；② `scheduler.py`
+  `start()` 捕获启动瞬间 `pidof` 非 0（进程尚未出现）并在后台停止用例等 READY 后
+  再按 Home；③ loop 变体首次实测静态 CPU 100.8%：定位为 Android SDL3
+  `SDL_WaitEventTimeout(1 ms)` 在 SDLThread 忙轮询；改为条件变量+有界超时等待，
+  `Wake()` 立即打断，平台事件由循环每轮/超时后 Poll 收取（静态 1 ms、上限 16 ms，
+  保持有界轮询，未把 500 ms 保活当时钟），修正后 loop 静态 CPU 3.36%，P95 回到
+  49.94 ms；④ `renderer_args.py` 命中后端初始化后再短暂等待重读日志，避免偶发漏读
+  宿主 attach Java 日志。
+- 主机检查：`cargo test --features scheduler --locked --target-dir /tmp/s3-cargo` 46
+  项通过（调度全策略/边界/重试序列/generation 重置/无窗口/统计/时钟，会话嵌套 tick
+  与事件、drain 排队延迟、停止收敛、并发 post/stop/调度访问）；`cargo +stable clippy
+  --features scheduler --locked -- -D warnings` 通过；`protocol_contract` 与
+  `output_contract`（ASan/UBSan）通过；`git diff --check` 通过。`rust_contract.cpp`
+  扩展 S3 契约（调度 ABI/布局、enter 优先级、present 保活边界、generation 重置、
+  retry 16/16/500/9 与 first_warning、recovered、no_window、stats/next_wait、stale），
+  设备 B/loop 退出 0。
+- 构建与身份（Release arm64-v8a，独立目录；loop 为 `KR_RUST_LOOP=ON` 新目录）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A 回退基线（C++ 调度） | 32,494,856 | `ca400a94c18d63ae4a6cf71c5dfcbb99bf5bf219` | `9a8f4d4945b79da7faa6dd921dc9d0667ccab04ac63140d26fefe771c56b06a1` |
+| B 回调 + Rust 调度 | 32,516,936 | `0bb748a1783ac93a2bac54804666eb9026a64517` | `2fd67cd88e659f75ece723abf2ddea8dd64c1d59ea5916f908fec701f0b5b25e` |
+| B loop（Rust 驱动循环） | 32,515,128 | `a7a2fefbf95b2e7dc5c0cd17f76d769d7d07aa1d` | `347831589f5b8ebe9c55b7ebf4381d5cf2e47c972ae3a1b52fec967fd536ceb4` |
+
+  SDL3 同 S0（`5d5d97c2…` / `79a1d818…`）。`package-tyn.sh` 三组校验通过；符号核对：
+  默认 B 导出 `SDL_AppInit/Event/Iterate/Quit` 与 `SDL_main`，loop 变体仅导出
+  `SDL_main` 与 `EngineOutput` JNI（无 `SDL_App*`），`kr_session_*`/`kr_sched_*` 为
+  隐藏本地符号；`tests/render/contracts.cmake` 在 loop 下跳过 `session_contract`。
+- 设备（TB375FC，Android 16，arm64，wgpu）：
+  - 契约：A/B 默认 `renderer_contract`/`session_contract` 与 B `rust_contract` 退出 0；
+    loop 变体 `renderer_contract`/`rust_contract` 退出 0；驱动/后端均为
+    `Render backend initialized: wgpu`、`KR wgpu ready: Vulkan`。
+  - 回归：A/B 回调与 loop 三组的 `wgpu.py --isolated`（触摸、静态 Home 三代恢复、
+    纯黑、默认 wgpu、无输出回退 software）通过；`renderer_args.py` 30/30 通过；
+    `dialogs.py`（输入确认/取消、消息框按钮、F1 两层菜单）与 `startup.py`（无窗口、
+    模态中销毁）通过；B 回调与 loop 的 `scheduler.py` 通过（≥2 条 `KRSched` 且
+    rounds/presents 增长、advance_us/next_deadline_ms 非零；Home→同进程 generation 2
+    且脚本只启动一次；后台 `finish` 后 onPause/onDestroy/quit 各一次；模态启动期销毁
+    退栈）。首轮偶发：B 首次 `dialogs.py` 未命中 `R2-BUTTON`，A 首次
+    `renderer_args.py` 漏读 attach 日志，均在重跑/修正日志采样后稳定通过，无确定性
+    产品失败。
+  - `baseline_metrics.py --isolated` 对比（中位数）：
+
+| 指标 | A（C++ 调度） | B 回调+Rust 调度 | B loop |
+| --- | ---: | ---: | ---: |
+| 冷启动 `am` TotalTime / 启动→首次呈现 ms | 293 / 1499 | 293 / 1471 | 293 / 1496 |
+| 静态 CPU / 线程 / PSS | 2.77% / 37 / 240.23 MB | 2.77% / 37 / 240.25 MB | 3.36% / 37 / 240.47 MB |
+| 输入→新呈现 Host ms（含 adb 往返） | 168.9 | 159.6 | 164.9 |
+| 60 s 动画帧数 / >100 ms / P50 / P95 ms | 1822 / 0 / 33.32 / 49.85 | 1819 / 0 / 33.32 / 49.94 | 1820 / 0 / 33.32 / 49.94 |
+| Home 恢复 10 次 `am` / generation 日志 ms | 46.0 / 133.0 | 44.5 / 122.5 | 43.5 / 122.5 |
+| 退出 onPause→quit / quit→main 返回 ms | 45 / 3 | 47 / 3 | 48 / 3 |
+
+  Home 恢复三组均同一 pid、`Startup script ended.` 一次、generation 2..11 各一次、
+  `dark=0`；退出不等待 pid 消失（Android 16 缓存进程），均 force-stop 清理。三组
+  基线在噪声内一致，A 组行为未变。
+- 未执行与风险：未在设备做上传/呈现故障注入（`KR_TEST_WGPU_RETRY`/`RENDER_FAULT`
+  属后续回归，重试/失败策略由 46 项 Rust 测试与 `rust_contract` 覆盖）；未跑 G2 游戏、
+  混淆宿主、v7a/API<29；`KR_ENABLE_VULKAN` 实验分支未构建复测；loop 平台等待目前为
+  有界条件变量等待+每轮 Poll（若 SDL3 Android `SDL_WaitEventTimeout` 后续修复可再
+  评估事件阻塞等待，S4 原生宿主改用独立 poll/wait/wake）；每轮 `KRSched` 汇总为
+  1 秒窗口、静态场景每秒一条日志。
+- S4 准入：独立 Android 原生宿主（API 29+、arm64），复用 `OutputLayer` 子图层策略，
+  UI 回调先注册、native 初始化与 Surface 任意先后；自管 JavaVM、全局引用、
+  AssetManager、类加载与线程附加/脱离；宿主销毁后拒绝旧请求，Activity 引用按代际
+  释放；输入框/菜单/文件选择/消息框改请求编号且确认/取消/销毁只完成一次；触摸
+  单指/多指/取消、黑边、旋转与物理像素映射、返回/实体键/IME 组合文本与删除、中日文
+  输入；停用旧 SDL 输入通道；C 组无 SDLActivity/SDLThread/SDL 窗口驱动即可运行完整
+  脚本、弹窗并安全退出（残留 SDL 服务逐项列明，若服务仍要求 SDLActivity 先替换），
+  失败回 B。

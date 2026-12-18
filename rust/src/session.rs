@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::clock::Clock;
 use crate::event::{EngineEvent, EventType, KrEngineEvent};
+use crate::scheduler::{Scheduler, queue_delay_ns};
 
 pub const CONTINUE: i32 = 0;
 pub const SUCCESS: i32 = 1;
@@ -61,6 +62,7 @@ pub struct Session {
     owner: ThreadId,
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
+    scheduler: Mutex<Scheduler>,
     changed: Condvar,
     destroyed: AtomicBool,
 }
@@ -88,6 +90,7 @@ impl Session {
                 wake_seq: 0,
                 stopped_at_ns: 0,
             }),
+            scheduler: Mutex::new(Scheduler::new()),
             changed: Condvar::new(),
             destroyed: AtomicBool::new(false),
         }
@@ -103,6 +106,25 @@ impl Session {
 
     pub fn is_destroyed(&self) -> bool {
         self.destroyed.load(Ordering::Acquire)
+    }
+
+    /// Run a short scheduler operation under its own lock. The lock is never
+    /// held while invoking C++ callbacks or while holding the state lock.
+    pub fn with_scheduler<R>(&self, f: impl FnOnce(&mut Scheduler) -> R) -> R {
+        let mut scheduler = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        f(&mut scheduler)
+    }
+
+    /// Bounded wait for the active loop. A stopping session reports zero so
+    /// the loop observes the terminal state immediately.
+    pub fn next_wait_ms(&self) -> i32 {
+        if self.stopping() {
+            return 0;
+        }
+        self.with_scheduler(|scheduler| scheduler.next_wait_ms() as i32)
     }
 
     pub fn stopping(&self) -> bool {
@@ -257,14 +279,18 @@ impl Session {
     }
 
     pub fn request_stop(&self) {
-        let mut state = self.lock_state();
-        if state.destroyed || state.stopping {
-            return;
-        }
-        state.stopping = true;
-        state.stopped_at_ns = self.clock.now_ns();
-        state.wake_seq = state.wake_seq.wrapping_add(1);
-        self.changed.notify_all();
+        let stopped_at_ns = {
+            let mut state = self.lock_state();
+            if state.destroyed || state.stopping {
+                return;
+            }
+            state.stopping = true;
+            state.stopped_at_ns = self.clock.now_ns();
+            state.wake_seq = state.wake_seq.wrapping_add(1);
+            self.changed.notify_all();
+            state.stopped_at_ns
+        };
+        self.with_scheduler(|scheduler| scheduler.note_stop(stopped_at_ns));
     }
 
     pub fn quit(&self) {
@@ -332,6 +358,8 @@ impl Session {
                 }
                 (event, state.callbacks)
             };
+            let delay_ns = queue_delay_ns(self.clock.now_ns(), event.timestamp_ns);
+            self.with_scheduler(|scheduler| scheduler.note_queue_delay(delay_ns));
             let Some(cb) = callbacks else {
                 return FAILURE;
             };

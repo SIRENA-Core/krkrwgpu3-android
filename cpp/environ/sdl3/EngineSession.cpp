@@ -1,8 +1,12 @@
+#if !defined(KR_RUST_LOOP)
 #define SDL_MAIN_USE_CALLBACKS
+#endif
 #include "common/EngineEvent.h"
 #include "common/EngineSession.h"
+#include "common/PlatformPump.h"
 #include "common/SessionWait.h"
 #include "RustBridge.h"
+#include "sdl3_pump.h"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_log.h>
@@ -19,113 +23,27 @@
 #include <string>
 #include <thread>
 
+#if defined(KR_RUST_LOOP) && (!defined(KR_ENABLE_RUST) || !defined(KR_RUST_SCHEDULER))
+#error "KR_RUST_LOOP requires KR_ENABLE_RUST and KR_RUST_SCHEDULER"
+#endif
+
+#if !defined(KR_RUST_LOOP)
 static_assert(static_cast<int>(krkrsdl3::EngineResult::Continue) ==
-              static_cast<int>(SDL_APP_CONTINUE) &&
+                  static_cast<int>(SDL_APP_CONTINUE) &&
               static_cast<int>(krkrsdl3::EngineResult::Success) ==
-              static_cast<int>(SDL_APP_SUCCESS) &&
+                  static_cast<int>(SDL_APP_SUCCESS) &&
               static_cast<int>(krkrsdl3::EngineResult::Failure) ==
-              static_cast<int>(SDL_APP_FAILURE));
+                  static_cast<int>(SDL_APP_FAILURE));
+#endif
 
 namespace
 {
+#if !defined(KR_RUST_LOOP)
 SDL_AppResult ToSdl(krkrsdl3::EngineResult result)
 {
     return static_cast<SDL_AppResult>(result);
 }
-
-krkrsdl3::EngineEvent TranslateEvent(const SDL_Event& event)
-{
-    krkrsdl3::EngineEvent out;
-    switch (event.type)
-    {
-        case SDL_EVENT_QUIT:
-            out.type = krkrsdl3::EventType::Close;
-            out.timestampNs = event.quit.timestamp;
-            break;
-        case SDL_EVENT_KEY_DOWN:
-            out.type = krkrsdl3::EventType::KeyDown;
-            out.timestampNs = event.key.timestamp;
-            out.keycode = static_cast<int>(event.key.key);
-            out.scancode = static_cast<int>(event.key.scancode);
-            out.mod = static_cast<int>(event.key.mod);
-            break;
-        case SDL_EVENT_KEY_UP:
-            out.type = krkrsdl3::EventType::KeyUp;
-            out.timestampNs = event.key.timestamp;
-            out.keycode = static_cast<int>(event.key.key);
-            out.scancode = static_cast<int>(event.key.scancode);
-            out.mod = static_cast<int>(event.key.mod);
-            break;
-        case SDL_EVENT_TEXT_INPUT:
-            out.type = krkrsdl3::EventType::TextInput;
-            out.timestampNs = event.text.timestamp;
-            out.text = event.text.text ? event.text.text : "";
-            break;
-        case SDL_EVENT_FINGER_DOWN:
-        case SDL_EVENT_FINGER_UP:
-        case SDL_EVENT_FINGER_MOTION:
-        case SDL_EVENT_FINGER_CANCELED:
-            if (event.type == SDL_EVENT_FINGER_DOWN)
-            {
-                out.type = krkrsdl3::EventType::PointerDown;
-                out.phase = krkrsdl3::InputPhase::Down;
-            }
-            else if (event.type == SDL_EVENT_FINGER_UP)
-            {
-                out.type = krkrsdl3::EventType::PointerUp;
-                out.phase = krkrsdl3::InputPhase::Up;
-            }
-            else if (event.type == SDL_EVENT_FINGER_MOTION)
-            {
-                out.type = krkrsdl3::EventType::PointerMove;
-                out.phase = krkrsdl3::InputPhase::Move;
-            }
-            else
-            {
-                out.type = krkrsdl3::EventType::PointerCancel;
-                out.phase = krkrsdl3::InputPhase::Cancel;
-            }
-            out.timestampNs = event.tfinger.timestamp;
-            out.deviceId = static_cast<uint32_t>(event.tfinger.touchID);
-            out.pointerId = static_cast<uint32_t>(event.tfinger.fingerID);
-            out.space = krkrsdl3::CoordinateSpace::Normalized;
-            out.x = event.tfinger.x;
-            out.y = event.tfinger.y;
-            break;
-        case SDL_EVENT_WINDOW_RESIZED:
-            out.type = krkrsdl3::EventType::Resize;
-            out.timestampNs = event.window.timestamp;
-            out.logicalW = event.window.data1;
-            out.logicalH = event.window.data2;
-            break;
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-            out.type = krkrsdl3::EventType::Resize;
-            out.timestampNs = event.window.timestamp;
-            out.pixelsW = event.window.data1;
-            out.pixelsH = event.window.data2;
-            break;
-        case SDL_EVENT_WILL_ENTER_BACKGROUND:
-            out.type = krkrsdl3::EventType::EnterBackground;
-            out.timestampNs = event.window.timestamp;
-            break;
-        case SDL_EVENT_DID_ENTER_FOREGROUND:
-            out.type = krkrsdl3::EventType::EnterForeground;
-            out.timestampNs = event.window.timestamp;
-            break;
-        case SDL_EVENT_RENDER_DEVICE_LOST:
-            out.type = krkrsdl3::EventType::DeviceLost;
-            out.timestampNs = event.render.timestamp;
-            break;
-        case SDL_EVENT_RENDER_DEVICE_RESET:
-            out.type = krkrsdl3::EventType::DeviceReset;
-            out.timestampNs = event.render.timestamp;
-            break;
-        default:
-            out.type = krkrsdl3::EventType::Other;
-            break;
-    }
-    return out;
-}
+#endif
 
 #ifndef KR_ENABLE_RUST
 struct Session
@@ -345,6 +263,23 @@ KrEngineEvent ToRawEvent(const krkrsdl3::EngineEvent& event)
     raw.reserved = 0;
     return raw;
 }
+
+#if defined(KR_RUST_LOOP)
+krkrsdl3::EngineResult HandleLoopEvent(const krkrsdl3::EngineEvent& event)
+{
+    if (krkrsdl3::SessionStopping())
+        return krkrsdl3::EngineResult::Success;
+    try
+    {
+        return krkrsdl3::HostEvent(event);
+    }
+    catch (...)
+    {
+        krkrsdl3::RequestSessionStop();
+        return krkrsdl3::EngineResult::Failure;
+    }
+}
+#endif
 #endif
 } // namespace
 
@@ -365,8 +300,8 @@ bool krkrsdl3::CancelDialogWait()
 {
     if (SessionStopping() || session.queuedQuits.load())
         return true;
-    SDL_PumpEvents();
-    return SessionStopping() || session.queuedQuits.load() || SDL_HasEvent(SDL_EVENT_QUIT);
+    return SessionStopping() || session.queuedQuits.load() ||
+           krkrsdl3::platform::QuitPending();
 }
 
 SDL_AppResult SDL_AppInit(void** state, int argc, char** argv)
@@ -398,7 +333,7 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
             case SDL_EVENT_DID_ENTER_FOREGROUND:
             case SDL_EVENT_RENDER_DEVICE_LOST:
             case SDL_EVENT_RENDER_DEVICE_RESET:
-                return ToSdl(krkrsdl3::HandleEngineEvent(TranslateEvent(*event)));
+                return ToSdl(krkrsdl3::HandleEngineEvent(krkrsdl3::TranslateEvent(*event)));
             case SDL_EVENT_QUIT:
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
@@ -409,7 +344,7 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
             case SDL_EVENT_FINGER_CANCELED:
                 try
                 {
-                    krkrsdl3::EngineEvent next = TranslateEvent(*event);
+                    krkrsdl3::EngineEvent next = krkrsdl3::TranslateEvent(*event);
                     std::lock_guard<std::mutex> lock(session.mutex);
                     if (session.stopping.load())
                         return SDL_APP_SUCCESS;
@@ -427,14 +362,21 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
         krkrsdl3::TVPRequestPresent();
         return SDL_APP_CONTINUE;
     }
-    return ToSdl(session.Invoke(KR_EVENT, [&] {
-        return krkrsdl3::HandleEngineEvent(TranslateEvent(*event));
-    }));
+    try
+    {
+        krkrsdl3::EngineEvent next = krkrsdl3::TranslateEvent(*event);
+        return ToSdl(krkrsdl3::HostEvent(next));
+    }
+    catch (...)
+    {
+        krkrsdl3::RequestSessionStop();
+        return SDL_APP_FAILURE;
+    }
 }
 
 SDL_AppResult SDL_AppIterate(void*)
 {
-    return ToSdl(session.Invoke(KR_TICK, krkrsdl3::TickEngine));
+    return ToSdl(krkrsdl3::HostTick());
 }
 
 void SDL_AppQuit(void* state, SDL_AppResult)
@@ -454,6 +396,9 @@ void krkrsdl3::RequestSessionStop()
 {
     if (g_session)
         kr_session_request_stop(g_session);
+#if defined(KR_RUST_LOOP)
+    krkrsdl3::platform::Wake();
+#endif
     StopMenuWait();
     StopFileWait();
 }
@@ -467,11 +412,11 @@ bool krkrsdl3::CancelDialogWait()
 {
     if (SessionStopping() || kr_session_pending_quit(g_session))
         return true;
-    SDL_PumpEvents();
     return SessionStopping() || kr_session_pending_quit(g_session) ||
-           SDL_HasEvent(SDL_EVENT_QUIT);
+           krkrsdl3::platform::QuitPending();
 }
 
+#if !defined(KR_RUST_LOOP)
 SDL_AppResult SDL_AppInit(void** state, int argc, char** argv)
 {
     if (!state)
@@ -512,7 +457,7 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
             case SDL_EVENT_DID_ENTER_FOREGROUND:
             case SDL_EVENT_RENDER_DEVICE_LOST:
             case SDL_EVENT_RENDER_DEVICE_RESET:
-                return ToSdl(krkrsdl3::HandleEngineEvent(TranslateEvent(*event)));
+                return ToSdl(krkrsdl3::HandleEngineEvent(krkrsdl3::TranslateEvent(*event)));
             case SDL_EVENT_QUIT:
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
@@ -523,7 +468,7 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
             case SDL_EVENT_FINGER_CANCELED:
                 try
                 {
-                    krkrsdl3::EngineEvent next = TranslateEvent(*event);
+                    krkrsdl3::EngineEvent next = krkrsdl3::TranslateEvent(*event);
                     KrEngineEvent raw = ToRawEvent(next);
                     const int32_t posted = kr_session_post(g_session, &raw);
                     if (posted == KR_SESSION_ERR_STOPPING)
@@ -546,10 +491,8 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
     }
     try
     {
-        krkrsdl3::EngineEvent next = TranslateEvent(*event);
-        KrEngineEvent raw = ToRawEvent(next);
-        return ToSdl(static_cast<krkrsdl3::EngineResult>(
-            kr_session_owner_event(g_session, &raw)));
+        krkrsdl3::EngineEvent next = krkrsdl3::TranslateEvent(*event);
+        return ToSdl(krkrsdl3::HostEvent(next));
     }
     catch (...)
     {
@@ -560,9 +503,7 @@ SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
 
 SDL_AppResult SDL_AppIterate(void*)
 {
-    if (!g_session)
-        return SDL_APP_FAILURE;
-    return ToSdl(static_cast<krkrsdl3::EngineResult>(kr_session_tick(g_session)));
+    return ToSdl(krkrsdl3::HostTick());
 }
 
 void SDL_AppQuit(void* state, SDL_AppResult)
@@ -572,4 +513,109 @@ void SDL_AppQuit(void* state, SDL_AppResult)
     krkrsdl3::RequestSessionStop();
     kr_session_quit(g_session);
 }
+#else
+// Active Rust-driven loop. Mutually exclusive with the SDL_App* callback
+// variant: no callback symbols are defined in this translation unit.
+int main(int argc, char** argv)
+{
+    SDL_SetMainReady();
+    KrSessionCallbacks callbacks{};
+    callbacks.size = static_cast<uint32_t>(sizeof(KrSessionCallbacks));
+    callbacks.version = KR_SESSION_ABI_VERSION;
+    callbacks.context = &g_stateTag;
+    callbacks.start_engine = SessionStartEngine;
+    callbacks.handle_event = SessionHandleEvent;
+    callbacks.tick = SessionTick;
+    callbacks.destroy = SessionDestroy;
+    const uint64_t id = kr_session_create(KR_SESSION_ABI_VERSION, &callbacks);
+    if (!id)
+        return 1;
+    g_session = id;
+    krkrsdl3::EngineResult result = static_cast<krkrsdl3::EngineResult>(
+        kr_session_start(g_session, argc, static_cast<char* const*>(argv)));
+    while (result == krkrsdl3::EngineResult::Continue)
+    {
+        krkrsdl3::EngineEvent event;
+        const int polled = krkrsdl3::platform::PollEvent(event);
+        if (polled > 0)
+        {
+            result = HandleLoopEvent(event);
+            if (result != krkrsdl3::EngineResult::Continue)
+                break;
+        }
+        else if (polled < 0)
+        {
+            result = krkrsdl3::EngineResult::Failure;
+            break;
+        }
+        result = krkrsdl3::HostTick();
+        if (result != krkrsdl3::EngineResult::Continue)
+            break;
+        int waitMs = kr_sched_next_wait_ms(g_session);
+        if (waitMs < 0)
+            waitMs = 0;
+        if (waitMs > 16)
+            waitMs = 16;
+        if (krkrsdl3::SessionStopping())
+            waitMs = 0;
+        const int waited = krkrsdl3::platform::WaitEvent(event, waitMs);
+        if (waited > 0)
+        {
+            result = HandleLoopEvent(event);
+            if (result != krkrsdl3::EngineResult::Continue)
+                break;
+        }
+        else if (waited < 0)
+        {
+            result = krkrsdl3::EngineResult::Failure;
+            break;
+        }
+    }
+    const int exitCode = result == krkrsdl3::EngineResult::Failure ? 1 : 0;
+    krkrsdl3::RequestSessionStop();
+    kr_session_quit(id);
+    g_session = 0;
+    return exitCode;
+}
 #endif
+#endif
+
+krkrsdl3::EngineResult krkrsdl3::HostTick()
+{
+#ifdef KR_ENABLE_RUST
+    if (!g_session)
+        return EngineResult::Failure;
+    return static_cast<EngineResult>(kr_session_tick(g_session));
+#else
+    return session.Invoke(KR_TICK, TickEngine);
+#endif
+}
+
+krkrsdl3::EngineResult krkrsdl3::HostEvent(const EngineEvent& event)
+{
+#ifdef KR_ENABLE_RUST
+    if (!g_session)
+        return EngineResult::Failure;
+    try
+    {
+        KrEngineEvent raw = ToRawEvent(event);
+        return static_cast<EngineResult>(kr_session_owner_event(g_session, &raw));
+    }
+    catch (...)
+    {
+        RequestSessionStop();
+        return EngineResult::Failure;
+    }
+#else
+    return session.Invoke(KR_EVENT, [&] { return HandleEngineEvent(event); });
+#endif
+}
+
+uint64_t krkrsdl3::HostSessionId()
+{
+#ifdef KR_ENABLE_RUST
+    return g_session;
+#else
+    return 0;
+#endif
+}

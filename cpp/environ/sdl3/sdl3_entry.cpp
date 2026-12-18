@@ -16,6 +16,7 @@
 #include "common/EngineInput.h"
 #include "common/EngineSession.h"
 #include "common/OutputSnapshot.h"
+#include "common/PlatformPump.h"
 #include "sdl3_platform.h"
 #include "SceneTrace.h"
 #ifdef KR_ENABLE_WGPU
@@ -46,6 +47,14 @@ static uint32_t RustProbeIncrement(uint32_t value) noexcept
 }
 #endif
 
+#if defined(KR_ENABLE_RUST) && defined(KR_RUST_SCHEDULER)
+#define KR_SCHEDULED 1
+#endif
+
+#if defined(KR_RUST_LOOP) && !defined(KR_SCHEDULED)
+#error "KR_RUST_LOOP requires KR_ENABLE_RUST and KR_RUST_SCHEDULER"
+#endif
+
 static_assert(static_cast<int>(krkrsdl3::EngineResult::Continue) ==
               static_cast<int>(SDL_APP_CONTINUE) &&
               static_cast<int>(krkrsdl3::EngineResult::Success) ==
@@ -72,9 +81,11 @@ static bool MapFinger(float x, float y, int& px, int& py)
 
 static std::atomic<bool> inBackground{false};
 // Only the SDL render thread touches this state, including nested modal loops.
+#if !defined(KR_SCHEDULED)
 static constexpr unsigned int MAX_PRESENT_FAILURES = 9;
 static unsigned int failedPresents = 0;
 static Uint64 retryPresentAt = 0;
+#endif
 static bool outputFailed = false;
 
 static krkrsdl3::EngineResult FailOutput(const char* stage)
@@ -82,6 +93,10 @@ static krkrsdl3::EngineResult FailOutput(const char* stage)
     if (!outputFailed)
     {
         outputFailed = true;
+#if defined(KR_SCHEDULED)
+        if (const uint64_t session = krkrsdl3::HostSessionId())
+            kr_sched_report_fatal(session, krkrsdl3::platform::NowNs());
+#endif
         SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Render output unavailable: %s", stage);
         TVPShowSimpleMessageBox(TJS_N("Display output failed. Close the game and try again."),
                                 TVPGetPackageVersionString());
@@ -93,6 +108,20 @@ static krkrsdl3::EngineResult FailOutput(const char* stage)
 // Count failed submissions, not time spent paused or waiting for a drawable.
 static krkrsdl3::EngineResult RetryPresent(const char* operation)
 {
+#if defined(KR_SCHEDULED)
+    const uint64_t session = krkrsdl3::HostSessionId();
+    KrSchedRetryOut out{};
+    out.size = static_cast<uint32_t>(sizeof(out));
+    if (!session ||
+        kr_sched_report_retry(session, krkrsdl3::platform::NowNs(), &out) != KR_SCHED_OK)
+        return FailOutput(operation);
+    if (out.first_warning)
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Render present failed: %s", operation);
+    if (out.fail)
+        return FailOutput(operation);
+    krkrsdl3::TVPRequestPresent();
+    return krkrsdl3::EngineResult::Continue;
+#else
     if (++failedPresents == 1)
         SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Render present failed: %s", operation);
     if (failedPresents >= MAX_PRESENT_FAILURES)
@@ -100,6 +129,7 @@ static krkrsdl3::EngineResult RetryPresent(const char* operation)
     retryPresentAt = SDL_GetTicks() + (failedPresents < 3 ? 16 : 500);
     krkrsdl3::TVPRequestPresent();
     return krkrsdl3::EngineResult::Continue;
+#endif
 }
 
 static bool applicationEntered = false;
@@ -178,12 +208,491 @@ const krkrsdl3::EngineEventHost& EventHost()
 }
 } // namespace
 
+#if defined(KR_SCHEDULED)
+namespace krkrsdl3
+{
+namespace
+{
+const char* SchedReasonName(uint32_t reason)
+{
+    switch (reason)
+    {
+        case KR_SCHED_REASON_NONE:
+            return "None";
+        case KR_SCHED_REASON_OUTPUT_FAILED:
+            return "OutputFailed";
+        case KR_SCHED_REASON_TERMINATE:
+            return "Terminate";
+        case KR_SCHED_REASON_PRESENTING:
+            return "Presenting";
+        case KR_SCHED_REASON_BACKGROUND:
+            return "Background";
+        case KR_SCHED_REASON_RETRY_WAIT:
+            return "RetryWait";
+        case KR_SCHED_REASON_GL_CONTEXT_LOST:
+            return "GlContextLost";
+        case KR_SCHED_REASON_SIZE_INVALID:
+            return "SizeInvalid";
+        case KR_SCHED_REASON_ADVANCE:
+            return "Advance";
+        case KR_SCHED_REASON_KEEP_ALIVE_SKIP:
+            return "KeepAliveSkip";
+        case KR_SCHED_REASON_REQUESTED_PRESENT:
+            return "RequestedPresent";
+        case KR_SCHED_REASON_KEEP_ALIVE_PRESENT:
+            return "KeepAlivePresent";
+        case KR_SCHED_REASON_FIRST_PRESENT:
+            return "FirstPresent";
+        case KR_SCHED_REASON_NO_WINDOW:
+            return "NoWindow";
+        case KR_SCHED_REASON_FATAL:
+            return "Fatal";
+        default:
+            return "Unknown";
+    }
+}
+
+uint64_t SchedId()
+{
+    return krkrsdl3::HostSessionId();
+}
+
+uint64_t SchedNow()
+{
+    return krkrsdl3::platform::NowNs();
+}
+
+// Callback mode sleeps inside TickEngine like the original loop; the active
+// Rust loop waits in its platform pump between ticks instead.
+void SchedWait(uint32_t waitMs)
+{
+#if defined(KR_RUST_LOOP)
+    (void)waitMs;
+#else
+    SDL_Delay(waitMs);
+#endif
+}
+
+bool SchedPresent(const KrSchedPresentIn& input, KrSchedPresentOut& output)
+{
+    const uint64_t session = SchedId();
+    if (!session)
+        return false;
+    output = {};
+    output.size = static_cast<uint32_t>(sizeof(output));
+    return kr_sched_present(session, &input, &output) == KR_SCHED_OK;
+}
+
+bool SchedEnter(const KrSchedEnter& input, KrSchedPlan& plan)
+{
+    const uint64_t session = SchedId();
+    if (!session)
+        return false;
+    plan = {};
+    plan.size = static_cast<uint32_t>(sizeof(plan));
+    return kr_sched_enter(session, &input, &plan) == KR_SCHED_OK;
+}
+
+uint32_t SchedReportPresented(uint64_t generation)
+{
+    const uint64_t session = SchedId();
+    if (!session)
+        return 0;
+    const int32_t recovered = kr_sched_report_presented(session, SchedNow(), generation);
+    return recovered > 0 ? static_cast<uint32_t>(recovered) : 0;
+}
+
+uint64_t SchedFailedPresents()
+{
+    const uint64_t session = SchedId();
+    if (!session)
+        return 0;
+    KrSchedStats stats{};
+    stats.size = static_cast<uint32_t>(sizeof(stats));
+    if (kr_sched_get_stats(session, &stats) != KR_SCHED_OK)
+        return 0;
+    return stats.failed_presents;
+}
+
+void SchedNoteAdvance(uint64_t durationNs)
+{
+    if (const uint64_t session = SchedId())
+        kr_sched_note_advance(session, durationNs);
+}
+
+void SchedNoteGeneration(uint64_t generation)
+{
+    if (const uint64_t session = SchedId())
+        kr_sched_note_generation(session, generation, SchedNow());
+}
+
+void SchedReportNoWindow()
+{
+    if (const uint64_t session = SchedId())
+        kr_sched_report_no_window(session, SchedNow());
+}
+
+struct SchedSummaryScope
+{
+    ~SchedSummaryScope()
+    {
+        const uint64_t session = SchedId();
+        if (!session)
+            return;
+        const uint64_t now = SchedNow();
+        static uint64_t windowStart = 0;
+        if (!windowStart)
+            windowStart = now;
+        if (now < windowStart || now - windowStart < 1000000000ull)
+            return;
+        windowStart = now;
+        KrSchedStats stats{};
+        stats.size = static_cast<uint32_t>(sizeof(stats));
+        if (kr_sched_get_stats(session, &stats) != KR_SCHED_OK)
+            return;
+        SDL_Log("KRSched rounds=%llu presents=%llu retries=%llu advance_us=%llu "
+                "queue_us=%llu reason=%s wait_ms=%u next_deadline_ms=%llu",
+                static_cast<unsigned long long>(stats.rounds),
+                static_cast<unsigned long long>(stats.presents),
+                static_cast<unsigned long long>(stats.retry_attempts),
+                static_cast<unsigned long long>(stats.advance_max_ns / 1000ull),
+                static_cast<unsigned long long>(stats.queue_delay_max_ns / 1000ull),
+                SchedReasonName(stats.last_reason), stats.pending_wait_ms,
+                static_cast<unsigned long long>(stats.next_deadline_ns / 1000000ull));
+    }
+};
+
+krkrsdl3::EngineResult TickEngineScheduled()
+{
+    SchedSummaryScope summary;
+    const uint64_t session = SchedId();
+    if (!session)
+        return krkrsdl3::EngineResult::Failure;
+
+    const bool gl = TVPSettings.renderer == "opengl";
+    uint32_t flags = 0;
+    if (::Application->IsTarminate())
+        flags |= KR_SCHED_ENTER_TERMINATE;
+    if (outputFailed)
+        flags |= KR_SCHED_ENTER_OUTPUT_FAILED;
+    if (presenting)
+        flags |= KR_SCHED_ENTER_PRESENTING;
+    if (inBackground.load())
+        flags |= KR_SCHED_ENTER_BACKGROUND;
+    if (gl && SDL_GL_GetCurrentContext() != krkrsdl3::platform::GLContext())
+        flags |= KR_SCHED_ENTER_GL_LOST;
+
+    krkrsdl3::OutputSize size;
+    bool haveSize = false;
+    if (!(flags & (KR_SCHED_ENTER_OUTPUT_FAILED | KR_SCHED_ENTER_TERMINATE |
+                   KR_SCHED_ENTER_PRESENTING | KR_SCHED_ENTER_BACKGROUND |
+                   KR_SCHED_ENTER_GL_LOST)))
+    {
+        haveSize = krkrsdl3::platform::QuerySize(size);
+        if (haveSize && !size.Valid())
+            flags |= KR_SCHED_ENTER_SIZE_INVALID;
+    }
+
+    KrSchedEnter enter{};
+    enter.size = static_cast<uint32_t>(sizeof(enter));
+    enter.flags = flags;
+    enter.now_ns = SchedNow();
+    KrSchedPlan plan{};
+    if (!SchedEnter(enter, plan))
+        return krkrsdl3::EngineResult::Failure;
+
+    if (plan.action == KR_SCHED_ACTION_FAIL)
+    {
+        if (plan.reason == KR_SCHED_REASON_GL_CONTEXT_LOST)
+            return FailOutput("GLES context changed");
+        return krkrsdl3::EngineResult::Failure;
+    }
+    if (plan.action == KR_SCHED_ACTION_TERMINATE)
+    {
+        const uint64_t advanceBegin = SchedNow();
+        KR_SCENE_TIME(run, ::Application->Run());
+        SchedNoteAdvance(SchedNow() - advanceBegin);
+        return krkrsdl3::EngineResult::Success;
+    }
+    if (plan.action == KR_SCHED_ACTION_WAIT)
+    {
+        if (plan.request_present)
+            krkrsdl3::TVPRequestPresent();
+        if (plan.wait_ms != 0)
+            SchedWait(plan.wait_ms);
+        return krkrsdl3::EngineResult::Continue;
+    }
+    if (!haveSize)
+        return RetryPresent("SDL window size");
+
+    const auto generation = outputGeneration.load();
+    const bool drawable =
+        gl || TVPSettings.renderer == "vulkan" || TVPSettings.renderer == "wgpu";
+    const int RW = drawable ? size.pixelsW : size.logicalW;
+    const int RH = drawable ? size.pixelsH : size.logicalH;
+
+#ifdef KR_SCENE_TRACE
+    const auto initial = kr_scene::stats;
+#endif
+#ifdef KR_ENABLE_VULKAN
+    // Reuse the existing scene before an expensive script or mesh update.
+    const bool resumed = generation != displayed.generation && displayed.generation != 0 &&
+                         TVPSettings.renderer == "vulkan" &&
+                         resumeGeneration.load() > displayed.generation;
+    const bool restore = resumed && displayed.size == size && displayed.scale > 0;
+    if (restore && (SessionStopping() || inBackground.load()))
+        return EngineResult::Continue;
+#else
+    constexpr bool restore = false;
+#endif
+    if (plan.advance && !restore)
+    {
+        const uint64_t advanceBegin = SchedNow();
+        KR_SCENE_TIME(run, ::Application->Run());
+        SchedNoteAdvance(SchedNow() - advanceBegin);
+        // Run may enter a nested modal event loop and lose the surface.
+        if (outputFailed)
+            return EngineResult::Failure;
+        if (SessionStopping() || inBackground.load() || SchedFailedPresents() != 0)
+            return EngineResult::Continue;
+        if (gl && SDL_GL_GetCurrentContext() != krkrsdl3::platform::GLContext())
+            return FailOutput("GLES context changed");
+    }
+    OutputSize current;
+    if (!krkrsdl3::platform::QuerySize(current) || !(current == size) ||
+        generation != outputGeneration.load())
+    {
+        TVPRequestPresent();
+        return EngineResult::Continue;
+    }
+    if (!(size == displayed.size) || generation != displayed.generation)
+        TVPRequestPresent();
+    struct PresentScope
+    {
+        PresentScope() { presenting = true; }
+        ~PresentScope() { presenting = false; }
+    } scope;
+    iTVPTexture2D::RecycleProcess();
+
+    uint32_t recoveredAttempts = 0;
+#ifdef KR_ENABLE_WGPU
+    if (TVPSettings.renderer == "wgpu")
+    {
+        static bool wgpuPresented = false;
+        const auto previous = wg::HasDisplayedSurface() ? wg::Generation() : 0;
+        const auto id = wg::Prepare(false);
+        if (!id)
+            return RetryPresent("wgpu surface");
+        SchedNoteGeneration(id);
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = previous == id ? 1u : 0u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("wgpu scheduler");
+        if (!presentOut.present)
+        {
+            SchedWait(presentOut.wait_ms);
+            return EngineResult::Continue;
+        }
+        TVPRenderOnce(RW, RH);
+        const int result = wg::Present(id);
+        if (result == -2)
+        {
+            SchedReportNoWindow();
+            return EngineResult::Continue; // No game window yet.
+        }
+        if (result < 0)
+            return FailOutput("wgpu submit");
+        if (!result)
+            return RetryPresent("wgpu acquire");
+        recoveredAttempts = SchedReportPresented(id);
+        if (!wgpuPresented || previous != id)
+            SDL_Log("KR wgpu submitted generation %llu", (unsigned long long)id);
+        wgpuPresented = true;
+    }
+    else
+#endif
+#ifdef KR_ENABLE_VULKAN
+    if (TVPSettings.renderer == "vulkan")
+    {
+        if (deviceLost.load())
+            return FailOutput("Vulkan device lost");
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = 1u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("Vulkan scheduler");
+        if (!presentOut.present)
+        {
+            SchedWait(presentOut.wait_ms);
+            return EngineResult::Continue;
+        }
+        if (!KR_SCENE_TIME(begin, krkrsdl3::vk::Begin(RW, RH)))
+            return RetryPresent("Vulkan begin");
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
+        if (!KR_SCENE_TIME(present, krkrsdl3::vk::Present()))
+            return RetryPresent("Vulkan present");
+        recoveredAttempts = SchedReportPresented(0);
+        // SDL can accept the old swapchain submission and recreate it only on
+        // the next acquire. Do not wait for the static 500 ms keepalive.
+        static uint64_t primedGeneration = 0;
+        if (resumed && primedGeneration != generation)
+        {
+            primedGeneration = generation;
+            TVPRequestPresent();
+            // Keep touch mapping invalid until the second acquire. Run the
+            // next pass through all normal lifecycle and size checks.
+            if (restore)
+                return EngineResult::Continue;
+        }
+    }
+    else
+#endif
+    if (gl)
+    {
+        static Uint64 perfPeriodStart = 0;
+        static Uint64 presentMs = 0;
+        static Uint32 presents = 0;
+        static Uint32 skippedPresents = 0;
+        const Uint64 now = SDL_GetTicks();
+        if (!perfPeriodStart)
+            perfPeriodStart = now;
+
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = 1u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("GLES scheduler");
+        if (!presentOut.present)
+        {
+            ++skippedPresents;
+            if (now - perfPeriodStart >= 1000)
+            {
+                TVPAddImportantLog(TJS_N("GLRender present: count=") + ttstr((tjs_int)presents) +
+                                   TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                                   TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+                perfPeriodStart = now;
+                presentMs = 0;
+                presents = 0;
+                skippedPresents = 0;
+            }
+            SchedWait(presentOut.wait_ms);
+            return EngineResult::Continue;
+        }
+
+        const Uint64 presentBegin = SDL_GetTicks();
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
+        if (!KR_SCENE_TIME(present, SDL_GL_SwapWindow(krkrsdl3::platform::Window())))
+            return RetryPresent("SDL_GL_SwapWindow");
+        recoveredAttempts = SchedReportPresented(0);
+        const Uint64 presentedAt = SDL_GetTicks();
+        presentMs += presentedAt - presentBegin;
+        ++presents;
+        if (SDL_GetTicks() - perfPeriodStart >= 1000)
+        {
+            TVPAddImportantLog(TJS_N("GLRender present: count=") + ttstr((tjs_int)presents) +
+                               TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                               TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+            perfPeriodStart = SDL_GetTicks();
+            presentMs = 0;
+            presents = 0;
+            skippedPresents = 0;
+        }
+    }
+    else
+    {
+        static Uint64 perfPeriodStart = 0;
+        static Uint64 presentMs = 0;
+        static Uint32 presents = 0;
+        static Uint32 skippedPresents = 0;
+        const Uint64 now = SDL_GetTicks();
+        if (!perfPeriodStart)
+            perfPeriodStart = now;
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = 1u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("software scheduler");
+        if (!presentOut.present)
+        {
+            ++skippedPresents;
+            if (now - perfPeriodStart >= 1000)
+            {
+                TVPAddImportantLog(TJS_N("SWRender present: count=") + ttstr((tjs_int)presents) +
+                                   TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                                   TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+                perfPeriodStart = now;
+                presentMs = 0;
+                presents = 0;
+                skippedPresents = 0;
+            }
+            SchedWait(presentOut.wait_ms);
+            return EngineResult::Continue;
+        }
+        const Uint64 presentBegin = SDL_GetTicks();
+        SDL_Renderer* renderer = krkrsdl3::platform::Renderer();
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+        SDL_RenderClear(renderer);
+        KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
+        if (!KR_SCENE_TIME(present, SDL_RenderPresent(renderer)))
+            return RetryPresent("SDL_RenderPresent");
+        recoveredAttempts = SchedReportPresented(0);
+        const Uint64 presentedAt = SDL_GetTicks();
+        presentMs += presentedAt - presentBegin;
+        ++presents;
+        if (SDL_GetTicks() - perfPeriodStart >= 1000)
+        {
+            TVPAddImportantLog(TJS_N("SWRender present: count=") + ttstr((tjs_int)presents) +
+                               TJS_N(" skip=") + ttstr((tjs_int)skippedPresents) +
+                               TJS_N(" time=") + ttstr((tjs_int)presentMs) + TJS_N("ms"));
+            perfPeriodStart = SDL_GetTicks();
+            presentMs = 0;
+            presents = 0;
+            skippedPresents = 0;
+        }
+    }
+#ifdef KR_SCENE_TRACE
+    if (generation != displayed.generation)
+        kr_scene::FirstFrame(initial);
+    kr_scene::Flush();
+#endif
+    displayed = {generation, size, drawable};
+    if (auto sprite = KRKR_Get_Current_Sprite())
+    {
+        displayed.gameW = sprite->width;
+        displayed.gameH = sprite->height;
+        displayed.left = sprite->xPos;
+        displayed.top = sprite->yPos;
+        displayed.scale = sprite->scale;
+    }
+    if (recoveredAttempts)
+        SDL_Log("Render present recovered after %u failed attempts", recoveredAttempts);
+    return EngineResult::Continue;
+}
+} // namespace
+} // namespace krkrsdl3
+#endif
+
 krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
 {
     inBackground.store(false);
     outputFailed = false;
+#if !defined(KR_SCHEDULED)
     failedPresents = 0;
     retryPresentAt = 0;
+#endif
 #ifdef KR_ENABLE_RUST
     if (kr_rust_version() != KR_RUST_ABI_VERSION ||
         kr_rust_probe(KR_RUST_ABI_VERSION, 41, RustProbeIncrement) != 0)
@@ -191,6 +700,13 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
         SDL_Log("Rust scheduler ABI probe failed");
         return EngineResult::Failure;
     }
+#if defined(KR_SCHEDULED)
+    if (kr_sched_abi_version() != KR_SCHED_ABI_VERSION)
+    {
+        SDL_Log("Rust scheduler ABI v%u mismatch", KR_SCHED_ABI_VERSION);
+        return EngineResult::Failure;
+    }
+#endif
     SDL_Log("Rust scheduler ABI v%u probe passed", KR_RUST_ABI_VERSION);
 #endif
 
@@ -210,6 +726,7 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
         SDL_Log("Fail to initialize SDL.");
         return EngineResult::Failure;
     }
+    krkrsdl3::platform::InitializePump();
 
     // SDL_GetNumRenderDrivers is only reliable after SDL_INIT_VIDEO.
     videoReady = true;
@@ -300,7 +817,7 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
     krkrsdl3::platform::ShowWindow();
 
     // 初始帧数
-    return static_cast<EngineResult>(SDL_AppIterate(NULL));
+    return HostTick();
 }
 
 krkrsdl3::EngineResult krkrsdl3::HandleEngineEvent(const krkrsdl3::EngineEvent& event)
@@ -310,6 +827,9 @@ krkrsdl3::EngineResult krkrsdl3::HandleEngineEvent(const krkrsdl3::EngineEvent& 
 
 krkrsdl3::EngineResult krkrsdl3::TickEngine()
 {
+#if defined(KR_SCHEDULED)
+    return TickEngineScheduled();
+#else
     if (outputFailed)
         return EngineResult::Failure;
     // Let the normal termination path run even while presentation is suspended.
@@ -590,6 +1110,7 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
         retryPresentAt = 0;
     }
     return EngineResult::Continue;
+#endif
 }
 
 SDL_AppResult SDL_Fail()
@@ -625,6 +1146,7 @@ void krkrsdl3::DestroyEngine()
         krkrsdl3::platform::DestroyRenderer();
     krkrsdl3::platform::DestroyWindow();
     SDL_Log("KRKRSDL3 quit successfully!");
+    krkrsdl3::platform::ShutdownPump();
     SDL_Quit();
 }
 
@@ -635,20 +1157,26 @@ int TVPDrawSceneOnce(int interval)
     int remain = interval - (curTick - lastTick);
     if (remain <= 0)
     {
-        if (SDL_AppIterate(NULL) != SDL_APP_CONTINUE)
+        if (krkrsdl3::HostTick() != krkrsdl3::EngineResult::Continue)
         {
             ::Application->Terminate();
             return 0;
         }
-        SDL_Event event;
-        while (SDL_PollEvent(&event))
+        krkrsdl3::EngineEvent event;
+        for (;;)
         {
-            if (SDL_AppEvent(NULL, &event) != SDL_APP_CONTINUE)
+            const int polled = krkrsdl3::platform::PollEvent(event);
+            if (polled == 0)
+                break;
+            if (polled < 0 ||
+                krkrsdl3::HostEvent(event) != krkrsdl3::EngineResult::Continue)
             {
                 ::Application->Terminate();
                 break;
             }
         }
+        if (krkrsdl3::SessionStopping())
+            ::Application->Terminate();
         lastTick = curTick;
         return 0;
     }

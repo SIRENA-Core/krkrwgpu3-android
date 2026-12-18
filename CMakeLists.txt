@@ -63,6 +63,24 @@ if(KR_ENABLE_RUST AND ANDROID_ABI STREQUAL "arm64-v8a")
 endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust scheduler ABI probe = ${KR_RUST_ACTIVE}")
 
+option(KR_RUST_SCHEDULER "Use Rust frame scheduler in Rust builds" ON)
+set(KR_RUST_SCHEDULER_ACTIVE OFF)
+if(KR_RUST_ACTIVE AND KR_RUST_SCHEDULER)
+    set(KR_RUST_SCHEDULER_ACTIVE ON)
+endif()
+message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust frame scheduler = ${KR_RUST_SCHEDULER_ACTIVE}")
+
+option(KR_RUST_LOOP "Rust-driven SDL main loop variant" OFF)
+if(KR_RUST_LOOP AND NOT KR_RUST_SCHEDULER_ACTIVE)
+    message(FATAL_ERROR
+        "KR_RUST_LOOP requires arm64 KR_ENABLE_RUST=ON and KR_RUST_SCHEDULER=ON "
+        "(effective combination: KR_RUST_ACTIVE=${KR_RUST_ACTIVE}, "
+        "KR_RUST_SCHEDULER_ACTIVE=${KR_RUST_SCHEDULER_ACTIVE})")
+endif()
+if(KR_RUST_LOOP)
+    message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust-driven SDL main loop = ON")
+endif()
+
 option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
 option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host" OFF)
 option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering (OFF keeps legacy CPU path)" ON)

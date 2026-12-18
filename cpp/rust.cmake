@@ -18,6 +18,7 @@ add_custom_command(OUTPUT "${kr_archive}"
             "${kr_rust_dir}/rust-toolchain.toml" "${kr_rust_dir}/src/lib.rs"
             "${kr_rust_dir}/src/clock.rs" "${kr_rust_dir}/src/event.rs"
             "${kr_rust_dir}/src/session.rs" "${kr_rust_dir}/src/ffi.rs"
+            "${kr_rust_dir}/src/scheduler.rs"
     VERBATIM)
 add_custom_target(kr_rust_build DEPENDS "${kr_archive}")
 add_library(kr_runtime STATIC IMPORTED)

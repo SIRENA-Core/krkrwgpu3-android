@@ -12,6 +12,7 @@ set(KRKRSDL_ENVIRON_SRC
     ${KRKRSDL_ENVIRON_PATH}/sdl3/EngineSession.cpp
     ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_entry.cpp
     ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_platform.cpp
+    ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_pump.cpp
     ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_file.cpp
     ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_thread.cpp
     ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_audio.cpp

@@ -107,6 +107,7 @@ struct MockSession
     int tickFromDestroy = -99;
     int stoppingFromDestroy = -1;
     int pendingFromDestroy = -1;
+    int schedWaitAtStop = -99;
 };
 
 MockSession g_mock;
@@ -172,6 +173,7 @@ extern "C" int32_t mock_handle(void*, const KrEngineEvent* raw) noexcept
         g_mock.finalPostQueued = kr_session_post(g_mock.id, &late);
         g_mock.finalRequestStop = kr_session_request_stop(g_mock.id);
         g_mock.finalStopping = kr_session_stopping(g_mock.id);
+        g_mock.schedWaitAtStop = kr_sched_next_wait_ms(g_mock.id);
         g_mock.finalRequestStopAgain = kr_session_request_stop(g_mock.id);
         g_mock.finalPostAfterStop = kr_session_post(g_mock.id, &late2);
         kr_session_quit(g_mock.id);
@@ -403,6 +405,248 @@ int main()
         g_mock.events[1].x != 12.5f)
         return 22;
 
+    // S3 scheduler ABI contract on the live session.
+    if (kr_sched_abi_version() != KR_SCHED_ABI_VERSION || KR_SCHED_ABI_VERSION != 1u)
+        return 30;
+    if (KR_SCHED_OK != 0 || KR_SCHED_ACTION_ADVANCE != 0 || KR_SCHED_ACTION_WAIT != 1 ||
+        KR_SCHED_ACTION_TERMINATE != 2 || KR_SCHED_ACTION_FAIL != 3)
+        return 31;
+    if (KR_SCHED_REASON_NONE != 0 || KR_SCHED_REASON_OUTPUT_FAILED != 1 ||
+        KR_SCHED_REASON_TERMINATE != 2 || KR_SCHED_REASON_PRESENTING != 3 ||
+        KR_SCHED_REASON_BACKGROUND != 4 || KR_SCHED_REASON_RETRY_WAIT != 5 ||
+        KR_SCHED_REASON_GL_CONTEXT_LOST != 6 || KR_SCHED_REASON_SIZE_INVALID != 7 ||
+        KR_SCHED_REASON_ADVANCE != 8 || KR_SCHED_REASON_KEEP_ALIVE_SKIP != 9 ||
+        KR_SCHED_REASON_REQUESTED_PRESENT != 10 || KR_SCHED_REASON_KEEP_ALIVE_PRESENT != 11 ||
+        KR_SCHED_REASON_FIRST_PRESENT != 12 || KR_SCHED_REASON_NO_WINDOW != 13 ||
+        KR_SCHED_REASON_FATAL != 14)
+        return 31;
+    if (sizeof(KrSchedEnter) != 16u || offsetof(KrSchedEnter, flags) != 4u ||
+        offsetof(KrSchedEnter, now_ns) != 8u || sizeof(KrSchedPlan) != 32u ||
+        offsetof(KrSchedPlan, action) != 4u || offsetof(KrSchedPlan, advance) != 20u ||
+        offsetof(KrSchedPlan, next_deadline_ns) != 24u || sizeof(KrSchedPresentIn) != 24u ||
+        offsetof(KrSchedPresentIn, surface_ready) != 8u ||
+        offsetof(KrSchedPresentIn, now_ns) != 16u || sizeof(KrSchedPresentOut) != 24u ||
+        offsetof(KrSchedPresentOut, wait_ms) != 8u ||
+        offsetof(KrSchedPresentOut, next_deadline_ns) != 16u || sizeof(KrSchedRetryOut) != 32u ||
+        offsetof(KrSchedRetryOut, fail) != 8u || offsetof(KrSchedRetryOut, attempts) != 16u ||
+        sizeof(KrSchedStats) != 112u || offsetof(KrSchedStats, rounds) != 16u ||
+        offsetof(KrSchedStats, last_present_ns) != 96u ||
+        offsetof(KrSchedStats, last_wait_ms) != 104u)
+        return 32;
+
+    const uint64_t schedNow = 10000000000ull;
+    const uint64_t ms = 1000000ull;
+    KrSchedEnter enter{};
+    enter.size = static_cast<uint32_t>(sizeof(enter));
+    enter.flags = 0;
+    enter.now_ns = schedNow;
+    KrSchedPlan plan{};
+    plan.size = static_cast<uint32_t>(sizeof(plan));
+    if (kr_sched_enter(id, nullptr, &plan) != KR_SESSION_ERR_INVALID ||
+        kr_sched_enter(id, &enter, nullptr) != KR_SESSION_ERR_INVALID ||
+        kr_sched_enter(0, &enter, &plan) != KR_SESSION_ERR_STALE ||
+        kr_sched_get_stats(id, nullptr) != KR_SESSION_ERR_INVALID)
+        return 33;
+    KrSchedEnter badEnter = enter;
+    badEnter.size = 0;
+    if (kr_sched_enter(id, &badEnter, &plan) != KR_SESSION_ERR_INVALID)
+        return 33;
+    badEnter = enter;
+    badEnter.flags = 1u << 20;
+    if (kr_sched_enter(id, &badEnter, &plan) != KR_SESSION_ERR_INVALID)
+        return 33;
+    KrSchedPlan badPlan{};
+    badPlan.size = 0;
+    if (kr_sched_enter(id, &enter, &badPlan) != KR_SESSION_ERR_INVALID)
+        return 33;
+    int32_t ownerCode = 0;
+    std::thread schedWorker([&] {
+        KrSchedPlan workerPlan{};
+        workerPlan.size = static_cast<uint32_t>(sizeof(workerPlan));
+        ownerCode = kr_sched_enter(id, &enter, &workerPlan);
+        KrSchedStats workerStats{};
+        workerStats.size = static_cast<uint32_t>(sizeof(workerStats));
+        if (ownerCode == KR_SESSION_ERR_OWNER &&
+            kr_sched_get_stats(id, &workerStats) != KR_SESSION_ERR_OWNER)
+            ownerCode = -100;
+        if (kr_sched_next_wait_ms(id) != KR_SESSION_ERR_OWNER)
+            ownerCode = -101;
+    });
+    schedWorker.join();
+    if (ownerCode != KR_SESSION_ERR_OWNER)
+        return 34;
+
+    auto enterWith = [&](uint32_t flags, uint64_t now) {
+        KrSchedEnter in{};
+        in.size = static_cast<uint32_t>(sizeof(in));
+        in.flags = flags;
+        in.now_ns = now;
+        plan = KrSchedPlan{};
+        plan.size = static_cast<uint32_t>(sizeof(plan));
+        return kr_sched_enter(id, &in, &plan) == KR_SCHED_OK;
+    };
+    const uint32_t allFlags = KR_SCHED_ENTER_OUTPUT_FAILED | KR_SCHED_ENTER_TERMINATE |
+                              KR_SCHED_ENTER_PRESENTING | KR_SCHED_ENTER_BACKGROUND |
+                              KR_SCHED_ENTER_GL_LOST | KR_SCHED_ENTER_SIZE_INVALID;
+    if (!enterWith(allFlags, schedNow) || plan.action != KR_SCHED_ACTION_FAIL ||
+        plan.reason != KR_SCHED_REASON_OUTPUT_FAILED || plan.wait_ms != 0 ||
+        plan.advance != 0 || plan.next_deadline_ns != schedNow)
+        return 35;
+    if (!enterWith(KR_SCHED_ENTER_TERMINATE | KR_SCHED_ENTER_PRESENTING |
+                       KR_SCHED_ENTER_BACKGROUND | KR_SCHED_ENTER_GL_LOST |
+                       KR_SCHED_ENTER_SIZE_INVALID,
+                   schedNow + ms) ||
+        plan.action != KR_SCHED_ACTION_TERMINATE || plan.reason != KR_SCHED_REASON_TERMINATE ||
+        plan.wait_ms != 0 || plan.advance != 0)
+        return 35;
+    if (!enterWith(KR_SCHED_ENTER_PRESENTING | KR_SCHED_ENTER_GL_LOST |
+                       KR_SCHED_ENTER_SIZE_INVALID,
+                   schedNow + 2 * ms) ||
+        plan.action != KR_SCHED_ACTION_WAIT || plan.reason != KR_SCHED_REASON_PRESENTING ||
+        plan.wait_ms != 0 || plan.request_present != 0)
+        return 35;
+    if (!enterWith(KR_SCHED_ENTER_BACKGROUND | KR_SCHED_ENTER_GL_LOST, schedNow + 3 * ms) ||
+        plan.action != KR_SCHED_ACTION_WAIT || plan.reason != KR_SCHED_REASON_BACKGROUND ||
+        plan.wait_ms != 8 || plan.advance != 0 ||
+        plan.next_deadline_ns != schedNow + 3 * ms + 8 * ms)
+        return 36;
+    if (!enterWith(0, schedNow + 12 * ms) || plan.action != KR_SCHED_ACTION_ADVANCE ||
+        plan.reason != KR_SCHED_REASON_ADVANCE || plan.advance != 1 || plan.wait_ms != 0)
+        return 36;
+    if (!enterWith(KR_SCHED_ENTER_GL_LOST | KR_SCHED_ENTER_SIZE_INVALID, schedNow + 13 * ms) ||
+        plan.action != KR_SCHED_ACTION_FAIL || plan.reason != KR_SCHED_REASON_GL_CONTEXT_LOST)
+        return 37;
+    if (!enterWith(KR_SCHED_ENTER_SIZE_INVALID, schedNow + 14 * ms) ||
+        plan.action != KR_SCHED_ACTION_WAIT || plan.reason != KR_SCHED_REASON_SIZE_INVALID ||
+        plan.wait_ms != 16 || plan.request_present != 1 || plan.advance != 0 ||
+        plan.next_deadline_ns != schedNow + 14 * ms + 16 * ms)
+        return 37;
+    if (!enterWith(0, schedNow + 31 * ms) || plan.action != KR_SCHED_ACTION_ADVANCE ||
+        plan.reason != KR_SCHED_REASON_ADVANCE || plan.advance != 1)
+        return 37;
+
+    const uint64_t presentBase = 12000000000ull;
+    KrSchedPresentIn pin{};
+    pin.size = static_cast<uint32_t>(sizeof(pin));
+    pin.requested = 0;
+    pin.surface_ready = 1;
+    pin.reserved = 0;
+    pin.now_ns = presentBase;
+    KrSchedPresentOut pout{};
+    pout.size = static_cast<uint32_t>(sizeof(pout));
+    if (kr_sched_present(id, &pin, &pout) != KR_SCHED_OK || pout.present != 1 ||
+        pout.reason != KR_SCHED_REASON_FIRST_PRESENT || pout.wait_ms != 0 ||
+        pout.next_deadline_ns != presentBase)
+        return 38;
+    if (kr_sched_report_presented(id, presentBase, 4) != 0)
+        return 38;
+    pin.now_ns = presentBase + 499 * ms;
+    if (kr_sched_present(id, &pin, &pout) != KR_SCHED_OK || pout.present != 0 ||
+        pout.reason != KR_SCHED_REASON_KEEP_ALIVE_SKIP || pout.wait_ms != 1 ||
+        pout.next_deadline_ns != presentBase + 500 * ms)
+        return 38;
+    pin.now_ns = presentBase + 500 * ms;
+    if (kr_sched_present(id, &pin, &pout) != KR_SCHED_OK || pout.present != 1 ||
+        pout.reason != KR_SCHED_REASON_KEEP_ALIVE_PRESENT)
+        return 39;
+    pin.requested = 1;
+    pin.now_ns = presentBase + 510 * ms;
+    if (kr_sched_present(id, &pin, &pout) != KR_SCHED_OK || pout.present != 1 ||
+        pout.reason != KR_SCHED_REASON_REQUESTED_PRESENT)
+        return 39;
+    pin.requested = 0;
+    pin.surface_ready = 0;
+    pin.now_ns = presentBase + 520 * ms;
+    if (kr_sched_present(id, &pin, &pout) != KR_SCHED_OK || pout.present != 1)
+        return 39;
+    KrSchedPresentIn badPin = pin;
+    badPin.size = 0;
+    if (kr_sched_present(id, &badPin, &pout) != KR_SESSION_ERR_INVALID)
+        return 40;
+    badPin = pin;
+    badPin.reserved = 1;
+    if (kr_sched_present(id, &badPin, &pout) != KR_SESSION_ERR_INVALID)
+        return 40;
+    badPin = pin;
+    badPin.requested = 2;
+    if (kr_sched_present(id, &badPin, &pout) != KR_SESSION_ERR_INVALID)
+        return 40;
+    KrSchedPresentOut badPout{};
+    badPout.size = 0;
+    pin = KrSchedPresentIn{};
+    pin.size = static_cast<uint32_t>(sizeof(pin));
+    pin.surface_ready = 1;
+    pin.now_ns = presentBase + 530 * ms;
+    if (kr_sched_present(id, &pin, &badPout) != KR_SESSION_ERR_INVALID)
+        return 40;
+
+    const uint64_t retryBase = 14000000000ull;
+    KrSchedRetryOut retry{};
+    retry.size = static_cast<uint32_t>(sizeof(retry));
+    if (kr_sched_report_retry(id, retryBase, &retry) != KR_SCHED_OK ||
+        retry.attempts != 1 || retry.first_warning != 1 || retry.fail != 0 ||
+        retry.delay_ms != 16 || retry.next_deadline_ns != retryBase + 16 * ms)
+        return 41;
+    KrSchedRetryOut badRetry{};
+    badRetry.size = 0;
+    if (kr_sched_report_retry(id, retryBase, &badRetry) != KR_SESSION_ERR_INVALID ||
+        kr_sched_report_retry(id, retryBase, nullptr) != KR_SESSION_ERR_INVALID)
+        return 41;
+    if (!enterWith(0, retryBase + 8 * ms) || plan.action != KR_SCHED_ACTION_WAIT ||
+        plan.reason != KR_SCHED_REASON_RETRY_WAIT || plan.wait_ms != 8 || plan.advance != 0)
+        return 42;
+    if (kr_sched_report_no_window(id, retryBase + 9 * ms) != KR_SCHED_OK ||
+        kr_sched_note_generation(id, 7, retryBase + 10 * ms) != KR_SCHED_OK)
+        return 42;
+    if (!enterWith(0, retryBase + 11 * ms) || plan.action != KR_SCHED_ACTION_ADVANCE ||
+        plan.advance != 1)
+        return 42;
+    if (kr_sched_report_retry(id, retryBase + 20 * ms, &retry) != KR_SCHED_OK ||
+        retry.attempts != 1 || retry.first_warning != 1 || retry.delay_ms != 16)
+        return 43;
+    if (kr_sched_report_retry(id, retryBase + 40 * ms, &retry) != KR_SCHED_OK ||
+        retry.attempts != 2 || retry.first_warning != 0 || retry.delay_ms != 16 ||
+        retry.fail != 0)
+        return 43;
+    for (uint32_t attempt = 3; attempt <= 9; ++attempt)
+    {
+        if (kr_sched_report_retry(id, retryBase + 100 * ms, &retry) != KR_SCHED_OK ||
+            retry.attempts != attempt || retry.first_warning != 0 ||
+            retry.delay_ms != 500 || retry.fail != (attempt == 9 ? 1u : 0u))
+            return 43;
+    }
+    if (kr_sched_report_presented(id, retryBase + 200 * ms, 7) != 9)
+        return 44;
+    if (kr_sched_note_advance(id, 500) != KR_SCHED_OK ||
+        kr_sched_note_advance(id, 1200) != KR_SCHED_OK ||
+        kr_sched_note_generation(id, 8, retryBase + 205 * ms) != KR_SCHED_OK)
+        return 44;
+    KrSchedStats stats{};
+    stats.size = static_cast<uint32_t>(sizeof(stats));
+    if (kr_sched_get_stats(id, &stats) != KR_SCHED_OK || stats.rounds != 10 ||
+        stats.presents != 2 || stats.retry_attempts != 10 || stats.failed_presents != 0 ||
+        stats.advance_last_ns != 1200 || stats.advance_total_ns != 1700 ||
+        stats.advance_max_ns != 1200 || stats.queue_delay_max_ns != 0 ||
+        stats.background != 0 || stats.last_present_ns != retryBase + 200 * ms ||
+        stats.next_deadline_ns != retryBase + 200 * ms + 500 * ms ||
+        kr_sched_next_wait_ms(id) != 0)
+        return 45;
+    if (kr_sched_note_wait(id, 3) != KR_SCHED_OK || kr_sched_next_wait_ms(id) != 3 ||
+        kr_sched_note_wait(id, 100) != KR_SCHED_OK || kr_sched_next_wait_ms(id) != 16)
+        return 45;
+    if (kr_sched_report_fatal(id, retryBase + 300 * ms) != KR_SCHED_OK ||
+        kr_sched_next_wait_ms(id) != 0)
+        return 46;
+    if (kr_sched_get_stats(id, &stats) != KR_SCHED_OK ||
+        stats.last_reason != KR_SCHED_REASON_FATAL || stats.pending_wait_ms != 0 ||
+        stats.last_wait_ms != 0 || stats.next_deadline_ns != retryBase + 300 * ms)
+        return 46;
+    if (!enterWith(0, retryBase + 310 * ms) || plan.action != KR_SCHED_ACTION_FAIL ||
+        plan.reason != KR_SCHED_REASON_FATAL || plan.advance != 0)
+        return 47;
+    if (kr_sched_get_stats(id, &stats) != KR_SCHED_OK || stats.rounds != 11)
+        return 47;
+
     // Re-entrant stop/quit/failure: nested quit defers destroy until the outer
     // callback returns; destroy callback re-entry observes stale semantics.
     g_mock.events.clear();
@@ -414,6 +658,7 @@ int main()
         return 23;
     if (g_mock.finalPostQueued != KR_SESSION_OK ||
         g_mock.finalRequestStop != KR_SESSION_OK || g_mock.finalStopping != 1 ||
+        g_mock.schedWaitAtStop != 0 ||
         g_mock.finalRequestStopAgain != KR_SESSION_OK ||
         g_mock.finalPostAfterStop != KR_SESSION_ERR_STOPPING)
         return 23;
@@ -450,6 +695,30 @@ int main()
         kr_session_is_owner(id) != 0 ||
         kr_session_start(id, 0, nullptr) != KR_SESSION_FAILURE)
         return 28;
+    KrSchedEnter staleEnter{};
+    staleEnter.size = static_cast<uint32_t>(sizeof(staleEnter));
+    KrSchedPlan stalePlan{};
+    stalePlan.size = static_cast<uint32_t>(sizeof(stalePlan));
+    KrSchedPresentIn stalePin{};
+    stalePin.size = static_cast<uint32_t>(sizeof(stalePin));
+    KrSchedPresentOut stalePout{};
+    stalePout.size = static_cast<uint32_t>(sizeof(stalePout));
+    KrSchedRetryOut staleRetry{};
+    staleRetry.size = static_cast<uint32_t>(sizeof(staleRetry));
+    KrSchedStats staleStats{};
+    staleStats.size = static_cast<uint32_t>(sizeof(staleStats));
+    if (kr_sched_enter(id, &staleEnter, &stalePlan) != KR_SESSION_ERR_STALE ||
+        kr_sched_present(id, &stalePin, &stalePout) != KR_SESSION_ERR_STALE ||
+        kr_sched_note_generation(id, 1, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_report_presented(id, 1, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_report_retry(id, 1, &staleRetry) != KR_SESSION_ERR_STALE ||
+        kr_sched_report_no_window(id, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_report_fatal(id, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_note_advance(id, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_note_wait(id, 1) != KR_SESSION_ERR_STALE ||
+        kr_sched_get_stats(id, &staleStats) != KR_SESSION_ERR_STALE ||
+        kr_sched_next_wait_ms(id) != KR_SESSION_ERR_STALE)
+        return 30;
     if (kr_session_create(KR_SESSION_ABI_VERSION, &callbacks) != 0)
         return 29;
     return 0;
