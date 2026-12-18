@@ -8,12 +8,18 @@ if (!runtime || !new File(runtime, 'arm64-v8a/libkrkrsdl3.so').isFile()) {
     throw new GradleException('Set NATIVE_HOST_LIBS to the isolated native host JNI library directory (arm64-v8a/libkrkrsdl3.so)')
 }
 
+def minSdkVersion = 29
+def minSdkEnv = System.getenv('NATIVE_HOST_MIN_SDK')
+if (minSdkEnv != null && !minSdkEnv.trim().isEmpty()) {
+    minSdkVersion = Integer.parseInt(minSdkEnv.trim())
+}
+
 android {
     namespace 'org.tvp.nativehost'
     compileSdk 35
     defaultConfig {
         applicationId 'org.tvp.nativehost'
-        minSdk 29
+        minSdk minSdkVersion
         targetSdk 35
         ndk { abiFilters 'arm64-v8a' }
     }

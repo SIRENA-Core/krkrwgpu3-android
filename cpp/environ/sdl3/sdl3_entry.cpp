@@ -26,6 +26,7 @@
 #include "RenderManager.h"
 #include "WindowIntf.h"
 #include "Platform.h"
+#include "PlatformSoftware.h"
 #include "MainWindowLayer.h"
 #include "eventCallbackFun.h"
 #include "TVPSettings.h"
@@ -71,6 +72,8 @@ static bool MapFinger(float x, float y, int& px, int& py)
     if (TVPSettings.renderer == "wgpu" && !krkrsdl3::wg::HasDisplayedSurface())
         return false;
 #endif
+    if (TVPSettings.renderer == "software" && !krkrsdl3::software::HasDisplayedSurface())
+        return false;
     auto sprite = krkrsdl3::KRKR_Get_Current_Sprite();
     krkrsdl3::OutputSize current;
     return sprite && krkrsdl3::platform::QuerySize(current) && current == displayed.size &&
@@ -642,12 +645,9 @@ krkrsdl3::EngineResult TickEngineScheduled()
             return EngineResult::Continue;
         }
         const Uint64 presentBegin = SDL_GetTicks();
-        SDL_Renderer* renderer = krkrsdl3::platform::Renderer();
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
-        SDL_RenderClear(renderer);
         KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
-        if (!KR_SCENE_TIME(present, SDL_RenderPresent(renderer)))
-            return RetryPresent("SDL_RenderPresent");
+        if (!krkrsdl3::software::LastPresentOK())
+            return RetryPresent("native software present");
         recoveredAttempts = SchedReportPresented(0);
         const Uint64 presentedAt = SDL_GetTicks();
         presentMs += presentedAt - presentBegin;
@@ -1068,15 +1068,10 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
             return EngineResult::Continue;
         }
         const Uint64 presentBegin = SDL_GetTicks();
-        SDL_Renderer* renderer = krkrsdl3::platform::Renderer();
-        // 写入缓冲区
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
-        SDL_RenderClear(renderer);
-        // 合成器完成渲染
+        // 合成器完成渲染并提交到原生软件输出
         KR_SCENE_TIME(draw, krkrsdl3::TVPRenderOnce(RW, RH));
-        // 渲染
-        if (!KR_SCENE_TIME(present, SDL_RenderPresent(renderer)))
-            return RetryPresent("SDL_RenderPresent");
+        if (!krkrsdl3::software::LastPresentOK())
+            return RetryPresent("native software present");
         lastSoftwarePresent = SDL_GetTicks();
         presentMs += SDL_GetTicks() - presentBegin;
         ++presents;
@@ -1138,9 +1133,12 @@ void krkrsdl3::DestroyEngine()
     }
     krkrsdl3::TVPShutdownRenderBackend();
 #ifdef KR_ENABLE_VULKAN
-    krkrsdl3::vk::Close();
-#elif defined(KR_ENABLE_WGPU)
-    wg::Close();
+    if (TVPSettings.renderer == "vulkan")
+        krkrsdl3::vk::Close();
+#endif
+#ifdef KR_ENABLE_WGPU
+    if (TVPSettings.renderer == "wgpu")
+        wg::Close();
 #endif
     if (TVPSettings.renderer == "opengl")
         krkrsdl3::platform::DestroyGLContext();

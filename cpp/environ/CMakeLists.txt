@@ -21,6 +21,7 @@ if(KR_NATIVE_HOST)
         ${KRKRSDL_ENVIRON_PATH}/common/HostUiRequests.cpp
         ${KRKRSDL_ENVIRON_PATH}/common/HostUi.cpp
         ${KRKRSDL_ENVIRON_PATH}/android/audio_aaudio.cpp
+        ${KRKRSDL_ENVIRON_PATH}/android/software_output.cpp
         ${KRKRSDL_ENVIRON_PATH}/common/EngineInput.cpp
         ${KRKRSDL_ENVIRON_PATH}/unix/unix_file.cpp
         ${KRKRSDL_ENVIRON_PATH}/android/native/native_core.cpp
@@ -53,7 +54,12 @@ else()
         ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_platform.cpp
         ${KRKRSDL_ENVIRON_PATH}/sdl3/sdl3_pump.cpp
         ${KRKRSDL_ENVIRON_PATH}/android/audio_aaudio.cpp
+        ${KRKRSDL_ENVIRON_PATH}/android/software_output.cpp
     )
+endif()
+
+if(ANDROID_PLATFORM MATCHES "^android-(1[0-9]|2[0-7])$")
+    list(APPEND KRKRSDL_ENVIRON_SRC ${KRKRSDL_ENVIRON_PATH}/android/glob_compat.cpp)
 endif()
 
 if(NOT USE_FFMPEG)

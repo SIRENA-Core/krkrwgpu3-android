@@ -60,6 +60,7 @@ bool CallJavaShowFileDialog(uint64_t generation,
                             const std::string& title,
                             const std::string& initial);
 bool CallJavaShowIme(uint64_t generation, bool show);
+bool CallJavaRequestSoftwareOutput(uint64_t generation);
 bool CallJavaCancelAll(uint64_t generation);
 bool CallJavaDismissRequest(uint64_t generation, int64_t request);
 } // namespace krhost

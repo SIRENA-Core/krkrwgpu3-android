@@ -165,17 +165,22 @@ if(KR_RUST_ACTIVE)
             cpp/environ/android/native/native_entry.cpp
             cpp/environ/android/native/native_jni.cpp
             cpp/environ/android/native/native_ui.cpp)
-        set_property(SOURCE ${kr_native_sources} APPEND PROPERTY COMPILE_DEFINITIONS
+        set(kr_native_host_defs
             KR_NATIVE_HOST=1
             KR_ENABLE_RUST=1
-            KR_RUST_SCHEDULER=1
-            KR_ENABLE_WGPU=1)
-        if(KR_WGPU_GPU_MESH)
-            set_property(SOURCE ${kr_native_sources} APPEND PROPERTY COMPILE_DEFINITIONS
-                KR_WGPU_GPU_MESH=1)
+            KR_RUST_SCHEDULER=1)
+        if(KR_WGPU_ACTIVE)
+            list(APPEND kr_native_host_defs KR_ENABLE_WGPU=1)
+            if(KR_WGPU_GPU_MESH)
+                list(APPEND kr_native_host_defs KR_WGPU_GPU_MESH=1)
+            endif()
         endif()
-        set_property(SOURCE ${kr_native_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
-            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+        set_property(SOURCE ${kr_native_sources} APPEND PROPERTY COMPILE_DEFINITIONS
+            ${kr_native_host_defs})
+        if(KR_WGPU_ACTIVE)
+            set_property(SOURCE ${kr_native_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
+                "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+        endif()
     endif()
     add_executable(rust_contract EXCLUDE_FROM_ALL tests/render/rust_contract.cpp)
     target_include_directories(rust_contract PRIVATE cpp/environ)

@@ -3,9 +3,12 @@
 #include "common/PlatformPump.h"
 #include "common/SessionWait.h"
 #include "RustBridge.h"
+#include "PlatformSoftware.h"
 #include "native_internal.h"
 #include "native_jni.h"
+#if defined(KR_ENABLE_WGPU)
 #include "wgpu/Output.h"
+#endif
 
 #include "common/PlatformServices.h"
 #include <atomic>
@@ -209,6 +212,7 @@ void krkrsdl3::RequestSessionStop()
 #if defined(KR_ENABLE_WGPU)
     krkrsdl3::wg::WakeStartupWait();
 #endif
+    krkrsdl3::software::WakeStartupWait();
     krhost::CancelHostUiRequests();
 }
 

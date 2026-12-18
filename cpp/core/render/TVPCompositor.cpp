@@ -29,6 +29,7 @@
 #include <unordered_set>
 #include "TVPDebug.h"
 #include "Platform.h"
+#include "PlatformSoftware.h"
 #include "TVPSettings.h"
 
 //---------------------------------------------------------------------------
@@ -413,20 +414,6 @@ static void GL_DrawTexture(TVPSprite* sp, int w, int h)
     glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), scaledW / w, scaledH / h);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
-static void SW_DrawTexture(TVPSprite* sp, int w, int h)
-{
-    // 基础计算
-    float currScale = std::min(((float)w) / sp->width, ((float)h) / sp->height);
-    sp->scale = currScale;
-    float scaledW = currScale * sp->width;
-    float scaledH = currScale * sp->height;
-    float xPos = (w - scaledW) / 2.0;
-    sp->xPos = xPos;
-    float yPos = (h - scaledH) / 2.0;
-    sp->yPos = yPos;
-    // 完成
-    TVPRenderTextureBackend(sp, sp->xPos, sp->yPos, scaledW, scaledH);
-}
 
 class TVPSoftwareRenderBackend : public iTVPRenderBackend
 {
@@ -458,6 +445,10 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
     float LayerColor[4] = {0, 0, 0, 0};
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
+    std::vector<uint32_t> framePixels;
+    std::vector<int> frameColumns;
+    int frameW = 0;
+    int frameH = 0;
 
     static uint8_t Clampf(float v)
     {
@@ -719,6 +710,26 @@ protected:
         }
         return nullptr;
     }
+    struct PixelSource
+    {
+        const uint32_t* pixels = nullptr;
+        int width = 0;
+        int height = 0;
+    };
+    PixelSource FindPixelSource(void* handle) const
+    {
+        if (Texture* texture = FindTexture(handle))
+        {
+            if (texture->width > 0 && texture->height > 0 && !texture->pixels.empty())
+                return {(const uint32_t*)texture->pixels.data(), texture->width, texture->height};
+        }
+        if (Target* target = FindTarget(handle))
+        {
+            if (target->width > 0 && target->height > 0 && !target->pixels.empty())
+                return {(const uint32_t*)target->pixels.data(), target->width, target->height};
+        }
+        return {};
+    }
 
 public:
     ~TVPSoftwareRenderBackend() override
@@ -729,15 +740,24 @@ public:
             delete texture;
     }
     const char* GetName() const override { return "software"; }
-    void BeginFrame(int winWidth, int winHeight) override {}
-    void EndFrame() override {}
+    void BeginFrame(int winWidth, int winHeight) override
+    {
+        frameW = winWidth > 0 ? winWidth : 0;
+        frameH = winHeight > 0 ? winHeight : 0;
+        if (frameW > 0 && frameH > 0)
+            framePixels.assign((size_t)frameW * frameH, 0xFF000000u);
+        else
+            framePixels.clear();
+    }
+    void EndFrame() override
+    {
+        if (frameW > 0 && frameH > 0 && !framePixels.empty())
+            krkrsdl3::software::PresentFrame(reinterpret_cast<const uint8_t*>(framePixels.data()),
+                                             frameW, frameH, frameW * 4);
+    }
     void* CreateWindowTexture(int width, int height) override
     {
-        TVPSprite sp;
-        sp.width = width;
-        sp.height = height;
-        TVPCreateTextureBackend(sp);
-        return sp.texture.swTexture;
+        return CreateTexture(width, height);
     }
     void UpdateWindowTexture(void* handle,
                              const uint8_t* buff,
@@ -749,22 +769,72 @@ public:
                              int updateWidth,
                              int updateHeight) override
     {
-        TVPSprite sp;
-        sp.texture.swTexture = handle;
-        TVPUpdateTextureBackend(&sp, (uint8_t*)buff, updateX, updateY, updateWidth, updateHeight,
-                                pitch);
+        (void)width;
+        (void)height;
+        Texture* texture = FindTexture(handle);
+        if (!texture || !buff || updateX < 0 || updateY < 0 || updateWidth <= 0 ||
+            updateHeight <= 0 || updateX > texture->width - updateWidth ||
+            updateY > texture->height - updateHeight || pitch < updateWidth * 4)
+            return;
+        uint8_t* dst = texture->pixels.data();
+        const size_t dstPitch = (size_t)texture->width * 4;
+        for (int i = 0; i < updateHeight; ++i)
+        {
+            std::memcpy(dst + (size_t)(updateY + i) * dstPitch + (size_t)updateX * 4,
+                        buff + (size_t)i * pitch, (size_t)updateWidth * 4);
+        }
     }
     void DestroyWindowTexture(void* handle) override
     {
-        TVPSprite sp;
-        sp.texture.swTexture = handle;
-        TVPDestroyTextureBackend(&sp);
+        DestroyTexture(handle);
     }
     void DrawWindowTexture(void* handle, float posX, float posY, float width, float height) override
     {
-        TVPSprite sp;
-        sp.texture.swTexture = handle;
-        TVPRenderTextureBackend(&sp, (int)posX, (int)posY, (int)width, (int)height);
+        const PixelSource src = FindPixelSource(handle);
+        if (!src.pixels || frameW <= 0 || frameH <= 0 || framePixels.empty() || width <= 0.0f ||
+            height <= 0.0f)
+            return;
+        const int dstW = (int)width;
+        const int dstH = (int)height;
+        if (dstW <= 0 || dstH <= 0)
+            return;
+        const int dstX = (int)posX;
+        const int dstY = (int)posY;
+        const int startX = std::max(0, dstX);
+        const int startY = std::max(0, dstY);
+        const int endX = std::min(frameW, dstX + dstW);
+        const int endY = std::min(frameH, dstY + dstH);
+        if (startX >= endX || startY >= endY)
+            return;
+        const bool sameSize = src.width == dstW && src.height == dstH;
+        if (!sameSize)
+        {
+            frameColumns.resize(endX - startX);
+            for (int x = startX; x < endX; ++x)
+            {
+                const int rel = x - dstX;
+                frameColumns[x - startX] =
+                    std::min(src.width - 1, (int)((int64_t)rel * src.width / dstW));
+            }
+        }
+        for (int y = startY; y < endY; ++y)
+        {
+            const int relY = y - dstY;
+            const int sy = sameSize
+                               ? relY
+                               : std::min(src.height - 1,
+                                          (int)((int64_t)relY * src.height / dstH));
+            const uint32_t* srcRow = src.pixels + (size_t)sy * src.width;
+            uint32_t* dstRow = framePixels.data() + (size_t)y * frameW;
+            for (int x = startX; x < endX; ++x)
+            {
+                const int sx = sameSize ? (x - dstX) : frameColumns[x - startX];
+                // Match the previous SDL window-texture blend (source color
+                // replaces destination); RGB-only scenes keep alpha 0.
+                const uint32_t p = srcRow[sx];
+                dstRow[x] = (p & 0x00FFFFFFu) | 0xFF000000u;
+            }
+        }
     }
     // 软件后端：扫像素统计场景贴图的 alpha 通道是否可用、是否含纯黑占位。
     // alpha 通道整片为 0 且颜色在 RGB 里时（本游戏实测形态），场景必须按
@@ -772,14 +842,12 @@ public:
     bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override
     {
         stats = TVPSceneProbeStats();
-        // handle 可能是 window texture（SDL_Texture）或 Target；此处只处理 Target
-        Target* t = FindTarget(handle);
-        if (!t)
+        // handle 可能是 window texture 或 Target：软件后端两者都直接持有 CPU 像素。
+        const PixelSource source = FindPixelSource(handle);
+        if (!source.pixels)
             return false;
-        const int w = t->width, h = t->height;
-        if (w <= 0 || h <= 0 || t->pixels.empty())
-            return false;
-        const uint32_t* px = (const uint32_t*)t->pixels.data();
+        const int w = source.width, h = source.height;
+        const uint32_t* px = source.pixels;
         // 稀疏采样：每 16 行取一行，每 16 列取一列。
         // 纯黑判定 ≤4/255：CG 层的占位是游戏用 0xff000000 填出来的绝对黑，
         // 而美术的暗部（头发/阴影）几乎不会整片落在 0~4，据此区分。
@@ -827,40 +895,104 @@ public:
     void DrawWindowTextureScreen(void* handle, float posX, float posY, float width,
                                      float height) override
     {
-        Target* src = FindTarget(handle);
-        if (!src || !CurrentTarget || width <= 0 || height <= 0)
+        if (width <= 0 || height <= 0)
             return;
-        const int sw = src->width, sh = src->height;
-        const int dw = CurrentTarget->width, dh = CurrentTarget->height;
-        uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
-        const uint32_t* s = (const uint32_t*)src->pixels.data();
-        const int x0 = (int)posX, y0 = (int)posY;
-        for (int y = 0; y < (int)height; ++y)
+        if (Target* src = FindTarget(handle))
         {
-            const int dy = y0 + y;
-            if (dy < 0 || dy >= dh)
-                continue;
-            const int sy = (int)((float)y * sh / height);
-            if (sy < 0 || sy >= sh)
-                continue;
-            for (int x = 0; x < (int)width; ++x)
+            if (CurrentTarget)
             {
-                const int dx = x0 + x;
-                if (dx < 0 || dx >= dw)
-                    continue;
-                const int sx = (int)((float)x * sw / width);
-                if (sx < 0 || sx >= sw)
-                    continue;
-                const uint32_t p = s[(size_t)sy * sw + sx];
+                const int sw = src->width, sh = src->height;
+                const int dw = CurrentTarget->width, dh = CurrentTarget->height;
+                uint32_t* dst = (uint32_t*)CurrentTarget->pixels.data();
+                const uint32_t* s = (const uint32_t*)src->pixels.data();
+                const int x0 = (int)posX, y0 = (int)posY;
+                for (int y = 0; y < (int)height; ++y)
+                {
+                    const int dy = y0 + y;
+                    if (dy < 0 || dy >= dh)
+                        continue;
+                    const int sy = (int)((float)y * sh / height);
+                    if (sy < 0 || sy >= sh)
+                        continue;
+                    for (int x = 0; x < (int)width; ++x)
+                    {
+                        const int dx = x0 + x;
+                        if (dx < 0 || dx >= dw)
+                            continue;
+                        const int sx = (int)((float)x * sw / width);
+                        if (sx < 0 || sx >= sw)
+                            continue;
+                        const uint32_t p = s[(size_t)sy * sw + sx];
+                        const int sr = (int)(p & 0xff), sg = (int)((p >> 8) & 0xff),
+                                  sb = (int)((p >> 16) & 0xff);
+                        // 场景是「元素 × alpha 压在纯黑占位区上」：rgb = a*color。
+                        // 取 a ≈ max(rgb) 反推不透明度，再做标准 alpha 合成
+                        // out = src.rgb + dst*(1-a)：纯黑占位区露出模型，对话框与原始设计一致。
+                        int a = sr;
+                        if (sg > a) a = sg;
+                        if (sb > a) a = sb;
+                        uint32_t& d = dst[(size_t)dy * dw + dx];
+                        const int dr = (int)(d & 0xff), dg = (int)((d >> 8) & 0xff),
+                                  db = (int)((d >> 16) & 0xff);
+                        int nr = sr + dr * (255 - a) / 255;
+                        int ng = sg + dg * (255 - a) / 255;
+                        int nb = sb + db * (255 - a) / 255;
+                        if (nr > 255) nr = 255;
+                        if (ng > 255) ng = 255;
+                        if (nb > 255) nb = 255;
+                        d = (uint32_t)nr | ((uint32_t)ng << 8) | ((uint32_t)nb << 16) |
+                            (d & 0xff000000u);
+                    }
+                }
+                return;
+            }
+        }
+        const PixelSource src = FindPixelSource(handle);
+        if (!src.pixels || frameW <= 0 || frameH <= 0 || framePixels.empty())
+            return;
+        const int dstW = (int)width;
+        const int dstH = (int)height;
+        if (dstW <= 0 || dstH <= 0)
+            return;
+        const int dstX = (int)posX;
+        const int dstY = (int)posY;
+        const int startX = std::max(0, dstX);
+        const int startY = std::max(0, dstY);
+        const int endX = std::min(frameW, dstX + dstW);
+        const int endY = std::min(frameH, dstY + dstH);
+        if (startX >= endX || startY >= endY)
+            return;
+        const bool sameSize = src.width == dstW && src.height == dstH;
+        if (!sameSize)
+        {
+            frameColumns.resize(endX - startX);
+            for (int x = startX; x < endX; ++x)
+            {
+                const int rel = x - dstX;
+                frameColumns[x - startX] =
+                    std::min(src.width - 1, (int)((int64_t)rel * src.width / dstW));
+            }
+        }
+        for (int y = startY; y < endY; ++y)
+        {
+            const int relY = y - dstY;
+            const int sy = sameSize
+                               ? relY
+                               : std::min(src.height - 1,
+                                          (int)((int64_t)relY * src.height / dstH));
+            const uint32_t* srcRow = src.pixels + (size_t)sy * src.width;
+            uint32_t* dstRow = framePixels.data() + (size_t)y * frameW;
+            for (int x = startX; x < endX; ++x)
+            {
+                const int sx = sameSize ? (x - dstX) : frameColumns[x - startX];
+                const uint32_t p = srcRow[sx];
                 const int sr = (int)(p & 0xff), sg = (int)((p >> 8) & 0xff),
                           sb = (int)((p >> 16) & 0xff);
-                // 场景是「元素 × alpha 压在纯黑占位区上」：rgb = a*color。
-                // 取 a ≈ max(rgb) 反推不透明度，再做标准 alpha 合成
-                // out = src.rgb + dst*(1-a)：纯黑占位区露出模型，对话框与原始设计一致。
+                // 场景贴图按「alpha ≈ max(rgb)」键控，screen 合成到 CPU 帧缓冲。
                 int a = sr;
                 if (sg > a) a = sg;
                 if (sb > a) a = sb;
-                uint32_t& d = dst[(size_t)dy * dw + dx];
+                const uint32_t d = dstRow[x];
                 const int dr = (int)(d & 0xff), dg = (int)((d >> 8) & 0xff),
                           db = (int)((d >> 16) & 0xff);
                 int nr = sr + dr * (255 - a) / 255;
@@ -869,8 +1001,8 @@ public:
                 if (nr > 255) nr = 255;
                 if (ng > 255) ng = 255;
                 if (nb > 255) nb = 255;
-                d = (uint32_t)nr | ((uint32_t)ng << 8) | ((uint32_t)nb << 16) |
-                    (d & 0xff000000u);
+                dstRow[x] = (uint32_t)nr | ((uint32_t)ng << 8) | ((uint32_t)nb << 16) |
+                            0xFF000000u;
             }
         }
     }

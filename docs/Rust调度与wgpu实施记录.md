@@ -1506,3 +1506,161 @@ scheduler/原生宿主 11 项回归通过。S6 阶段完成。
   失败回退：切回 `50e049d` 并配对重建该提交的宿主/库（旧 SDL 音频与 C 静默桩）。
 - 下阶段准入：S7 原生软件输出分离 CPU 合成与呈现，C 组 wgpu 失败回退/显式软件 D 组
   验证颜色、方向、透明、黑边、触摸、恢复与退出。
+
+## 2026-12-18 · S7 原生软件输出
+
+结论：CPU 图层合成与 SDL_Renderer 上屏分离，A/B/C/D 共用原生软件呈现
+（`cpp/environ/android/software_output.cpp` + `TVPSoftwareRenderBackend` 内部 CPU
+帧缓冲），SDL 软件路径不再调用 `SDL_CreateRenderer`/`SDL_Render*`/SDL 纹理；
+新增 D 组软件专用原生宿主（`KR_NATIVE_HOST=ON + KR_ENABLE_WGPU=OFF`）与 C 组 wgpu
+启动失败注入。D 组显式软件与 C 组注入回退运行同一真机脚本通过（颜色、方向、透明、
+黑边、触摸、恢复、退出），A/B 软件回退、C 组原 11 项与音频回归通过；另在 API 26
+arm64 模拟器用 minSdk 26 D 宿主验证普通 SurfaceView 撤销/重建同步。S7 阶段完成。
+
+- 基线 `206928f`。改动：
+  - 新增 `cpp/environ/PlatformSoftware.h`、`cpp/environ/android/software_output.cpp`、
+    `android/native/java/org/tvp/wgpu/SoftwareOutput.java`；`TVPCompositor.cpp` 的
+    软件后端不再调用 `TVP*TextureBackend`，窗口纹理改为内部 CPU `Texture`，
+    `BeginFrame` 分配 RGBA 帧（不透明黑底），`UpdateWindowTexture` 按行复制更新区，
+    `DrawWindowTexture` 最近邻缩放合成（正常窗口绘制沿用旧 SDL 颜色因子 ONE/ZERO
+    的 RGB 复制语义，保留 RGB-only/alpha=0 场景；`DrawWindowTextureScreen` 保留
+    目标路径并对帧缓冲/Texture 做 max(rgb) 键控合成；`ProbeSceneTexture` 支持
+    Texture+Target），`EndFrame` 调用 `software::PresentFrame`；`TVPWgpuBackend`
+    显式 `EndFrame() override {}`，不触发软件呈现。删除 `PlatformView.h` 的四个
+    软件纹理/呈现回调与 `sdl3_platform.cpp`/`native_entry.cpp` 中对应定义。
+  - 原生软件呈现：`software_output.cpp` 以 `ANativeWindow_lock` 取得实际
+    `ANativeWindow_Buffer` 的 width/height/stride/format，检查 32 位
+    `WINDOW_FORMAT_RGBA_8888`/`RGBX_8888` 或 `RGB_565`（四舍五入量化），全缓冲填
+    不透明黑（含 stride padding），按 `min(bufW/srcW, bufH/srcH)` 居中适配，按行
+    复制或最近邻缩放，再 `ANativeWindow_unlockAndPost`；`SurfaceLock` RAII 保证
+    成功 lock 恰好 unlock 一次、失败 lock 不 unlock；窗口引用由
+    `shared_ptr<Window>`/`ANativeWindow_acquire/release` 配对，所有 ANativeWindow
+    调用在互斥区外。SDL 直接附件 `AttachNativeWindow/DetachNativeWindow`；原生
+    宿主 JNI `offer/withdraw` 维护 pending/current，拒绝 `id<=lastAcceptedId` 的过期
+    offer，withdraw 只摘匹配 pending，`Prepare/PresentFrame/HasDisplayedSurface`
+    仅接受 `current==pending` 的活动窗口，present 成功且窗口仍活动时才更新
+    `submitted`；首次成功记录
+    `Software output window=<req> buffer=<actual> stride=<n> format=<n>`，锁/解锁/
+    非法缓冲告警限频。`SoftwareOutput.java` 直接使用父 `SurfaceView` 的
+    `SurfaceHolder`（不依赖 SurfaceControl，API<29 可用），`surfaceChanged` 换代
+    offer、`surfaceDestroyed`/`detach` withdraw，不调用 `Surface.release()`。
+  - A/B SDL 宿主：`InitSoftwareRenderer` 从
+    `SDL_GetWindowProperties` 的 `SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER` 取
+    ANativeWindow 并 `software::AttachNativeWindow`，日志
+    `SWRender Backend: native`；`DestroyRenderer`/`DestroyWindow`/`FallbackToSoftware`
+    配对 detach。scheduled/non-scheduled 软件分支只调用 `TVPRenderOnce`，以
+    `software::LastPresentOK()` 决定 `RetryPresent("native software present")`；
+    `MapFinger` 对软件同样要求 `software::HasDisplayedSurface()`；`DestroyEngine`
+    按实际 renderer 关闭 wgpu/软件输出。`PlatformView.h` 删除四个纹理/呈现回调。
+    A/B `SDL_` 未定义符号 53 → 42，SDL_Render*/SDL_*Texture* 符号全部消失
+    （剩余为窗口/属性/GL/事件/日志与两处驱动枚举）。
+  - 原生 C/D：`CMakeLists.txt` 放宽 `KR_NATIVE_HOST` 允许 `KR_ENABLE_WGPU=ON`（C）
+    或 `OFF`（D）；`cpp/cmake_main.txt` 对原生源按 `KR_WGPU_ACTIVE` 条件追加
+    `KR_ENABLE_WGPU=1`/`KR_WGPU_GPU_MESH=1`/presenter include（D 不编译 wgpu 宏与
+    `kr_presenter`）。`native_entry.cpp` 条件编译 wgpu：`wg::Prepare(true)` 返回
+    `no output surface` 时继续等待，其他初始化错误记录
+    `wgpu unavailable before startup, falling back to software: <reason>`，先
+    `wg::Close()` 关闭交换链/Surface 再进入软件路径；软件路径经
+    `krhost::CallJavaRequestSoftwareOutput`（`native_jni.cpp` 新 method cache
+    `hostRequestSoftwareOutput(J)V`）让 Activity 撤销 wgpu `OutputLayer` 后绑定
+    `SoftwareOutput`，等待 `software::Prepare(true)` 并记 `KR software ready: native`；
+    `TickEngine` 软件分支走 `Prepare(false)→SchedNoteGeneration→SchedPresent→
+    TVPRenderOnce→LastPresentOK→SchedReportPresented`，新代记录
+    `KR software submitted generation %llu` 并更新同一 `displayed` 坐标快照；
+    `MapFinger` 使用按 renderer 分派的输出活动性；`DestroyEngine` 关闭两种输出。
+    `native_jni.cpp` 新增 `nativeDefaultRenderer`（wgpu/software）；`RendererArgs.java`
+    从 `android/sdk/java` 移入共享 `android/native/java/org/tvp/krkrsdl3/`；
+    `NativeEngineActivity` 默认参数去掉强制 `-render=wgpu`，用
+    `nativeDefaultRenderer()+RendererArgs` 决定是否绑定 wgpu 子图层，父
+    `SurfaceView` 固定 `PixelFormat.RGBA_8888`，新增 `hostRequestSoftwareOutput`
+    并在销毁时 detach 软件/wgpu 输出。
+  - API<29：`tests/render/contracts.cmake` 新增 `KR_TEST_WGPU_STARTUP_FAIL`（与
+    `KR_TEST_WGPU_RETRY` 互斥），`tests/render/wgpu_startup_failure.cpp` 包装
+    `krwg_surface_open` 首次返回 nullptr 并记 `KRTest` `injected wgpu startup
+    failure`。`tests/nativehost/host/build.gradle` 支持 `NATIVE_HOST_MIN_SDK`
+    （默认 29）。为在 API 26 模拟器加载，`cpp/environ/CMakeLists.txt` 在
+    `ANDROID_PLATFORM` < 28 时加入 `cpp/environ/android/glob_compat.cpp`
+    （fnmatch/readdir 最小 `glob/globfree`，解决 FFmpeg `libavformat.a img2dec.o`
+    在 API<28 的 `glob` 未定义；默认 android-28 构建不含）。
+  - 测试：新增 `tests/nativehost/software.py`（D 显式/ C 注入回退共用；自建 640×360
+    场景含 `0x80ffffff` alpha128 子图层，断言 `Software output window=` 的
+    stride/format、三色与透明叠加、按实际 buffer 的黑边、两次触摸与恢复后第三次
+    触摸坐标快照、Home 恢复后新 `KR software submitted generation 2`、脚本结束一次、
+    BACK 退出一次；回退模式断言 `surface open failed` 回退日志且早于
+    `SoftwareOutput attach`）；`tests/session/README.md` 与
+    `tests/nativehost/README.md` 增补 S7 说明与 `RendererArgs.java` 新路径。
+- 修复过程：初版软件呈现直接使用 `ANativeWindow_lock` 后按截断量化 RGB_565，A/B
+  的 SDL 窗口实际为 RGB_565，`wgpu-no-output` 回退红色误差 6 超 ±5，改为四舍五入
+  量化后通过；CPU 窗口合成最初按 alpha 混合，会把 RGB-only（alpha=0）窗口内容
+  整屏跳过，改为按旧 SDL 颜色因子复制 RGB；测试中途发现 6 位 TJS 颜色高字节为 0
+  导致子图层透明，透明用例改用 `0x80ffffff`；`KR software ready: native` 偶发被
+  高日志量/未清 logcat 淹没，脚本改为尽力 `logcat -c`；API 26 模拟器首次
+  `ImmersiveModeConfirmation` 浮层抢占 BACK，测试前设置
+  `immersive_mode_confirmations confirmed`。
+- 构建与身份（Release arm64，独立构建目录；C-inject 为同一 C 配置加
+  `KR_TEST_WGPU_STARTUP_FAIL=ON`；D-api26 为 `-DANDROID_PLATFORM=android-26` +
+  `KR_ENABLE_WGPU=OFF`；SDL3 仍为
+  `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`
+  / Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,535,560 | `ed7852b0795248e26df594d16a65608f2a02e14b` | `25abced42be4b446c5a3d6be945a33323abe1103acf049f34d3a97ca4c5789f5` |
+| B | 32,557,736 | `3b72599a48aebd57142c6da6198ee0ac4e586ad2` | `056df876d6435bff79186004c1c8e93600e5e2a916f0596af16ca93a0c3aae97` |
+| C | 32,556,680 | `7e5800edce1d4255ef4fd2c0b7fb8c3675e09c0c` | `8566cec3f3ed6d0ed8e24e3a45a004b0f5335a44f6a78e483d0eacc5ef5aa0e4` |
+| D | 28,758,184 | `2872f616c235d2f74f7eab044186e60f08192840` | `8695723ec09d19d5f67482d2ccede9633f0d5c9dbbbb04d8f4ce306d60af6277` |
+| C-inject | 32,556,920 | `20108fd023893a254f0a50fb19ad1430b56a4791` | `d0615b7e34d1daa2ff0625ea93cc29af368fcf1b4570df9f24c03ccd26676332` |
+| D-api26 | 28,764,344 | `c238f02a154dcc8fa0da85312c1c93397c435b98` | `f5fdb8ff1d3d3aca930c39d34c6ed1ac16940c5bb92dd849b80c02dd60a0002c` |
+
+  A/B `SDL_` 未定义均 42；C/C-inject/D/D-api26 为 0，`DT_NEEDED` 无
+  `libSDL3.so`/`libaaudio.so`；D 两构建无 wgpu presenter/`kr_presenter` 链接且
+  `build.ninja` 中 `native_entry.cpp` 无 `KR_ENABLE_WGPU` 宏。A/B 经
+  `script/package-tyn.sh` 重新出包（dist SHA-256 与上表一致）；A/B/C/D/inject 宿主
+  APK 以最终库重建，D-api26 以 `NATIVE_HOST_MIN_SDK=26` 重建；APK SHA-256：
+  A `8773bd97a5fae0724ede67fc4c5d9a6c67a0b6199320d55bc6e44040ac516b6e`、
+  B `763fc2ed520c1ba1cd0b45ed3458b327cbec6d632e4065cdd52b36f1facb7168`、
+  C `3ecd6292377ed3ed1ba4e65ef20bdf85c0895a3f70b8388c23078179ca589b57`、
+  D `7268a97a282746252a3df3cd5b3b4a43330b12484eb1f333803244121d636c4f`、
+  C-inject `6987a6b8982631d42f20455dab8c5c85ef68ee5b4c893c425188285528b54d5`。
+  `git diff --check` 通过。
+- 真机（TB375FC，Android 16，arm64）：
+  - D 显式软件：`software.py --isolated --explicit-software` 通过；
+    `Render selection: requested=software effective=software`，无 wgpu 日志；
+    `Software output window=2944x1840 buffer=2944x1840 stride=2944 format=1`；
+    640×360 游戏三色、alpha128 白叠加 `(139,153,162)`、上下黑边（16:10 屏）、
+    两次触摸、Home 恢复新代 `KR software submitted generation 2`、恢复后触摸
+    坐标一致（80,60）、BACK 后 quit 一次。
+    （API 29+ 之前一轮未经 RGBA_8888 设置时父 SurfaceView 为 `format=4` 也已
+    渲染成功；设置 `PixelFormat.RGBA_8888` 后 D 真机与模拟器均为 format=1。）
+  - C 注入回退：同一脚本 `--fallback-inject` 通过；日志
+    `wgpu unavailable before startup, falling back to software: surface open failed`
+    早于 `SoftwareOutput attach`，无 `KR wgpu ready:`。C 普通 `check.py` 11 项全过、
+    `audio.py --native-host` 通过。
+  - A/B 回归：`wgpu.py`（触控/静态恢复 3 代/黑帧/默认/无输出回退软件采三色）A/B
+    通过；A `startup.py`/`dialogs.py`、B `scheduler.py`/`dialogs.py` 通过；
+    A/B `renderer_args.py` 各 30/30 通过（A 在模拟器占用宿主机负载时首轮出现 2 例
+    Java `EngineOutput attach` 日志 1.5 s 内未落盘，关闭模拟器后整轮 30/30；与
+    S7 改动无关的日志采样瞬态）。设备端 `mesh_contract` 输出
+    `512 software mesh comparisons passed`。
+- API 26 模拟器（`system-images;android-26;google_apis;arm64-v8a` 1280×720
+  SwiftShader，D-api26 宿主 install 成功 minSdk=26）：`software.py
+  --isolated --explicit-software` 通过——`Software output window=1280x720
+  buffer=1280x720 stride=1280 format=1`，颜色/透明/触摸，`SoftwareOutput revoke
+  generation=1`（Home）→ `software offered/attach generation=2` →
+  `KR software submitted generation 2`，恢复后触摸 `80,60,0`，BACK 退出一次；验证
+  普通 SurfaceView 的 Surface 销毁/重建与代际切换同步。模拟器 AVD 使用后已删除。
+- 未执行与风险：API 26–28 真机未验证（仅有 API 26 arm64 模拟器，SwiftShader；
+  API 26 上 `C` 组未测——其 Java 侧 wgpu 子图层依赖 API 29+，`minSdk` 默认 29）；
+  A/B 显式软件/恢复仅由参数矩阵与 `wgpu-no-output` 回退采样/日志覆盖，未在 SDL
+  宿主做独立 Home/触摸矩阵；SDL 窗口 surface 为 RGB 565，颜色经四舍五入量化；
+  旧 `tests/render/faults.cpp`（包装 SDL_CreateRenderer/SDL_RenderPresent）与
+  `baseline.py` G 组未按新路径重跑；C/D/A/B 的 wgpu 运行期失败仍按既有契约
+  `FailOutput`，仅启动脚本前允许回退；Live2D/Emote/真实游戏在软件输出下的遮罩、
+  透明与性能未测（仅自建场景与 `mesh_contract`）；长稳/内存与跨设备像素比较未做；
+  A/B `SDL_GetNumRenderDrivers/GetRenderDriver` 保留给旧对照构建，S8 清理。
+  失败回退：保留 S6 提交 `206928f` 及匹配宿主/库重新构建（旧 SDL_Renderer 软件
+  路径与 wgpu 宿主），不混装不同阶段库/宿主。
+- 下阶段准入：S8 无 SDL 完整构建——在 project()/vcpkg 解析前决定平台，限定
+  `vcpkg.json` 的 sdl3/sdl3-ttf/SDL Vulkan feature，独立原生源清单去 SDL 头/
+  `SDL_main`/链接/旧 Java glue/打包规则，新检查脚本与产物说明，保留
+  `script/package-tyn.sh` 旧双库身份检查；C/D 跑隔离完整游戏。

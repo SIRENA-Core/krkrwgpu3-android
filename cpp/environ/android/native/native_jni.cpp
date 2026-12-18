@@ -27,6 +27,7 @@ struct HostMethods
     jmethodID showMenu = nullptr;
     jmethodID showFileDialog = nullptr;
     jmethodID showIme = nullptr;
+    jmethodID requestSoftware = nullptr;
     jmethodID dismissRequest = nullptr;
     jmethodID cancelAll = nullptr;
 };
@@ -668,6 +669,22 @@ bool CallJavaShowIme(uint64_t generation, bool show)
     return ok;
 }
 
+bool CallJavaRequestSoftwareOutput(uint64_t generation)
+{
+    ScopedEnv scoped;
+    JNIEnv* env = scoped.get();
+    jobject activity = nullptr;
+    HostMethods methods;
+    if (!AcquireActivity(generation, scoped, activity, methods))
+        return false;
+    env->CallVoidMethod(activity, methods.requestSoftware, static_cast<jlong>(generation));
+    bool ok = !env->ExceptionCheck();
+    if (!ok)
+        env->ExceptionClear();
+    env->DeleteLocalRef(activity);
+    return ok;
+}
+
 bool CallJavaCancelAll(uint64_t generation)
 {
     ScopedEnv scoped;
@@ -707,6 +724,21 @@ extern "C" bool kr_platform_open_url(const char* url)
     return OpenUrlWithHost(url);
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_tvp_nativehost_NativeEngineActivity_nativeDefaultRenderer(JNIEnv* env, jclass)
+{
+    if (!env)
+        return nullptr;
+#if defined(KR_ENABLE_WGPU)
+    jstring result = env->NewStringUTF("wgpu");
+#else
+    jstring result = env->NewStringUTF("software");
+#endif
+    if (!result && env->ExceptionCheck())
+        env->ExceptionClear();
+    return result;
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_org_tvp_nativehost_NativeEngineActivity_nativeHostAttach(JNIEnv* env,
                                                               jobject thiz,
@@ -743,11 +775,12 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeHostAttach(JNIEnv* env,
     methods.showFileDialog = method(
         "hostShowFileDialog", "(JJILjava/lang/String;Ljava/lang/String;)V");
     methods.showIme = method("hostShowIme", "(JZ)V");
+    methods.requestSoftware = method("hostRequestSoftwareOutput", "(J)V");
     methods.dismissRequest = method("hostDismissRequest", "(JJ)V");
     methods.cancelAll = method("hostCancelAll", "(J)V");
     if (!methods.showInputBox || !methods.showMessageBox || !methods.showMenu ||
-        !methods.showFileDialog || !methods.showIme || !methods.dismissRequest ||
-        !methods.cancelAll)
+        !methods.showFileDialog || !methods.showIme || !methods.requestSoftware ||
+        !methods.dismissRequest || !methods.cancelAll)
     {
         env->ExceptionClear();
         env->DeleteLocalRef(cls);

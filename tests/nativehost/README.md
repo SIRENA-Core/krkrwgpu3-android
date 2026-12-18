@@ -1,10 +1,12 @@
 # S4 独立 Android 原生宿主（C 组）
 
-仅测试 Android API 29+、arm64-v8a、Debug。宿主不继承 SDLActivity、不启动
-SDLThread，也不创建 SDL 窗口或使用 SDL 事件/输入；引擎由 `libkrkrsdl3.so`
-内的 Rust 会话/调度器和独立引擎线程驱动，画面经 wgpu 呈现到
-`org.tvp.wgpu.EngineOutput/OutputLayer` 子图层。本目录的 APK 和脚本只服务
-于自建测试，不读取商业游戏资产。
+仅测试 Android arm64-v8a、Debug；C 组 wgpu 宿主要求 API 29+，D 组软件宿主
+`NATIVE_HOST_MIN_SDK=26` 可在 API 26 模拟器运行（见 S7 小节）。宿主不继承
+SDLActivity、不启动 SDLThread，也不创建 SDL 窗口或使用 SDL 事件/输入；引擎由
+`libkrkrsdl3.so` 内的 Rust 会话/调度器和独立引擎线程驱动，画面经 wgpu 呈现到
+`org.tvp.wgpu.EngineOutput/OutputLayer` 子图层，或在软件路径经
+`org.tvp.wgpu.SoftwareOutput` 的普通 SurfaceView Surface 原生锁定呈现。本目录
+的 APK 和脚本只服务于自建测试，不读取商业游戏资产。
 
 ## 构建原生宿主变体
 
@@ -21,8 +23,10 @@ cmake --build "$BUILD_C" --target krkrsdl3
 ```
 
 `KR_NATIVE_HOST=ON` 只接受 arm64-v8a，并要求 `KR_ENABLE_RUST=ON`、
-`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
-`KR_RUST_LOOP=OFF`；不满足时 CMake 报错并打印有效组合。原生源清单排除
+`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_VULKAN=OFF`、`KR_RUST_LOOP=OFF`；
+`KR_ENABLE_WGPU=ON` 为 C 组（wgpu 默认 + 启动失败回退软件），
+`KR_ENABLE_WGPU=OFF` 为 D 组（无 wgpu presenter，默认/显式软件输出），不满足时
+CMake 报错并打印有效组合。原生源清单排除
 `android_core.cpp`、`android_host_ui.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、
 `sdl3_platform.cpp`、`sdl3_pump.cpp`、`sdl3_input.cpp`（`sdl3_dialog.cpp` 已由公共
 UI 层取代并删除），时间/日志/CPU/语言/显示/URL/线程/文件/UI 请求等平台服务由
@@ -52,7 +56,8 @@ Gradle 工程 `tests/nativehost/host` 只编译 `org.tvp.nativehost` 与仓库
 `android/native/java`（`org.tvp.wgpu`），assets 直接指向 `Res/`，JNI 库仅取自
 `NATIVE_HOST_LIBS/arm64-v8a/libkrkrsdl3.so`（缺失时抛 `GradleException`，目录中
 即使残留 `libSDL*.so` 也在打包时排除），APK 的 `lib/arm64-v8a/` 只有
-`libkrkrsdl3.so`，禁用 release 变体。APK 产物为
+`libkrkrsdl3.so`，禁用 release 变体。默认 minSdk 29，可用环境变量
+`NATIVE_HOST_MIN_SDK=26` 生成普通 SurfaceView 软件宿主 APK。APK 产物为
 `tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk`。
 
 ## 运行检查
@@ -153,6 +158,77 @@ ANDROID_SERIAL=... python3 -B tests/session/audio.py --isolated --native-host
 暂停/恢复、seek、自然结束、停止与释放关闭，断言 3 条 open/close 摘要、递增 reset
 代际、`KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误，打印延迟/欠载摘要。
 
+## 原生软件输出（S7）
+
+共享实现与 A/B 路径见 `tests/session/README.md` S7 小节。原生宿主侧：
+
+- C 组（`KR_ENABLE_WGPU=ON`）：`native_entry.cpp` 在 `wg::Prepare(true)` 返回
+  `no output surface` 时继续等待；返回 `presenter create failed`/`surface open failed`
+  等其他初始化错误时记录
+  `wgpu unavailable before startup, falling back to software: <reason>`，先
+  `wg::Close()` 关闭 wgpu 交换链/Surface，再经 JNI `hostRequestSoftwareOutput(gen)`
+  让 Activity 撤销 wgpu `OutputLayer` 并绑定 `SoftwareOutput`（普通 SurfaceView
+  SurfaceHolder，不释放 SurfaceHolder 的 Surface），随后等待 `software::Prepare(true)`
+  并记录 `KR software ready: native`。软件帧提交沿 Rust 调度器路径记录
+  `KR software submitted generation <n>`。
+- D 组（`KR_ENABLE_WGPU=OFF`，`KR_NATIVE_HOST=ON`）：默认渲染器为 software，
+  不链接 `kr_presenter`/不编译 wgpu 宏；`NativeEngineActivity` 通过
+  `nativeDefaultRenderer()` 与共享 `RendererArgs`（已移至
+  `android/native/java/org/tvp/krkrsdl3/RendererArgs.java`）选择输出，默认参数不
+  再强制 `-render=wgpu`。软件路径的 `OutputLayer` 不创建，改用父 SurfaceView 的
+  `SurfaceHolder` Surface；`Video` 暂停/恢复时 `surfaceDestroyed`→`withdraw`、
+  新 `surfaceChanged`→新代际 offer，`software::Prepare(false)` 淘汰旧窗口并采用
+  新代际；`PresentFrame` 只接受当前活动代际（stale generation offer/withdraw 被
+  忽略），窗口销毁后旧的 stale 结果不会置 `submitted`。触摸沿用
+  `OutputSnapshot` 与 `displayed` 坐标快照，并在 `software::HasDisplayedSurface()`
+  为真时映射；切后台/恢复后新代际仍用同一快照。
+- 锁窗呈现实现 `cpp/environ/android/software_output.cpp`：`ANativeWindow_lock`
+  后检查实际 `ANativeWindow_Buffer` 的 width/height/stride/format
+  （WINDOW_FORMAT_RGBA_8888/RGBX_8888/RGB_565），全缓冲填黑、居中适配 16:9 或
+  原比例帧、按行复制或最近邻缩放后 `ANativeWindow_unlockAndPost`；RAII 保证成功
+  lock 恰好 unlock 一次、失败 lock 不 unlock，窗口引用通过
+  `shared_ptr<Window>`/`ANativeWindow_acquire` 配对。日志：
+  `Software output offered generation=<n> WxH`、
+  `SoftwareOutput attach/revoke generation=<n> ...`（Java）、
+  `Software output window=<req> buffer=<actual> stride=<n> format=<n>`（每窗口
+  首次成功提交）、锁/格式错误告警。
+- 构建与注入：`tests/render/contracts.cmake` 新增
+  `-DKR_TEST_WGPU_STARTUP_FAIL=ON`（要求 `KR_WGPU_ACTIVE`，与
+  `KR_TEST_WGPU_RETRY` 互斥），`tests/render/wgpu_startup_failure.cpp` 用
+  `--wrap=krwg_surface_open` 让首次 surface open 返回 nullptr 并记 `KRTest`
+  `injected wgpu startup failure`。D 组独立目录示例：
+  `-DKR_NATIVE_HOST=ON -DKR_ENABLE_WGPU=OFF -DKR_ENABLE_RUST=ON -DKR_RUST_SCHEDULER=ON -DKR_ENABLE_VULKAN=OFF`。
+- API<29：D 组普通 SurfaceView 路径在 API 26 arm64 模拟器
+  （`system-images;android-26;google_apis;arm64-v8a`，1280×720，SwiftShader）用
+  `NATIVE_HOST_MIN_SDK=26` 宿主 APK 验证；为绕过 FFmpeg img2dec 对 API 28 才加入
+  的 `glob/globfree` 的引用，`-DANDROID_PLATFORM=android-26` 构建自动编译
+  `cpp/environ/android/glob_compat.cpp`（fnmatch/readdir 最小实现），SDK 默认
+  android-28 构建不包含它。模拟器首次沉浸模式确认浮层会抢占 BACK，测试前需
+  `adb shell settings put secure immersive_mode_confirmations confirmed`。
+
+### 软件输出真机/模拟器脚本 software.py
+
+D 组显式软件与 C 组注入回退运行同一脚本（只写测试包私有 fixture，不访问游戏
+资产）：
+
+```sh
+# D 组（NativeHost-debug.apk 为 -DKR_ENABLE_WGPU=OFF 内核；API26 用 NATIVE_HOST_MIN_SDK=26）
+ANDROID_SERIAL=... python3 -B tests/nativehost/software.py --isolated --explicit-software
+# C 组注入构建（KR_ENABLE_WGPU=ON + KR_TEST_WGPU_STARTUP_FAIL=ON）
+ANDROID_SERIAL=... python3 -B tests/nativehost/software.py --isolated --fallback-inject
+```
+
+场景为 640×360 背景/红左上/蓝右下 + 子图层 `0x80ffffff`（alpha 128）透明叠加；
+脚本断言 `Software output window=` 的 stride>=buffer 宽与合法格式、游戏三色点与
+透明叠加色、按实际缓冲比例计算的黑边、两次触摸（含恢复后第三次触摸验证坐标快照）、
+同一进程 Home 恢复后新 `KR software submitted generation 2`、启动脚本结束一次、
+BACK 后 `KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误。显式模式额外断言
+`Render selection: requested=software effective=software` 且无 `KR wgpu ready:`；
+回退模式断言
+`wgpu unavailable before startup, falling back to software: surface open failed`、
+无 `KR wgpu ready:`，且回退日志出现在 `SoftwareOutput attach` 之前（交换链先关闭，
+再交付独立软件 Surface）。
+
 ## JNI、代际与线程约定
 
 - `nativeHostAttach(AssetManager)` 在 UI 线程调用，保存 JavaVM、Activity 与
@@ -179,11 +255,15 @@ ANDROID_SERIAL=... python3 -B tests/session/audio.py --isolated --native-host
   `CancelHostUiRequests` 先清本地等待再通知后端取消；确认、取消、dismiss、
   Activity 销毁只完成一次，迟到或重复回调被忽略。引擎线程以 20 ms 周期检查
   `CancelDialogWait()`，停止/销毁/BACK/quit 立即取消并返回取消结果。
-- Surface：`OutputLayer` 负责子图层 Surface 的创建/撤销与代际号，继续调用
-  `EngineOutput.offer/withdraw`；Activity 自己的 `SurfaceHolder.Callback` 只调用
-  `nativeSurface(gen,w,h,destroyed)`，更新原子尺寸并投递 Resize 唤醒引擎。
-  `QuerySize` 在尺寸为 0 时返回无效，调度器按 `SIZE_INVALID` 等待；`wgpu`
-  启动等待可由 `wg::WakeStartupWait()` 打断。
+- Surface：wgpu 路径由 `OutputLayer` 负责子图层 Surface 的创建/撤销与代际号，
+  继续调用 `EngineOutput.offer/withdraw`；软件路径在需要时由
+  `hostRequestSoftwareOutput(gen)` 在 UI 线程绑定 `SoftwareOutput` 到父
+  SurfaceView 的 `SurfaceHolder` Surface（不创建子图层、不调用
+  `Surface.release()`），并撤销已关闭的 wgpu 子图层。Activity 自己的
+  `SurfaceHolder.Callback` 只调用 `nativeSurface(gen,w,h,destroyed)`，更新原子
+  尺寸并投递 Resize 唤醒引擎。`QuerySize` 在尺寸为 0 时返回无效，调度器按
+  `SIZE_INVALID` 等待；`wgpu` 与 `software::WakeStartupWait()` 启动等待可被
+  `krkrsdl3::RequestSessionStop()` 打断。
 - 输入：触摸归一化到全屏 view 尺寸后逐指调用 `nativePointer`（0 Down、1 Move、
   2 Up、3 Cancel）；Move 遍历全部指针，Cancel 取消全部活跃指针。按键把 Android
   keyCode 映射到引擎沿用的 USB/SDL scancode 数值（A–Z→4–29、0–9→30–39、
@@ -202,8 +282,9 @@ ANDROID_SERIAL=... python3 -B tests/session/audio.py --isolated --native-host
 ## 未覆盖项与风险
 
 - 未验证真实商业游戏、Live2D/GPU 网格、长稳与性能；这些沿用 A/B 组的既有验收项。
-- 屏幕旋转、黑边、三指菜单、低位深度/离屏 Surface 撤销竞态、低于 API 29 设备
-  与软件输出（S7）不在 S4 验证范围。
+- 屏幕旋转、三指菜单、低位深度/离屏 Surface 撤销竞态不在 S4 验证范围；软件
+  输出、黑边、透明与普通 SurfaceView 撤销同步见 S7 小节（API<29 仅 API 26 arm64
+  模拟器验证，无 API 26–28 真机）。
 - SAF 文件选择器只验证了请求通路与代码路径的编译接线，未在设备上覆盖系统
   选择器交互；真实 IME 软键盘布局与候选提交由 `imeTest` 直接调用 wrapper
   代替。

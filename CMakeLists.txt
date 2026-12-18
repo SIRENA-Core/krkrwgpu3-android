@@ -83,7 +83,7 @@ if(KR_RUST_LOOP)
 endif()
 
 option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
-option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host" OFF)
+option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host (OFF builds software-only group D)" OFF)
 option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering (OFF keeps legacy CPU path)" ON)
 set(KR_WGPU_ACTIVE OFF)
 if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
@@ -97,19 +97,21 @@ if(KR_ENABLE_VULKAN OR KR_WGPU_ACTIVE)
     list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
 endif()
 
-# Group C: standalone Android native host (ANDROID_NATIVE + RUST scheduler +
-# WGPU output). It has its own engine loop, so the SDL main-loop macro and the
-# SDL_GPU Vulkan path must stay disabled. Transitional builds still link SDL3
-# for the remaining file/thread/utils/audio/CPU services (removed in S8).
+# Group C/D: standalone Android native host (ANDROID_NATIVE + RUST scheduler).
+# Group C (KR_ENABLE_WGPU=ON) outputs through wgpu; group D (KR_ENABLE_WGPU=OFF)
+# is the software-only native host. Both use their own engine loop, so the SDL
+# main-loop macro and the SDL_GPU Vulkan path must stay disabled. Transitional
+# builds still link SDL3 for the remaining file/thread/utils/audio/CPU services
+# (removed in S8).
 set(KR_NATIVE_HOST_ACTIVE OFF)
 if(KR_NATIVE_HOST)
     if(NOT ANDROID_ABI STREQUAL "arm64-v8a" OR NOT KR_RUST_ACTIVE
-       OR NOT KR_RUST_SCHEDULER_ACTIVE OR NOT KR_WGPU_ACTIVE
-       OR KR_ENABLE_VULKAN OR KR_RUST_LOOP)
+       OR NOT KR_RUST_SCHEDULER_ACTIVE OR KR_ENABLE_VULKAN OR KR_RUST_LOOP)
         message(FATAL_ERROR
             "KR_NATIVE_HOST requires arm64-v8a, KR_ENABLE_RUST=ON, "
-            "KR_RUST_SCHEDULER=ON, KR_ENABLE_WGPU=ON, KR_ENABLE_VULKAN=OFF and "
-            "KR_RUST_LOOP=OFF (effective combination: ANDROID_ABI=${ANDROID_ABI}, "
+            "KR_RUST_SCHEDULER=ON, KR_ENABLE_VULKAN=OFF and KR_RUST_LOOP=OFF "
+            "(KR_ENABLE_WGPU=ON selects group C wgpu output, OFF selects "
+            "software-only group D; effective combination: ANDROID_ABI=${ANDROID_ABI}, "
             "KR_RUST_ACTIVE=${KR_RUST_ACTIVE}, "
             "KR_RUST_SCHEDULER_ACTIVE=${KR_RUST_SCHEDULER_ACTIVE}, "
             "KR_WGPU_ACTIVE=${KR_WGPU_ACTIVE}, "
@@ -117,7 +119,7 @@ if(KR_NATIVE_HOST)
     endif()
     set(KR_NATIVE_HOST_ACTIVE ON)
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE}")
+message(STATUS "krkrsdl3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE} (wgpu output = ${KR_WGPU_ACTIVE})")
 
 # 建立项目
 project(krkrsdl3 VERSION "0.0.6" LANGUAGES C CXX)

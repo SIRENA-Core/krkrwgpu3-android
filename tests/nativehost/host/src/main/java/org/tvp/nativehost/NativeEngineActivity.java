@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -36,7 +37,10 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import org.tvp.krkrsdl3.RendererArgs;
 import org.tvp.wgpu.EngineOutput;
+import org.tvp.wgpu.OutputLayer;
+import org.tvp.wgpu.SoftwareOutput;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -86,7 +90,23 @@ public final class NativeEngineActivity extends Activity {
     private FrameLayout root;
     private SurfaceView surfaceView;
     private EditText inputEdit;
+    private Object gpuOutput;
+    private SoftwareOutput softwareOutput;
+    private RendererArgs.Selection rendererSelection;
 
+    /** API 29+ output classes stay out of the Activity's main class resolution. */
+    private static final class Api29Outputs {
+        static Object bind(SurfaceView parent) {
+            return new OutputLayer(parent, new EngineOutput());
+        }
+
+        static void detach(Object output) {
+            if (output instanceof OutputLayer)
+                ((OutputLayer) output).detach();
+        }
+    }
+
+    private static native String nativeDefaultRenderer();
     private native long nativeHostAttach(AssetManager assets);
     private native boolean nativeHostStart(long gen, String[] argv);
     private native void nativeHostDestroy(long gen);
@@ -152,7 +172,16 @@ public final class NativeEngineActivity extends Activity {
         root.addView(inputEdit, new FrameLayout.LayoutParams(1, 1,
                 Gravity.BOTTOM | Gravity.LEFT));
 
-        final String[] argv = buildArguments();
+        final ArrayList<String> gameargs = buildGameArguments();
+        String defaultRenderer = nativeDefaultRenderer();
+        if (defaultRenderer == null)
+            defaultRenderer = "software";
+        rendererSelection = RendererArgs.select(gameargs, defaultRenderer);
+        final ArrayList<String> argvList = new ArrayList<>();
+        argvList.add("krkrsdl3");
+        argvList.addAll(gameargs);
+        final String[] argv = argvList.toArray(new String[0]);
+        final boolean wgpuOutput = "wgpu".equals(rendererSelection.effective);
         int surfaceDelayMs = getIntent().getIntExtra("surfaceDelayMs", 0);
         if (surfaceDelayMs <= 0 && getIntent().getBooleanExtra("delayedSurface", false))
             surfaceDelayMs = 1500;
@@ -170,7 +199,8 @@ public final class NativeEngineActivity extends Activity {
             addSurfaceView();
             setContentView(root);
             inputEdit.requestFocus();
-            EngineOutput.bind(surfaceView);
+            if (wgpuOutput)
+                bindWgpuOutput();
             nativeHostStart(hostGen, argv);
         }
         scheduleTestHooks();
@@ -180,13 +210,22 @@ public final class NativeEngineActivity extends Activity {
         if (surfaceAdded || root == null || surfaceView == null)
             return;
         surfaceAdded = true;
+        surfaceView.getHolder().setFormat(PixelFormat.RGBA_8888);
         root.addView(surfaceView, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    private void bindWgpuOutput() {
+        if (Build.VERSION.SDK_INT < 29 || gpuOutput != null || surfaceView == null)
+            return;
+        if (rendererSelection == null || !"wgpu".equals(rendererSelection.effective))
+            return;
+        gpuOutput = Api29Outputs.bind(surfaceView);
+    }
+
     private void attachSurface() {
         addSurfaceView();
-        EngineOutput.bind(surfaceView);
+        bindWgpuOutput();
     }
 
     private String expandPath(String arg) {
@@ -198,7 +237,7 @@ public final class NativeEngineActivity extends Activity {
         return expanded;
     }
 
-    private String[] buildArguments() {
+    private ArrayList<String> buildGameArguments() {
         ArrayList<String> args = new ArrayList<>();
         String[] rawArgs = getIntent().getStringArrayExtra("rawargs");
         if (rawArgs != null) {
@@ -209,13 +248,9 @@ public final class NativeEngineActivity extends Activity {
             }
         } else {
             args.add(fixturePath);
-            args.add("-render=wgpu");
             args.add("-savedir=" + fixturePath + "savedata");
         }
-        ArrayList<String> argv = new ArrayList<>();
-        argv.add("krkrsdl3");
-        argv.addAll(args);
-        return argv.toArray(new String[0]);
+        return args;
     }
 
     private void applyImmersive() {
@@ -280,6 +315,15 @@ public final class NativeEngineActivity extends Activity {
         hostDestroyed = true;
         if (ui != null)
             ui.removeCallbacksAndMessages(null);
+        if (softwareOutput != null) {
+            softwareOutput.detach();
+            softwareOutput = null;
+        }
+        if (gpuOutput != null) {
+            if (Build.VERSION.SDK_INT >= 29)
+                Api29Outputs.detach(gpuOutput);
+            gpuOutput = null;
+        }
         hostCancelAll(hostGen);
         nativeHostDestroy(hostGen);
     }
@@ -801,6 +845,22 @@ public final class NativeEngineActivity extends Activity {
             }
             for (long request : ids)
                 finishRequest(gen, request, -1, "");
+        });
+    }
+
+    public void hostRequestSoftwareOutput(final long gen) {
+        runOnUiThread(() -> {
+            if (hostDestroyed || gen == 0 || gen != hostGen
+                    || isFinishing() || isDestroyed())
+                return;
+            addSurfaceView();
+            if (gpuOutput != null) {
+                if (Build.VERSION.SDK_INT >= 29)
+                    Api29Outputs.detach(gpuOutput);
+                gpuOutput = null;
+            }
+            if (softwareOutput == null)
+                softwareOutput = SoftwareOutput.bind(surfaceView);
         });
     }
 

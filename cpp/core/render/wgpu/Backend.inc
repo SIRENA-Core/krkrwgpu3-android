@@ -155,6 +155,8 @@ public:
         height = h;
     }
 
+    void EndFrame() override {}
+
     void* CreateWindowTexture(int w, int h) override
     {
         auto* target = TVPSoftwareRenderBackend::CreateTarget(w, h);

@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
+#include "PlatformSoftware.h"
 #include "PlatformView.h"
 #include "common/EngineEvent.h"
 #include "common/EngineInput.h"
@@ -9,7 +10,9 @@
 #include "common/PlatformPump.h"
 #include "RustBridge.h"
 #include "SceneTrace.h"
+#if defined(KR_ENABLE_WGPU)
 #include "wgpu/Output.h"
+#endif
 #include "TVPApplication.h"
 #include "RenderManager.h"
 #include "WindowIntf.h"
@@ -24,13 +27,14 @@
 #include "common/PlatformServices.h"
 
 #include <atomic>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "tvpinputdefs.h"
 
-#if !defined(KR_ENABLE_RUST) || !defined(KR_RUST_SCHEDULER) || !defined(KR_ENABLE_WGPU)
-#error "The native host requires KR_ENABLE_RUST, KR_RUST_SCHEDULER and KR_ENABLE_WGPU"
+#if !defined(KR_ENABLE_RUST) || !defined(KR_RUST_SCHEDULER)
+#error "The native host requires KR_ENABLE_RUST and KR_RUST_SCHEDULER"
 #endif
 
 extern "C" {
@@ -278,9 +282,20 @@ krkrsdl3::EngineResult RetryPresent(const char* operation)
     return krkrsdl3::EngineResult::Continue;
 }
 
+bool ActiveOutputDisplayedSurface()
+{
+#if defined(KR_ENABLE_WGPU)
+    if (TVPSettings.renderer == "wgpu")
+        return krkrsdl3::wg::HasDisplayedSurface();
+#endif
+    if (TVPSettings.renderer == "software")
+        return krkrsdl3::software::HasDisplayedSurface();
+    return false;
+}
+
 bool MapFinger(float x, float y, int& px, int& py)
 {
-    if (!krkrsdl3::wg::HasDisplayedSurface())
+    if (!ActiveOutputDisplayedSurface())
         return false;
     auto sprite = krkrsdl3::KRKR_Get_Current_Sprite();
     krkrsdl3::OutputSize current;
@@ -374,29 +389,61 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
     krkrsdl3::platform::InitializePump();
     videoReady = true;
     TVPSelectRenderer();
-    if (TVPSettings.renderer != "wgpu")
-    {
-        krkrsdl3::native::LogInfo("Native host requires wgpu (selected renderer: %s)",
-                TVPSettings.renderer.c_str());
-        return EngineResult::Failure;
-    }
 
-    // The Surface may be offered before or after engine start. Prepare(true)
-    // waits up to two seconds and WakeStartupWait() interrupts it on stop.
-    for (;;)
+    bool wgpuReady = false;
+#if defined(KR_ENABLE_WGPU)
+    if (TVPSettings.renderer == "wgpu")
     {
+        // The Surface may be offered before or after engine start. Prepare(true)
+        // waits up to two seconds and WakeStartupWait() interrupts it on stop.
+        for (;;)
+        {
+            if (wg::Prepare(true))
+            {
+                wgpuReady = true;
+                break;
+            }
+            if (SessionStopping())
+                return EngineResult::Success;
+            const char* reason = wg::LastError();
+            if (reason && std::strcmp(reason, "no output surface") != 0)
+            {
+                krkrsdl3::native::LogInfo(
+                    "wgpu unavailable before startup, falling back to software: %s", reason);
+                wg::Close();
+                TVPSettings.renderer = "software";
+                break;
+            }
+            krkrsdl3::EngineEvent ignored;
+            krkrsdl3::platform::WaitEvent(ignored, 16);
+        }
         if (SessionStopping())
             return EngineResult::Success;
-        if (wg::Prepare(true))
-            break;
-        if (SessionStopping())
-            return EngineResult::Success;
-        krkrsdl3::EngineEvent ignored;
-        krkrsdl3::platform::WaitEvent(ignored, 16);
+        if (wgpuReady)
+            krkrsdl3::native::LogInfo("KR wgpu ready: Vulkan");
     }
-    if (SessionStopping())
-        return EngineResult::Success;
-    krkrsdl3::native::LogInfo("KR wgpu ready: Vulkan");
+#else
+    (void)wgpuReady;
+#endif
+    if (TVPSettings.renderer == "software")
+    {
+        // Ask the Java host to deliver an independent software Surface after any
+        // wgpu swapchain has been closed.
+        if (!krhost::CallJavaRequestSoftwareOutput(krhost::CurrentGeneration()))
+            krkrsdl3::native::LogWarn("Failed to request software output surface");
+        for (;;)
+        {
+            if (krkrsdl3::software::Prepare(true))
+                break;
+            if (SessionStopping())
+                return EngineResult::Success;
+            krkrsdl3::EngineEvent ignored;
+            krkrsdl3::platform::WaitEvent(ignored, 16);
+        }
+        if (SessionStopping())
+            return EngineResult::Success;
+        krkrsdl3::native::LogInfo("KR software ready: native");
+    }
 
     applicationEntered = true;
     if (!::Application->StartApplication())
@@ -512,40 +559,81 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
     iTVPTexture2D::RecycleProcess();
 
     uint32_t recoveredAttempts = 0;
-    static bool wgpuPresented = false;
-    const auto previous = wg::HasDisplayedSurface() ? wg::Generation() : 0;
-    const auto id = wg::Prepare(false);
-    if (!id)
-        return RetryPresent("wgpu surface");
-    SchedNoteGeneration(id);
-    KrSchedPresentIn presentIn{};
-    presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
-    presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
-    presentIn.surface_ready = previous == id ? 1u : 0u;
-    presentIn.now_ns = SchedNow();
-    KrSchedPresentOut presentOut{};
-    if (!SchedPresent(presentIn, presentOut))
-        return FailOutput("wgpu scheduler");
-    if (!presentOut.present)
+#if defined(KR_ENABLE_WGPU)
+    if (TVPSettings.renderer == "wgpu")
     {
-        SchedWait(presentOut.wait_ms);
-        return krkrsdl3::EngineResult::Continue;
+        static bool wgpuPresented = false;
+        const auto previous = wg::HasDisplayedSurface() ? wg::Generation() : 0;
+        const auto id = wg::Prepare(false);
+        if (!id)
+            return RetryPresent("wgpu surface");
+        SchedNoteGeneration(id);
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = previous == id ? 1u : 0u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("wgpu scheduler");
+        if (!presentOut.present)
+        {
+            SchedWait(presentOut.wait_ms);
+            return krkrsdl3::EngineResult::Continue;
+        }
+        krkrsdl3::TVPRenderOnce(rw, rh);
+        const int result = wg::Present(id);
+        if (result == -2)
+        {
+            SchedReportNoWindow();
+            return krkrsdl3::EngineResult::Continue; // No game window yet.
+        }
+        if (result < 0)
+            return FailOutput("wgpu submit");
+        if (!result)
+            return RetryPresent("wgpu acquire");
+        recoveredAttempts = SchedReportPresented(id);
+        if (!wgpuPresented || previous != id)
+            krkrsdl3::native::LogInfo("KR wgpu submitted generation %llu",
+                                      static_cast<unsigned long long>(id));
+        wgpuPresented = true;
     }
-    krkrsdl3::TVPRenderOnce(rw, rh);
-    const int result = wg::Present(id);
-    if (result == -2)
+    else
+#endif
+    if (TVPSettings.renderer == "software")
     {
-        SchedReportNoWindow();
-        return krkrsdl3::EngineResult::Continue; // No game window yet.
+        static bool softwarePresented = false;
+        static uint64_t lastSoftwareGen = 0;
+        const auto previous = krkrsdl3::software::HasDisplayedSurface()
+                                  ? krkrsdl3::software::Generation()
+                                  : 0;
+        const auto id = krkrsdl3::software::Prepare(false);
+        if (!id)
+            return RetryPresent("software surface");
+        SchedNoteGeneration(id);
+        KrSchedPresentIn presentIn{};
+        presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
+        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.surface_ready = previous == id ? 1u : 0u;
+        presentIn.now_ns = SchedNow();
+        KrSchedPresentOut presentOut{};
+        if (!SchedPresent(presentIn, presentOut))
+            return FailOutput("software scheduler");
+        if (!presentOut.present)
+        {
+            SchedWait(presentOut.wait_ms);
+            return krkrsdl3::EngineResult::Continue;
+        }
+        krkrsdl3::TVPRenderOnce(rw, rh);
+        if (!krkrsdl3::software::LastPresentOK())
+            return RetryPresent("software present");
+        recoveredAttempts = SchedReportPresented(id);
+        if (!softwarePresented || previous != id || lastSoftwareGen != id)
+            krkrsdl3::native::LogInfo("KR software submitted generation %llu",
+                                      static_cast<unsigned long long>(id));
+        softwarePresented = true;
+        lastSoftwareGen = id;
     }
-    if (result < 0)
-        return FailOutput("wgpu submit");
-    if (!result)
-        return RetryPresent("wgpu acquire");
-    recoveredAttempts = SchedReportPresented(id);
-    if (!wgpuPresented || previous != id)
-        krkrsdl3::native::LogInfo("KR wgpu submitted generation %llu", static_cast<unsigned long long>(id));
-    wgpuPresented = true;
 
 #ifdef KR_SCENE_TRACE
     if (generation != displayed.generation)
@@ -585,7 +673,10 @@ void krkrsdl3::DestroyEngine()
     }
     applicationEntered = false;
     krkrsdl3::TVPShutdownRenderBackend();
+#if defined(KR_ENABLE_WGPU)
     wg::Close();
+#endif
+    krkrsdl3::software::Close();
     krkrsdl3::native::LogInfo("KRKRSDL3 quit successfully!");
     krkrsdl3::platform::ShutdownPump();
     inBackground.store(false);
@@ -878,19 +969,12 @@ int TVPConvertKeyCodeToVKCode(int keyCode)
 std::vector<std::string> TVPListAllRenderBackend()
 {
     std::vector<std::string> backends;
+#if defined(KR_ENABLE_WGPU)
     backends.emplace_back("wgpu");
     TVPAddImportantLog(ttstr(TJS_N("Available Render: wgpu")));
+#else
+    backends.emplace_back("software");
+    TVPAddImportantLog(ttstr(TJS_N("Available Render: software")));
+#endif
     return backends;
 }
-
-void TVPCreateTextureBackend(TVPSprite& sp)
-{
-    // The native host is wgpu-only; the software texture backend is unused.
-    sp.texture.swTexture = nullptr;
-}
-
-void TVPUpdateTextureBackend(TVPSprite*, uint8_t*, int, int, int, int, int) {}
-
-void TVPDestroyTextureBackend(TVPSprite*) {}
-
-void TVPRenderTextureBackend(TVPSprite*, int, int, int, int) {}

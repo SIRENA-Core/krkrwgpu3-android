@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "sdl3_platform.h"
+#include "PlatformSoftware.h"
 #include "PlatformView.h"
 #include "TVPCompositor.h"
 #include "TVPDebug.h"
@@ -19,6 +20,8 @@
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_video.h>
+
+#include <android/native_window.h>
 
 namespace
 {
@@ -54,11 +57,6 @@ SDL_Window* Window()
     return tvp_window;
 }
 
-SDL_Renderer* Renderer()
-{
-    return tvp_renderer;
-}
-
 SDL_GLContext GLContext()
 {
     return tvp_glContext;
@@ -77,6 +75,7 @@ void CreateWindowWithProperties(SDL_PropertiesID props)
 
 void DestroyWindow()
 {
+    krkrsdl3::software::DetachNativeWindow();
     if (tvp_window)
     {
         SDL_DestroyWindow(tvp_window);
@@ -96,17 +95,23 @@ void ShowWindow()
 
 bool InitSoftwareRenderer()
 {
-    if (!tvp_window)
-        return false;
-    // SDL may still use a hardware presenter here, but Layer composition remains CPU based.
-    tvp_renderer = SDL_CreateRenderer(tvp_window, NULL);
-    if (!tvp_renderer)
+    ANativeWindow* window = nullptr;
+    int w = 0, h = 0;
+    if (tvp_window)
     {
-        SDL_Log("Failed to create software renderer: %s", SDL_GetError());
+        if (SDL_PropertiesID props = SDL_GetWindowProperties(tvp_window))
+            window = static_cast<ANativeWindow*>(
+                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
+        if (!SDL_GetWindowSizeInPixels(tvp_window, &w, &h) || w <= 0 || h <= 0)
+            SDL_GetWindowSize(tvp_window, &w, &h);
+    }
+    if (!window || !krkrsdl3::software::AttachNativeWindow(window, w, h))
+    {
+        SDL_Log("Failed to initialize native software output");
         return false;
     }
-    SDL_SetRenderVSync(tvp_renderer, 1);
-    SDL_Log("SWRender Backend: %s", SDL_GetRendererName(tvp_renderer));
+    tvp_renderer = NULL;
+    SDL_Log("SWRender Backend: native");
     return true;
 }
 
@@ -157,6 +162,7 @@ bool FallbackToSoftware(SDL_PropertiesID props)
         SDL_GL_DestroyContext(tvp_glContext);
         tvp_glContext = NULL;
     }
+    krkrsdl3::software::DetachNativeWindow();
     if (tvp_window)
     {
         SDL_DestroyWindow(tvp_window);
@@ -179,11 +185,8 @@ void DestroyGLContext()
 
 void DestroyRenderer()
 {
-    if (tvp_renderer)
-    {
-        SDL_DestroyRenderer(tvp_renderer);
-        tvp_renderer = NULL;
-    }
+    krkrsdl3::software::DetachNativeWindow();
+    tvp_renderer = NULL;
 }
 } // namespace platform
 } // namespace krkrsdl3
@@ -380,48 +383,4 @@ std::vector<std::string> TVPListAllRenderBackend()
     TVPAddImportantLog(log);
 
     return backends;
-}
-
-void TVPCreateTextureBackend(TVPSprite& sp)
-{
-    SDL_Renderer* renderer = krkrsdl3::platform::Renderer();
-    sp.texture.swTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
-                                             SDL_TEXTUREACCESS_STREAMING, sp.width, sp.height);
-    SDL_BlendMode customBlendMode =
-        SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE,                 // 源因子
-                                   SDL_BLENDFACTOR_ZERO,                // 目标因子
-                                   SDL_BLENDOPERATION_ADD,              // 混合操作
-                                   SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, // 源因子（Alpha）
-                                   SDL_BLENDFACTOR_SRC_ALPHA,           // 目标因子（Alpha）
-                                   SDL_BLENDOPERATION_ADD               // 混合操作（Alpha）
-        );
-    SDL_SetTextureBlendMode((SDL_Texture*)sp.texture.swTexture, customBlendMode);
-}
-
-void TVPUpdateTextureBackend(TVPSprite* sp,
-                             uint8_t* buff,
-                             int updateX,
-                             int updateY,
-                             int updateWidth,
-                             int updateHeight,
-                             int pitch)
-{
-    SDL_Rect rect = {updateX, updateY, updateWidth, updateHeight};
-    SDL_UpdateTexture((SDL_Texture*)sp->texture.swTexture, &rect, buff, pitch);
-}
-
-void TVPDestroyTextureBackend(TVPSprite* sp)
-{
-    SDL_DestroyTexture((SDL_Texture*)sp->texture.swTexture);
-}
-
-void TVPRenderTextureBackend(TVPSprite* sp, int posX, int posY, int width, int height)
-{
-    SDL_FRect rectBuff;
-    rectBuff.x = posX;
-    rectBuff.y = posY;
-    rectBuff.w = width;
-    rectBuff.h = height;
-    SDL_RenderTexture(krkrsdl3::platform::Renderer(), (SDL_Texture*)sp->texture.swTexture, NULL,
-                      &rectBuff);
 }

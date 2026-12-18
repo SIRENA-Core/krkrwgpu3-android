@@ -187,7 +187,7 @@ Java `KRKRActivity` 改用 `RendererArgs`，与原生 `TVPInitProgramArguments`�
 主机 JVM 单测直接校验 `RendererArgs` 的解析矩阵（复用 DialogResultTest 的目录约定）：
 
 ```sh
-javac -d "$TEST_BUILD/java-test" android/sdk/java/org/tvp/krkrsdl3/RendererArgs.java tests/session/RendererArgsTest.java
+javac -d "$TEST_BUILD/java-test" android/native/java/org/tvp/krkrsdl3/RendererArgs.java tests/session/RendererArgsTest.java
 java -cp "$TEST_BUILD/java-test" RendererArgsTest
 ```
 
@@ -633,3 +633,39 @@ pos/sample 摘要供记录；AAudio 打开失败时打印 AAudio 日志摘录并
   no-op 路径，`SetPan`/`GetPan` 仅由直接调用 iTVPSoundBuffer 的代码验证。
 - 低延迟模式在无 MMAP 设备上会由系统降级为普通共享流（日志记录实际 mode），
   未对不同设备的实际输出延迟/欠载做跨设备对照。
+
+## S7 原生软件输出（共享后端与 A/B 路径）
+
+S7 将 CPU 图层合成与 SDL_Renderer 上屏分离：新增 `cpp/environ/PlatformSoftware.h`
+与 `cpp/environ/android/software_output.cpp`（A/B/C/D 共用），以及
+`android/native/java/org/tvp/wgpu/SoftwareOutput.java`（原生宿主普通 SurfaceView
+的 SurfaceHolder 回调，可直接用于 API<29，不依赖 SurfaceControl）。`TVPSoftwareRenderBackend`
+不再调用 SDL 纹理/呈现回调，而是在 `BeginFrame` 分配 RGBA 帧缓冲、把窗口纹理
+（内部 CPU Texture，`UpdateWindowTexture` 按行列复制）与 overlay/目标以 CPU 缩放
+合成到帧（正常窗口绘制沿用旧 SDL 颜色因子 ONE/ZERO 的 RGB 复制语义，保留 RGB-only
+alpha=0 场景；`DrawWindowTextureScreen` 保持按 max(rgb) 键控合成），`EndFrame`
+调用 `software::PresentFrame`。
+
+- 呈现锁定：`software_output.cpp` 用 `ANativeWindow_lock` 取实际 buffer 的
+  width/height/stride/format，检查 32 位 RGBA_8888/RGBX_8888 或 RGB_565（四舍五入
+  量化），整缓冲填不透明黑，按 `min(bufW/srcW, bufH/srcH)` 居中适配，按行复制
+  或最近邻缩放，再 `ANativeWindow_unlockAndPost`；成功锁必然配对一次解锁（含错误
+  分支），失败的 lock 不调用 unlock；`shared_ptr<Window>` 保持 ANativeWindow 引用，
+  互斥区外执行所有 ANativeWindow 调用。首次成功呈现记录
+  `Software output window=<请求> buffer=<实际> stride=<n> format=<n>`；锁/解锁/格式
+  错误按频率记录 `Software output lock/unlock failed` 或 `invalid buffer`。
+- A/B SDL 宿主：`InitSoftwareRenderer` 从 `SDL_GetWindowProperties` 的
+  `SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER` 取得 ANativeWindow 并
+  `software::AttachNativeWindow`（acquire 引用），不再创建 SDL_Renderer 或
+  SDL_Texture；`DestroyWindow`/`DestroyRenderer` 调用 `DetachNativeWindow` 配对释放。
+  两个软件呈现分支只调用 `TVPRenderOnce` 并通过 `software::LastPresentOK()` 判断
+  是否需要 `RetryPresent("native software present")`。`PlatformView.h` 与
+  `sdl3_platform.cpp` 删除 `TVP*TextureBackend` 四个回调；A/B `SDL_` 未定义符号
+  由 53 降至 42（所有 SDL_CreateRenderer/SDL_Render*/SDL_*Texture* 符号消失）。
+  `wgpu.py --isolated` 的 `wgpu-no-output` 用例通过原生软件输出回退并采样 640×360
+  三色块；TB375FC 上 SDL 窗口实际格式为 RGB_565（format=4），四舍五入量化后与
+  参考色误差在既有 ±5 容差内。`renderer_args.py` 的 software 用例同时覆盖该路径。
+- 原生宿主（C/D）见 `tests/nativehost/README.md` S7 小节：C 组 wgpu 启动失败在
+  关闭交换链后经 Java `hostRequestSoftwareOutput` 撤销 wgpu 子图层并交付普通
+  SurfaceView 的独立软件 Surface；D 组 `KR_ENABLE_WGPU=OFF` 显式/默认软件；统一
+  真机脚本 `tests/nativehost/software.py` 校验颜色/方向/透明/黑边/触摸/恢复/退出。
