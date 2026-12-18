@@ -177,7 +177,7 @@ python3 -B tests/session/renderer_args.py --isolated
 dup-wgpu-opengl、dup-wgpu-software、sep-bare、stop-software）已由 S1 统一判定修复：
 Java `KRKRActivity` 改用 `RendererArgs`，与原生 `TVPInitProgramArguments`、
 `TVPGetCommandLine` 按相同的归一、折叠、`--` 终止和首匹配规则得到请求值与有效值。
-从 S1 起 30 例全部预期通过。脚本读取 `SDL/APP`、`KRKRActivity`、`KRWgpu` 日志并逐例
+从 S1 起 30 例全部预期通过。脚本读取 `KRSDL3`、`SDL/APP`、`KRKRActivity`、`KRWgpu` 日志并逐例
 断言原生 `Render selection: requested=... effective=...`、`Selected Render`、
 `Render backend initialized`，Java `renderer requested=... effective=... bind=...`，
 `EngineOutput attach ... accepted=...`/`revoke`，`KR wgpu ready: Vulkan`，
@@ -295,3 +295,36 @@ wait_ms= next_deadline_ms=` 字段；按 Home 1.2 s 后 `--activity-single-top` 
 `next_deadline_ms` 为绝对单调时钟毫秒，`reason` 为最近决策/上报原因名，
 `retries` 为累计失败呈现上报次数。Rust 调度契约另见
 [渲染契约说明](../render/README.md#s3-rust-帧调度契约)。
+
+## S5a 平台时间与工具（公共实现）
+
+S5a 将 `TVPConsoleLog`、`TVP_stat`、`tTVPScreen`、`TVPGetPlatformName`、
+`TVPGetCurrentLanguage`、`TVPOpenPatchLibUrl`、`TVPGetRoughTickCount`/
+`TVPGetTickCount`、CPU 检测与 `TVPExitApplication` 迁入 `cpp/environ/common/`
+（`PlatformServices.h`、`PlatformLog.cpp`、`PlatformInfo.cpp`、`PlatformTime.cpp`、
+`CpuInfo.cpp`），A/B/C 三组共用无 SDL 实现；原 `Platform.cpp` 与
+`sdl3/sdl3_utils.cpp` 已从源清单删除。日志统一写入 logcat 标签 `KRSDL3`；
+A/B 中仍由 SDL 自身输出的 Java/`SDL_Log` 行保留 `SDL`、`SDL/APP` 标签，
+回归脚本同时读取两类标签。`tTVPScreen` 通过 `TVPGetWindowSize` 取窗口逻辑
+尺寸并在无效时回退 1280×720。`TVPOpenPatchLibUrl` 无宿主时记录
+`TVPOpenPatchLibUrl: no host activity` 并返回；C 组在有效宿主代际下经
+`native_jni` 以 `ACTION_VIEW` 打开，A/B 无平台钩子时同样显式失败。
+
+在已安装的独立测试宿主（`org.tvp.sessiontest`，含 wgpu 内核）上设置
+`ANDROID_SERIAL` 后执行：
+
+```sh
+python3 -B tests/session/platform.py --isolated
+```
+
+脚本只写测试包私有 `files/fixture/startup.tjs`，结束后 force-stop 清理，不访问
+游戏资产。默认连续两次冷启动 Probe；每次核对 `S5-TICK start end delta` 单调且
+`delta` 在 150–800 ms、连续 `S5-RAPID` 不倒退、`S5-LOG 中文テスト` 在 `KRSDL3`
+标签下恰好一次、超过 2048 字节的 `S5-LONG ... 終` 完整输出、启动日志含
+`CPU Vendor:`/`CPU cores:`/`CPU RAM:`/`CPU features:` 各一次，
+`System.platformName` 为 `Android` 且 `processorNum>=1`、`screenWidth/Height>0`，
+并以 `destroy=true` 安全退出且 `KRKRSDL3 quit successfully!` 恰好一次。C 组原生
+宿主同脚本加 `--native-host` 运行（包名 `org.tvp.nativehost`），检查项一致。
+`System.language` 未在 TJS 暴露，语言与 `TVPOpenPatchLibUrl` 无 Activity 路径以
+静态代码检查为准；`TVPGetCurrentLanguage` 读取
+`persist.sys.locale`/`ro.product.locale`，缺省 `en_US`。

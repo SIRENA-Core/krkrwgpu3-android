@@ -21,7 +21,7 @@
 #include "native_internal.h"
 #include "native_jni.h"
 
-#include "native/native_utils.h"
+#include "common/PlatformServices.h"
 
 #include <atomic>
 #include <string>

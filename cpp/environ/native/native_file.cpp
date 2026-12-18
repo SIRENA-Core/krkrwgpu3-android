@@ -5,7 +5,7 @@
 #include "Random.h"
 #include "TVPMsg.h"
 #include "TVPStorage.h"
-#include "native_utils.h"
+#include "common/PlatformServices.h"
 
 #include <dirent.h>
 #include <fcntl.h>

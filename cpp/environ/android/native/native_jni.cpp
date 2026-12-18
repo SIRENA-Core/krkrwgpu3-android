@@ -5,7 +5,7 @@
 #include "common/PlatformPump.h"
 #include "native_internal.h"
 
-#include "native/native_utils.h"
+#include "common/PlatformServices.h"
 
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
@@ -302,6 +302,91 @@ bool AcquireActivity(uint64_t gen, krhost::ScopedEnv& scoped, jobject& activity,
         return false;
     methods = cachedMethods;
     return true;
+}
+
+// Opens an ACTION_VIEW Intent for the patch URL on the currently attached
+// Activity. Returns false when no active host generation/Activity is
+// available or any JNI step fails; the caller logs the explicit failure.
+bool OpenUrlWithHost(const char* url)
+{
+    if (!url || !*url)
+        return false;
+    const uint64_t gen = hostGeneration.load(std::memory_order_acquire);
+    if (!gen)
+        return false;
+    krhost::ScopedEnv scoped;
+    JNIEnv* env = scoped.get();
+    jobject activity = nullptr;
+    HostMethods methods;
+    if (!AcquireActivity(gen, scoped, activity, methods))
+        return false;
+
+    bool ok = false;
+    jclass uriClass = nullptr;
+    jclass intentClass = nullptr;
+    jclass activityClass = nullptr;
+    jstring jUrl = nullptr;
+    jstring jAction = nullptr;
+    jobject uri = nullptr;
+    jobject intent = nullptr;
+    do
+    {
+        uriClass = env->FindClass("android/net/Uri");
+        if (!uriClass)
+            break;
+        jmethodID parse = env->GetStaticMethodID(
+            uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        if (!parse)
+            break;
+        jUrl = NewJavaString(env, url);
+        if (!jUrl)
+            break;
+        uri = env->CallStaticObjectMethod(uriClass, parse, jUrl);
+        if (env->ExceptionCheck() || !uri)
+            break;
+        intentClass = env->FindClass("android/content/Intent");
+        if (!intentClass)
+            break;
+        jmethodID ctor = env->GetMethodID(
+            intentClass, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
+        if (!ctor)
+            break;
+        jAction = env->NewStringUTF("android.intent.action.VIEW");
+        if (!jAction)
+            break;
+        intent = env->NewObject(intentClass, ctor, jAction, uri);
+        if (env->ExceptionCheck() || !intent)
+            break;
+        activityClass = env->GetObjectClass(activity);
+        if (!activityClass)
+            break;
+        jmethodID startActivity = env->GetMethodID(
+            activityClass, "startActivity", "(Landroid/content/Intent;)V");
+        if (!startActivity)
+            break;
+        env->CallVoidMethod(activity, startActivity, intent);
+        if (env->ExceptionCheck())
+            break;
+        ok = true;
+    } while (false);
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+    if (activityClass)
+        env->DeleteLocalRef(activityClass);
+    if (intent)
+        env->DeleteLocalRef(intent);
+    if (jAction)
+        env->DeleteLocalRef(jAction);
+    if (uri)
+        env->DeleteLocalRef(uri);
+    if (jUrl)
+        env->DeleteLocalRef(jUrl);
+    if (intentClass)
+        env->DeleteLocalRef(intentClass);
+    if (uriClass)
+        env->DeleteLocalRef(uriClass);
+    env->DeleteLocalRef(activity);
+    return ok;
 }
 } // namespace
 
@@ -616,6 +701,11 @@ bool CallJavaDismissRequest(uint64_t generation, int64_t request)
     return ok;
 }
 } // namespace krhost
+
+extern "C" bool kr_platform_open_url(const char* url)
+{
+    return OpenUrlWithHost(url);
+}
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_org_tvp_nativehost_NativeEngineActivity_nativeHostAttach(JNIEnv* env,

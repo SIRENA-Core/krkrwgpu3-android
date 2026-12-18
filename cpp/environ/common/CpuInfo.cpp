@@ -1,40 +1,15 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
-#include "PlatformView.h"
 #include "cpu_types.h"
-#include "native_utils.h"
-
-#include "RenderManager.h"
 #include "TVPDebug.h"
-#include "TVPEvent.h"
 
-#include <sys/system_properties.h>
 #include <unistd.h>
 
-#include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <string>
 #include <thread>
-#include <vector>
 
-//---------------------------------------------------------------------------
-void TVPExitApplication(int code)
-{
-    // clear some static data for memory leak detect
-    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
-    if (!TVPIsSoftwareRenderManager())
-        iTVPTexture2D::RecycleProcess();
-    // Android 上不要用 exit()：它会在 Activity 仍在销毁（surface 拆除、HWUI RenderThread
-    // 仍在线）时运行全局/静态析构，销毁某个仍被 RenderThread 加锁的共享 mutex，触发
-    // "FORTIFY: pthread_mutex_lock called on a destroyed mutex" -> SIGABRT（hwuiTask1）。
-    // 用 _exit() 立即终止、跳过全局析构，避免与渲染线程的销毁竞态。
-    _exit(code);
-}
-//---------------------------------------------------------------------------
-
-//---------------------------------------------------------------------------
 #if defined(__GNUC__) || defined(__clang__)
 #if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
@@ -266,145 +241,4 @@ tjs_int TVPGetProcessorNum(void)
         TVPAddLog(ttstr(TJS_N("Detected CPU core(s): ")) + TJS_tTVInt_to_str(processor_num, tmp));
     }
     return processor_num;
-}
-//---------------------------------------------------------------------------
-
-//---------------------------------------------------------------------------
-// Screen size: native host reports the current Surface/window size
-//---------------------------------------------------------------------------
-static int TVPWindowWidth()
-{
-    int w = 0;
-    int h = 0;
-    TVPGetWindowSize(&w, &h);
-    return w > 0 ? w : 1280;
-}
-
-static int TVPWindowHeight()
-{
-    int w = 0;
-    int h = 0;
-    TVPGetWindowSize(&w, &h);
-    return h > 0 ? h : 720;
-}
-
-int tTVPScreen::GetWidth()
-{
-    return TVPWindowWidth();
-}
-
-int tTVPScreen::GetHeight()
-{
-    return TVPWindowHeight();
-}
-
-int tTVPScreen::GetDesktopLeft()
-{
-    return 0;
-}
-
-int tTVPScreen::GetDesktopTop()
-{
-    return 0;
-}
-
-int tTVPScreen::GetDesktopWidth()
-{
-    return tTVPScreen::GetWidth();
-}
-
-int tTVPScreen::GetDesktopHeight()
-{
-    return tTVPScreen::GetHeight();
-}
-
-//---------------------------------------------------------------------------
-// Logging / platform / locale / ticks
-//---------------------------------------------------------------------------
-void TVPConsoleLog(const tjs_char* format, ...)
-{
-    if (!format)
-        return;
-
-    char stackBuffer[2048];
-    va_list args;
-    va_start(args, format);
-    const int written = vsnprintf(stackBuffer, sizeof(stackBuffer), format, args);
-    va_end(args);
-    if (written < 0)
-        return;
-
-    if (static_cast<size_t>(written) < sizeof(stackBuffer))
-    {
-        krkrsdl3::native::LogRaw(ANDROID_LOG_INFO, stackBuffer);
-        return;
-    }
-
-    std::vector<char> buffer(static_cast<size_t>(written) + 1);
-    va_start(args, format);
-    vsnprintf(buffer.data(), buffer.size(), format, args);
-    va_end(args);
-    krkrsdl3::native::LogRaw(ANDROID_LOG_INFO, buffer.data());
-}
-
-ttstr TVPGetPlatformName()
-{
-    return ttstr(TJS_N("Android"));
-}
-
-std::string TVPGetCurrentLanguage()
-{
-    char value[PROP_VALUE_MAX] = {};
-    int length = __system_property_get("persist.sys.locale", value);
-    if (length <= 0)
-        length = __system_property_get("ro.product.locale", value);
-    if (length <= 0)
-        return "en_US";
-
-    std::string locale(value, static_cast<size_t>(length));
-    while (!locale.empty() &&
-           (locale.back() == ' ' || locale.back() == '\t' || locale.back() == '\r' ||
-            locale.back() == '\n'))
-        locale.pop_back();
-
-    std::vector<std::string> parts;
-    std::string current;
-    for (char ch : locale)
-    {
-        if (ch == '-' || ch == '_')
-        {
-            if (!current.empty())
-                parts.push_back(current);
-            current.clear();
-        }
-        else
-        {
-            current.push_back(ch);
-        }
-    }
-    if (!current.empty())
-        parts.push_back(current);
-    if (parts.empty())
-        return "en_US";
-
-    std::string result = parts.front();
-    if (parts.size() > 1)
-        result += "_" + parts.back();
-    else
-        result += "_ANY";
-    return result;
-}
-
-void TVPOpenPatchLibUrl()
-{
-    krkrsdl3::native::LogInfo("Open patch library URL is not available in the native host");
-}
-
-tjs_uint64 TVPGetRoughTickCount()
-{
-    using clock = std::chrono::steady_clock;
-    static const clock::time_point start = clock::now();
-    const auto elapsed = clock::now() - start;
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-    return ms > 0 ? static_cast<tjs_uint64>(ms) : 0;
 }

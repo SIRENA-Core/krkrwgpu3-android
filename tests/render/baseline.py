@@ -56,7 +56,7 @@ def main():
                         continue
                     if not pid.isdigit():
                         raise SystemExit("Ambiguous isolated engine process")
-                    logs = device("logcat", "-d", "--pid=" + pid, "-s", "SDL/APP")
+                    logs = device("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", "SDL/APP")
                     if "Render backend initialized: " + backend in logs:
                         break
                     time.sleep(0.5)

@@ -7,7 +7,7 @@
 #include "native_jni.h"
 #include "wgpu/Output.h"
 
-#include "native/native_utils.h"
+#include "common/PlatformServices.h"
 #include <atomic>
 #include <string>
 #include <vector>

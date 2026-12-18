@@ -22,7 +22,7 @@ def check_restore(inject=False):
         shell("am", "start", "-W", "--activity-single-top", "-n", PACKAGE + "/.Probe")
         time.sleep(1)
         sample()
-        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "SDL/APP")
+        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", "SDL/APP")
         if (shell("pidof", PACKAGE) != pid or logs.count("Startup script ended.") != 1
                 or logs.count(f"KR wgpu submitted generation {generation}") != 1):
             raise SystemExit("expected a new surface in the same game")

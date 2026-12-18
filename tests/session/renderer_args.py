@@ -180,7 +180,7 @@ def wait_for_pid(serial, seconds=3.0):
 
 def read_logs(serial, pid):
     return adb_shell(serial, "logcat", "-d", "--pid=" + pid,
-                     "-s", "SDL/APP", "KRKRActivity", "KRWgpu", timeout=8)
+                     "-s", "KRSDL3", "SDL/APP", "KRKRActivity", "KRWgpu", timeout=8)
 
 
 def first_text(matches, empty_text, formatter):
@@ -217,12 +217,22 @@ def run_case(serial, case):
                 pass
             if "Render backend initialized:" in logs or time.monotonic() >= deadline:
                 if "Render backend initialized:" in logs:
-                    # Let host binding/attach Java logs settle before the final snapshot.
-                    time.sleep(0.15)
-                    try:
-                        logs = read_logs(serial, pid)
-                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                        pass
+                    # Host binding/attach Java logs can trail the native backend log;
+                    # poll briefly until the expected attach evidence settles.
+                    if case.expected == "wgpu":
+                        settle = time.monotonic() + 1.5
+                        while "EngineOutput attach" not in logs and time.monotonic() < settle:
+                            time.sleep(0.1)
+                            try:
+                                logs = read_logs(serial, pid)
+                            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                                pass
+                    else:
+                        time.sleep(0.3)
+                        try:
+                            logs = read_logs(serial, pid)
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                            pass
                 break
             time.sleep(POLL_INTERVAL)
     except subprocess.TimeoutExpired:

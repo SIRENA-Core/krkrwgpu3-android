@@ -1222,3 +1222,57 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   将 A/B 组与公共层切换到无 SDL 实现（复用/完善 `cpp/environ/native` 并移入公共
   目录），每子项独立提交并做 A/B 回归；S5d 清理残余 `SDL_GetAndroidJNIEnv`/SDL
   对话框/事件泵并统一 UI 请求生命周期；失败按服务切回旧实现并重建匹配宿主。
+
+## S5 · 2026-12-18 · 公共服务逐类迁移
+
+### S5a 时间与工具（提交 1）
+
+结论：时间/工具/日志/CPU/显示/语言/URL 服务统一为三组共用的无 SDL 公共实现，旧
+`Platform.cpp` 与 `sdl3/sdl3_utils.cpp` 出构建；A/B 导入的 SDL 符号由 124 降至 106，
+C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
+
+- 基线 `3db032b`。新增 `cpp/environ/common/{PlatformServices.h,PlatformLog.cpp,
+  PlatformInfo.cpp,PlatformTime.cpp,CpuInfo.cpp}`（自 S4b `native_utils/native_platform`
+  提升）；删除 `cpp/environ/Platform.cpp`、`cpp/environ/sdl3/sdl3_utils.cpp`、
+  `cpp/environ/native/native_{utils.h,utils.cpp,platform.cpp}`；更新
+  `native_{entry,jni,session,file,audio}.cpp` 包含与 `cpp/environ/CMakeLists.txt`
+  两个源清单（A/B/C 共用公共源，各符号单一定义）。公共实现不含 SDL 头/调用。
+- 行为：`TVP_stat`（POSIX stat 秒字段）、`tTVPScreen`（经 `TVPGetWindowSize` 平台
+  接口，回退 1280×720）、`TVPConsoleLog`（printf 变参 + 长消息动态缓冲，UTF-8
+  中/日文原样，日志标签统一 `KRSDL3`）、`TVPGetPlatformName`（"Android"）、
+  `TVPGetCurrentLanguage`（`persist.sys.locale`/`ro.product.locale` → xx_YY，缺省
+  en_US，无 Activity 可用）、`TVPGetRoughTickCount`（steady_clock 毫秒单调）、
+  CPU 检测（`/proc/cpuinfo`、`std::thread::hardware_concurrency`、系统内存/NEON 与
+  原 CPU Vendor/cores/RAM/features 日志）、`TVPExitApplication → _exit` 特例与清理
+  注释保留；内存查询仍由 `unix_file.cpp` 提供。`TVPOpenPatchLibUrl` 用弱钩子
+  `kr_platform_open_url`：C 组在有效宿主代际经 `native_jni` 启动 `ACTION_VIEW`，
+  A/B 或失败时记录 `TVPOpenPatchLibUrl: no host activity` 并返回。
+- 测试与脚本：新增 `tests/session/platform.py`（`--isolated`，`--native-host` 指向
+  C 组；覆盖 `System.getTickCount` 200 ms 循环与快速连续调用单调、中文/日文与
+  >2048 字节长日志、CPU/平台日志字段、`System.platformName`/`processorNum`/
+  `screenWidth×Height` 与单次 quit）；同步日志标签过滤：`tests/session/{wgpu.py,
+  resume.py,baseline_metrics.py,renderer_args.py}`、`tests/render/baseline.py` 与
+  两份 README（兼容保留 SDL/APP 过滤项）；`renderer_args.py` 在命中后端初始化后
+  轮询等待 `EngineOutput attach` 证据（最多 1.5 s），消除 Java 宿主日志偶发晚到
+  导致的误报。
+- 真机（TB375FC，Android 16，arm64）：`platform.py --isolated` A、B 与
+  `platform.py --isolated --native-host` C 均通过（两次独立启动 tick 200 ms
+  示例：A 782→982/771→971、B 774→974/779→979、C 272→472/268→468；screen
+  2944×1840、cpu 8；长 UTF-8 日志完整）。A/B `wgpu.py`、B `scheduler.py`、
+  A `baseline_metrics.py --only exit --exit-runs 2`、A `renderer_args.py`（30/30，
+  首次偶发 attach 日志晚到、加固采样后稳定）与 C `tests/nativehost/check.py`
+  （11 项）全过。
+- 产物身份（Release arm64 重建）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,495,192 | `46ca51e5b1e2e5420776f664162ddd66fe7d9097` | `224c7cbcf792568c44e657f9ebada1dd64f266c366fce7a66158655496789248` |
+| B | 32,517,384 | `a58d3fa266c253ae54bc6ca71116d9c14798cde1` | `b312dc02acc678a16f5b0da4abf6a834486f9cc9040b4839683b6ac8a7b92a4e` |
+| C | 32,513,936 | `a6f10cc91363044249d6909aae94b679d9e428aa` | `57155eaeeedc3cabe06fa2b1db3f78bd3ef346e14614cc49c9e595cbb160a23b` |
+
+  C 组 NEEDED 无 libSDL、`llvm-nm -D` 无 `SDL_*`；A/B `UN` 仍依赖 SDL3（窗口/事件/
+  音频/对话框等待后续子项）。
+- 未执行与风险：`TVPGetCurrentLanguage` 与 URL 打开无 TJS 直接暴露，仅代码路径与
+  无宿主失败日志检查，未真实打开外部浏览器；显示信息等价原为 SDL primary display
+  尺寸，现取窗口逻辑尺寸（A/B 启动后均 2944×1840）；未重采基线与长稳；S5b 线程与
+  同步、S5c 文件与资源、S5d UI 与 JNI 待实施。

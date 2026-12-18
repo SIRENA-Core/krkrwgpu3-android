@@ -1,6 +1,6 @@
 #include "tjsCommHead.h"
 #include "PlatformAudio.h"
-#include "native_utils.h"
+#include "common/PlatformServices.h"
 
 // Silent audio stub for the SDL-free native host (S4). Real audio is deferred
 // to S6; callers already handle TVPCreateSoundBuffer() returning nullptr.

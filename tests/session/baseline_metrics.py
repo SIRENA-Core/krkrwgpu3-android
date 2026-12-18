@@ -52,7 +52,7 @@ Methods, units and assumptions (times in ms unless noted):
 - exit_{i}_*: animation scene with --ez destroy true (Probe calls finish()
   2500 ms after onCreate). Android 16 caches the process of a finished
   Activity, so pidof keeps returning the same pid; exit latency is measured
-  from engine/host logs (tags SDL and SDL/APP), never by waiting for the pid
+  from engine/host logs (tags KRSDL3, SDL and SDL/APP), never by waiting for the pid
   to disappear. onPause(), "KRKRSDL3 quit successfully!", "Finished main
   function" and onDestroy() must each appear exactly once, with onPause() <=
   quit <= Finished main function and onPause() <= onDestroy(); normally
@@ -753,10 +753,10 @@ def run_exit(runs):
         am_start(f"metrics-exit-{run}", ("--ez", "destroy", "true"))
         pid = wait_pid()
         # Android 16 会缓存 finish 后的进程（pidof 长时间仍返回同一 pid），
-        # 退出延迟以引擎/宿主日志（标签 SDL 与 SDL/APP）为准，不等待进程消失。
+        # 退出延迟以引擎/宿主日志（标签 KRSDL3、SDL 与 SDL/APP）为准，不等待进程消失。
         deadline = time.monotonic() + 15.0
         while True:
-            entries = log_entries(pid, "SDL", "SDL/APP")
+            entries = log_entries(pid, "KRSDL3", "SDL", "SDL/APP")
             check_fatal(entries)
             found = {}
             missing = []

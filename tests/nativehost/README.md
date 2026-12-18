@@ -24,12 +24,13 @@ cmake --build "$BUILD_C" --target krkrsdl3
 `KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
 `KR_RUST_LOOP=OFF`；不满足时 CMake 报错并打印有效组合。原生源清单排除
 `android_core.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、`sdl3_platform.cpp`、
-`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，并以 `cpp/environ/native/`
-下的无 SDL 实现替换 `Platform.cpp`/`sdl3_file.cpp`/`sdl3_thread.cpp`/
-`sdl3_utils.cpp`/`sdl3_audio.cpp`；不 `find_package`/链接 `SDL3::SDL3` 与
-`SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so`、无 SDL
-头或 `SDL_*` 符号引用，也不导出 `SDL_main`/`SDL_App*`。
-`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时跳过 `session_contract`。
+`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，时间/日志/CPU/语言/显示/URL
+等平台服务由 `cpp/environ/common/` 的公共实现提供（与 A/B 共用），文件/线程/
+音频仍以 `cpp/environ/native/` 下的无 SDL 实现提供；不 `find_package`/链接
+`SDL3::SDL3` 与 `SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so` 无
+`DT_NEEDED libSDL3.so`、无 SDL 头或 `SDL_*` 符号引用，也不导出
+`SDL_main`/`SDL_App*`。`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时
+跳过 `session_contract`。
 
 ## 打包测试 APK
 
@@ -63,16 +64,39 @@ ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 `files/fixture/startup.tjs`，依次覆盖：冷启动/画面/返回键/退出与进程映射（断言
 `libkrkrsdl3.so` 已映射且 maps 无 `libSDL`）、四角触摸与两指右键/取消、输入框/
 消息框/菜单与 F1 子菜单、IME 中文/日文/组合文本/删除与硬件 F1、Home 恢复新输出
-代际、模态/对话框销毁与延迟 Surface。日志文本（标签 `KRNative`）按内容匹配，不
+代际、模态/对话框销毁与延迟 Surface。日志文本（标签 `KRSDL3`）按内容匹配，不
 按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
 目录，不访问游戏资产。
 
-## 无 SDL 依赖（S4 C 组）
+## 无 SDL 依赖（S4 C 组，S5a 公共服务）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用
 `System.loadLibrary("krkrsdl3")`，`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 与
-`SDL_*` 动态符号。非窗口服务由 `cpp/environ/native/` 的原生实现提供：
+`SDL_*` 动态符号。S5a 将时间/工具/日志/CPU/语言/显示/URL 服务提升为
+`cpp/environ/common/` 公共实现，A/B/C 三组编译同一份无 SDL 源码（原
+`Platform.cpp`、`sdl3/sdl3_utils.cpp` 及 `cpp/environ/native/native_utils.*`、
+`native_platform.cpp` 已删除）：
 
+- 日志/工具：`PlatformServices.h` 提供 `krkrsdl3::native` 日志辅助（logcat 标签
+  `KRSDL3`，替换 S4 的 `KRNative`；C 组 `native_entry` 等日志统一此标签）；
+  `PlatformLog.cpp` 提供 `TVPConsoleLog`（printf 风格变参、超过 2 KiB 动态缓冲，
+  UTF-8 中/日文原样输出）；`PlatformInfo.cpp` 提供 `TVP_stat`（POSIX stat）、
+  平台名 `Android`、系统属性语言（`persist.sys.locale`/`ro.product.locale`，
+  缺省 `en_US`）以及 `TVPOpenPatchLibUrl`。
+- 时间/退出/显示：`PlatformTime.cpp` 以 `std::chrono::steady_clock` 提供毫秒
+  单调 `TVPGetRoughTickCount`（保留 `Platform.h` 的 `TVPGetTickCount` 宏），
+  `tTVPScreen` 经 `TVPGetWindowSize` 取窗口逻辑尺寸并回退 1280×720；
+  `TVPExitApplication` 保留原 `_exit()` 清理与 Android 全局析构竞态注释。
+- CPU：`CpuInfo.cpp` 以 `/proc/cpuinfo`、`std::thread::hardware_concurrency` 与
+  `/proc`/`sysconf` 提供 `TVPDetectCPU`/`TVPGetCPUType`/`TVPGetProcessorNum` 与
+  `CPU Vendor:`/`CPU cores:`/`CPU RAM:`/`CPU features:` 启动日志；内存信息
+  `TVPGetMemoryInfo`/`TVPGetSystemFreeMemory`/`TVPGetSelfUsedMemory`/
+  `TVPRelinquishCPU` 仍由 `unix_file.cpp` 提供。
+- URL 无 Activity 行为：`TVPOpenPatchLibUrl` 调用弱钩子
+  `kr_platform_open_url`；A/B 使用弱默认返回 false 并记录
+  `TVPOpenPatchLibUrl: no host activity`，不崩溃；C 组由 `native_jni.cpp` 强覆盖，
+  在有效宿主代际下通过缓存 Activity 启动 `ACTION_VIEW`，无有效代际或 JNI 失败
+  时同样记录明确错误并返回。
 - 文件：`native_file.cpp` 使用 POSIX（open/read/write/lseek/fsync/stat/opendir/
   mkdir/remove/rename/getcwd），保留 append/update 打开失败时 <4 MiB 文件的
   MemBuffer 回退写回；`unix_file.cpp` 继续提供媒体映射、内存信息与文件时间/属性。
@@ -80,17 +104,11 @@ C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只�
   `std::condition_variable`/原子操作实现 `tTVPThread`、`tTVPThreadEvent`、
   `tTJSCriticalSection`（同线程重复加锁返回 false）、`tTVPCondition`、
   `tTJSSpinLock` 及线程任务/退出回调。
-- 工具/日志/平台/CPU：`native_utils.cpp` 提供 `TVP_stat` 与 `KRNative` 日志辅助，
-  `native_platform.cpp` 提供 `TVPConsoleLog`（printf 风格，写 logcat 标签
-  `KRNative`）、`steady_clock` 毫秒时钟、`/proc/cpuinfo` CPU 检测、平台名
-  `Android`、系统属性语言（`persist.sys.locale`/`ro.product.locale`，缺省
-  `en_US`）、屏幕尺寸取当前 Surface/窗口尺寸（无 Surface 时回退 1280×720）、
-  `TVPOpenPatchLibUrl` 仅记录日志，以及 `TVPExitApplication` 的 `_exit()` 逻辑。
 - 音频：`native_audio.cpp` 为静默桩：`TVPInitDirectSound`/`TVPUninitDirectSound`
   为 no-op，`TVPCreateSoundBuffer` 记录一次提示并返回 `nullptr`；真实音频留待 S6。
 
-A/B 组仍使用原有 SDL 路径与构建配置，不受上述实现影响。S5 将统一 A/B 与公共
-实现细节并回归文件/线程/UI，S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
+A/B 组与 C 组共享上述公共平台服务，仍分别保留 SDL/原生文件、线程与宿主适配。
+S5b/S5c/S5d 继续迁移线程/文件/UI，S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
 
 ## JNI、代际与线程约定
 
@@ -144,5 +162,7 @@ A/B 组仍使用原有 SDL 路径与构建配置，不受上述实现影响。S5
   代替。
 - 音频静默桩下 `TVPCreateSoundBuffer` 返回 `nullptr`，播放/视频音频路径（如
   `CVideoPlayerAudio::CloseStream` 直接访问 `m_soundDevice`）未在 S4 真机矩阵
-  验证，S6 需替换真实音频并回归；语言/屏幕查询与 `TVPOpenPatchLibUrl` 仅验证
-  编译路径，S5 统一核对。
+  验证，S6 需替换真实音频并回归；S5a 平台时间/日志/CPU/平台名与屏幕查询由
+  `tests/session/platform.py --isolated --native-host` 在 C 组覆盖，语言
+  `TVPGetCurrentLanguage` 与 `TVPOpenPatchLibUrl` 无宿主错误路径以静态代码和
+  A/B 兼容回归为准（无对应 TJS 入口）。
