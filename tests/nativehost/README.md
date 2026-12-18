@@ -23,10 +23,11 @@ cmake --build "$BUILD_C" --target krkrsdl3
 `KR_NATIVE_HOST=ON` 只接受 arm64-v8a，并要求 `KR_ENABLE_RUST=ON`、
 `KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
 `KR_RUST_LOOP=OFF`；不满足时 CMake 报错并打印有效组合。原生源清单排除
-`android_core.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、`sdl3_platform.cpp`、
-`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，时间/日志/CPU/语言/显示/URL/
-线程/文件等平台服务由 `cpp/environ/common/` 的公共实现提供（与 A/B 共用），
-音频仍以 `cpp/environ/native/native_audio.cpp` 的无 SDL 实现提供；不
+`android_core.cpp`、`android_host_ui.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、
+`sdl3_platform.cpp`、`sdl3_pump.cpp`、`sdl3_input.cpp`（`sdl3_dialog.cpp` 已由公共
+UI 层取代并删除），时间/日志/CPU/语言/显示/URL/线程/文件/UI 请求等平台服务由
+`cpp/environ/common/` 的公共实现提供（与 A/B 共用），音频仍以
+`cpp/environ/native/native_audio.cpp` 的无 SDL 实现提供；不
 `find_package`/链接 `SDL3::SDL3` 与 `SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so`
 无 `DT_NEEDED libSDL3.so`、无 SDL 头或 `SDL_*` 符号引用，也不导出
 `SDL_main`/`SDL_App*`。`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时
@@ -69,7 +70,7 @@ ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
 目录，不访问游戏资产。
 
-## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c 公共服务）
+## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c/S5d 公共服务）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用
 `System.loadLibrary("krkrsdl3")`，`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 与
@@ -112,9 +113,13 @@ C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只�
 - 音频：`native_audio.cpp` 为静默桩：`TVPInitDirectSound`/`TVPUninitDirectSound`
   为 no-op，`TVPCreateSoundBuffer` 记录一次提示并返回 `nullptr`；真实音频留待 S6。
 
-A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程/文件），仍分别保留
-SDL 宿主/对话框/音频与原生宿主/UI 适配。S5d 继续迁移 UI 与 JNI，S6 替换真实
-音频，S8 清理 vcpkg 与剩余 SDL 依赖。
+A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程/文件/UI 请求），仍
+分别保留 SDL 宿主（窗口/输入/音频/事件泵与 Java HostUiBridge）与原生宿主（UI 后端
+与 `native_jni`）。S5d 已完成 UI 与 JNI 迁移：公共 `HostUi`/`HostUiRequests` 统一
+请求编号、单次完成与取消；C 组 `native_ui.cpp` 收敛为原生宿主后端；A/B 的
+`android_core.cpp` 去掉 SDL 头、`SDL_GetAndroidJNIEnv` 与 UI/对话框函数，
+`sdl3_dialog.cpp` 已删除，改由 `android_host_ui.cpp` 经 Java `HostUiBridge` 转发并
+提供强 `kr_platform_open_url`。S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
 
 ## JNI、代际与线程约定
 
@@ -132,10 +137,15 @@ SDL 宿主/对话框/音频与原生宿主/UI 适配。S5d 继续迁移 UI 与 J
   引擎线程句柄转交 detached joiner 线程回收，不在 UI 线程等待。
 - 每线程经 `ScopedEnv` 获取自身 `JNIEnv`；只有自行 `AttachCurrentThread` 的
   线程负责 `DetachCurrentThread`。引擎线程全程保持附加。
-- UI 请求表（`native_ui.cpp`）按 `kind`（0 输入/1 消息/2 菜单/3 文件）与单调
-  递增 `requestId>0` 编号；确认、取消、dismiss、Activity 销毁只完成一次，迟到
-  或重复回调被忽略。Java 侧每个请求同样用 `AtomicBoolean` 单次完成，并在
-  Activity 侧维护请求表与 SAF 请求码。引擎线程以 20 ms 周期检查
+- UI 请求生命周期在 `cpp/environ/common/HostUi*`（S5d）：`HostUiRequests` 按
+  `kind`（0 输入/1 消息/2 菜单/3 文件）分配全局单调 `requestId>0`，`Complete`
+  只接受首个匹配回调，`Wait` 在完成、`CancelAll` 或 `CancelDialogWait()` 为真时
+  移除条目；`HostUi` 定义可替换 `Backend`（ShowInput/ShowMessage/ShowMenu/
+  ShowFile/CancelAll/Dismiss）与公共 `TVP*` 弹框/菜单/文件选择实现。C 组
+  `native_ui.cpp` 收敛为原生宿主后端（经 `native_jni` 调用 Java
+  `hostShow*/hostCancelAll`，`nativeOnUiResult` 按代际校验后完成公共请求表），
+  `CancelHostUiRequests` 先清本地等待再通知后端取消；确认、取消、dismiss、
+  Activity 销毁只完成一次，迟到或重复回调被忽略。引擎线程以 20 ms 周期检查
   `CancelDialogWait()`，停止/销毁/BACK/quit 立即取消并返回取消结果。
 - Surface：`OutputLayer` 负责子图层 Surface 的创建/撤销与代际号，继续调用
   `EngineOutput.offer/withdraw`；Activity 自己的 `SurfaceHolder.Callback` 只调用

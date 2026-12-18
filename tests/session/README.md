@@ -433,3 +433,75 @@ C 组从原生宿主构建目录取 `file_contract` 与 `libkrkrsdl3.so`（无 S
 `$BUILD_C/file_contract` 与 `$BUILD_C/libkrkrsdl3.so` 推入上述临时目录后运行。
 以 root 运行导致权限位不生效时，只读回退用例打印 skip 并继续；以 shell 用户运行
 时完整覆盖。XP3/游戏存读档与 APK 资源流另由宿主与脚本回归验证。
+
+## S5d UI 与 JNI（公共实现）
+
+S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
+`cpp/environ/common/HostUi.{h,cpp}` 与 `HostUiRequests.{h,cpp}`，A/B/C 三组共用：
+
+- 请求表与后端：`HostUiRequests` 为线程安全 `mutex+condition_variable` 表，
+  `Kind` 固定为 0 输入/1 消息/2 菜单/3 文件，`Begin(kind)` 分配全局单调
+  `requestId>0`；`Complete(kind, request, code, text)` 只接受首个匹配且未完成的
+  回调（重复、迟到、未知或 kind 不匹配回调忽略）；`Wait(request)` 以 20 ms 周期
+  等待并在 `krkrsdl3::CancelDialogWait()` 为真、`CancelAll()` 或完成时移除条目；
+  `CancelAll` 清空并唤醒等待。`HostUi` 定义可替换的静态 `Backend`（ShowInput/
+  ShowMessage/ShowMenu/ShowFile/CancelAll/Dismiss，线程安全注册/清理）以及公共
+  `TVPShowSimpleMessageBox` 三个重载、`TVPShowSimpleInputBox`、`TVPInvokeMenu`
+  （含子菜单递归与 captions/types/checked/origins 映射）、`TVPShowFileSelector`、
+  `TVPShowDirectorySelector`（含 rootdir 前缀检查）、`StopMenuWait`/`StopFileWait`。
+  后端发送失败即时 `Complete(-1)` 结束等待；`CancelAllRequests` 先清本地等待再调用
+  后端 `CancelAll`，保证 Java dismiss 回调因请求已移除而被忽略（单次语义）。
+- C 组：`android/native/native_ui.cpp` 收敛为原生宿主后端，静态注册 `Backend`，
+  Show* 校验 `krhost::CurrentGeneration()` 后经现有 `native_jni` 调用 Java
+  `hostShow*/hostCancelAll/hostDismissRequest`；`nativeOnUiResult` 校验代际与参数后
+  完成公共请求表；`CancelHostUiRequests` 调公共取消，`RequestSessionStop` 仍立即
+  唤醒等待。C 组仍无 SDL 源码、头、链接或 `SDL_*` 符号。
+- A/B 组：新增 `android/android_host_ui.{h,cpp}`，在 UI 线程 `setNativeAssetManager`
+  调用上下文缓存 `JavaVM*`、Activity 全局引用、`org.tvp.krkrsdl3.HostUiBridge`
+  类与静态方法 ID（避免跨线程类加载器问题），自管每线程 `ScopedEnv`（仅自附加
+  线程脱离），不依赖 `SDL_GetAndroidJNIEnv`；`AttachHost`/`ReleaseHost` 按代际
+  替换/释放 Activity 引用，旧代际或已释放宿主回调被忽略或找不到请求条目；
+  提供强 `kr_platform_open_url` 经 Activity `ACTION_VIEW` 打开链接（无宿主仍由
+  `TVPOpenPatchLibUrl` 记录显式失败）。`android_core.cpp` 去掉 SDL 头与 UI 函数，
+  仅保留 `setNativeAssetManager`、`nativeRequestStop`、`GetResourceStream`、
+  `TVPGetPackageVersionString`/`TVPGetOSName` 与新增 `nativeReleaseHost`。
+  `sdl3_dialog.cpp` 已删除；`EngineSession.cpp` A 路径 `CancelDialogWait` 使用
+  `platform::QuitPending()`，不再直接调用 SDL 事件泵函数。
+- Java SDK：新增 `org.tvp.krkrsdl3.HostUiBridge`，静态方法接收 Activity，任意线程
+  可调用，内部经 `runOnUiThread` 显示 AlertDialog/SAF；Activity 为 null/正在结束/
+  已销毁时立即完成取消一次；每个请求使用 `ConcurrentHashMap` + `AtomicBoolean`
+  单次完成并回调 C++ `nativeOnUiResult(request, kind, code, text)`。输入框正/负
+  按钮返回 0/-1 与文本；消息框按按钮数映射正/中/负或列表返回原下标（空数组默认
+  `确定`）；菜单以 AlertDialog 列表呈现 NORMAL/CHECKBOX（`[x]`/`[ ]` 前缀）/
+  SUBMENU（`" ▸"` 后缀）/SEPARATOR（跳过），保持原下标映射；文件选择按 mode
+  0/1/2 启动 SAF 并用 `0x5500` 起请求码映射，`onActivityResult` 返回 URI 或 -1；
+  `cancelAll`/`cancelRequest` 完成 -1 且仅一次。`KRKRActivity` 在 `stopSession`
+  与 `onDestroy` 调用 `HostUiBridge.cancelAll(this)`，`onDestroy` 调用
+  `nativeReleaseHost()`（旧库缺符号时捕获 `UnsatisfiedLinkError`），并覆盖
+  `onActivityResult` 先转发 `HostUiBridge.onActivityResult`；不再调用 `KRKRCall`
+  （保留其类文件避免破坏外部引用）。`tests/session/host/.../Probe.java` 仅让点击
+  文本匹配兼容子菜单 `" ▸"` 后缀；`consumer-rules.pro` 的
+  `org.tvp.krkrsdl3.**` 已覆盖新类。
+- 残留与兼容：A/B 仍保留 `SDLActivity`、SDL 窗口/输入/音频与 SDL 事件泵（B 组
+  Rust 循环除外），但 `android_core.cpp` 已无 `SDL_GetAndroidJNIEnv`、
+  `SDL_ShowMessageBox`、`SDL_ShowOpenFolderDialog`、`SDL_ShowSaveFileDialog`
+  引用；`nm -D` 应无这些 SDL UI/JNI 符号导入。SDK Java 有新增类与行为变更，TYN
+  需单独同步宿主与混淆规则后再接入；C 组无 SDL 依赖。`KRKRCall`/`DialogResult`
+  仍保留供旧宿主/引用与既有单测使用。
+
+主机请求表契约（仅编译纯请求表部分，桩 `krkrsdl3::CancelDialogWait`）：
+
+```sh
+clang++ -std=c++17 -pthread -fsanitize=address,undefined \
+  -Icpp/environ tests/session/hostui_contract.cpp \
+  cpp/environ/common/HostUiRequests.cpp -o "$TEST_BUILD/hostui_contract"
+"$TEST_BUILD/hostui_contract"
+```
+
+覆盖：kind 合法值/非法值拒绝、全局唯一递增 requestId、单次完成与重复/迟到/未知/
+kind 不匹配回调忽略、其他线程完成时 Wait、`CancelDialogWait` 为真取消并清理、
+`CancelAll` 唤醒等待并清空、多并发请求/多线程完成与等待、并发重复完成仅一次接受、
+Wait/Complete 竞态与等待中 CancelAll。预期输出 `HostUiContract passed`。
+A/B 设备回归沿用 `dialogs.py`、`startup.py`、`check.py`、`scheduler.py` 及
+`tests/nativehost/check.py`（C 组 11 项）；重点验证输入确认/取消、消息按钮下标、
+F1 子菜单、模态与输入/菜单等待中销毁、SAF 文件选择与 Activity 重建后的请求拒绝。

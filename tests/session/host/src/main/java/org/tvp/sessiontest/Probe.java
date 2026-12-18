@@ -113,9 +113,22 @@ public final class Probe extends KRKRActivity {
         }
     }
 
+    private static boolean textMatches(TextView view, String label) {
+        CharSequence value = ((TextView) view).getText();
+        if (value == null)
+            return false;
+        String text = value.toString();
+        if (label.contentEquals(text))
+            return true;
+        // HostUiBridge decorates submenu captions with a trailing " ▸" marker.
+        return text.length() > label.length()
+                && text.regionMatches(false, 0, label, 0, label.length())
+                && text.charAt(label.length()) == ' ';
+    }
+
     private boolean click(View view, String label) {
         if (!view.isShown()) return false;
-        if (view instanceof TextView && label.contentEquals(((TextView) view).getText())) {
+        if (view instanceof TextView && textMatches((TextView) view, label)) {
             if (view instanceof Button) return view.performClick();
             View row = view;
             while (row.getParent() instanceof View) {

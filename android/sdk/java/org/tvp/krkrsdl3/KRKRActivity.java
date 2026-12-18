@@ -125,17 +125,31 @@ public class KRKRActivity extends SDLActivity {
             } catch (UnsatisfiedLinkError legacy) {
                 Log.d("KRKRActivity", "Legacy kernel without nativeRequestStop");
             }
-            KRKRCall.cancelDialogs(this);
+            HostUiBridge.cancelAll(this);
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (HostUiBridge.onActivityResult(this, requestCode, resultCode, data))
+            return;
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override
     protected void onDestroy() {
         stopSession();
+        HostUiBridge.cancelAll(this);
+        try {
+            nativeReleaseHost();
+        } catch (UnsatisfiedLinkError legacy) {
+            Log.d("KRKRActivity", "Legacy kernel without nativeReleaseHost");
+        }
         super.onDestroy();
     }
 
     private static native void nativeRequestStop();
+    private native void nativeReleaseHost();
 
     public native void setNativeAssetManager(AssetManager assetManager);
 }

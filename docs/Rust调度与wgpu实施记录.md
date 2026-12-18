@@ -1353,3 +1353,73 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
 - 未执行与风险：未测 v7a 真机（仅 `-fsyntax-only` 核对 `_FILE_OFFSET_BITS=64`）；
   XP3 与真实游戏存读档未在本子项单测（沿用后续游戏回归）；主机只读回退在
   `/data/local/tmp`（shell uid 2000）下部分权限场景打印 skip；S5d UI 与 JNI 待实施。
+
+### S5d UI 与 JNI（提交 4）
+
+结论：UI 请求生命周期与消息框/输入框/菜单/文件选择器公共化，A/B 宿主改用自管
+JavaVM/Activity 全局引用与请求编号 Java `HostUiBridge`，C 组复用同一公共请求层；
+A/B 不再引用 `SDL_GetAndroidJNIEnv` 或 SDL 对话框，`sdl3_dialog.cpp` 删除；A/B SDL
+导入符号 75 → 71，C 组 0；主机契约与三组真机回归通过。S5 阶段完成。
+
+- 基线 `f92a06e`。新增 `cpp/environ/common/HostUiRequests.{h,cpp}`（全局单调
+  requestId、kind 0 输入/1 消息/2 菜单/3 文件、单次完成/重复与迟到忽略、20 ms 条件
+  等待、`CancelDialogWait()` 协作、`CancelAll` 清理）、`HostUi.{h,cpp}`（可替换
+  `Backend` 与 `TVPShowSimpleMessageBox` 三载/`TVPShowSimpleInputBox`/`TVPInvokeMenu`
+  子菜单递归/`TVPShowFileSelector`/`TVPShowDirectorySelector`/`StopMenuWait`/
+  `StopFileWait` 公共实现；先清本地等待再通知后端取消）；C 组 `native_ui.cpp` 收敛
+  为后端（经 `native_jni` 调 Java hostShow*/hostCancelAll，`nativeOnUiResult` 校验
+  宿主代际/参数后调用公共 Complete）；A/B 新增 `cpp/environ/android/android_host_ui.
+  {h,cpp}`（捕获 JavaVM/Activity 全局引用与 HostUiBridge 方法缓存、ScopedEnv 每线程
+  附加/自脱离、代际失效拒绝旧请求、`AttachHost/ReleaseHost` 按代际替换释放、强
+  `kr_platform_open_url` 经 ACTION_VIEW）；`android_core.cpp` 去除 SDL 头/
+  `SDL_GetAndroidJNIEnv`/UI 函数，仅保留 AssetManager 资源流/平台串/`nativeRequestStop`/
+  `nativeReleaseHost`；`sdl3_dialog.cpp` 删除；`EngineSession.cpp` 公共/两种路径
+  `CancelDialogWait` 统一经 `platform::QuitPending()`（无直接 `SDL_PumpEvents`/
+  `SDL_HasEvent` 调用）。
+- Java：新增 `android/sdk/java/org/tvp/krkrsdl3/HostUiBridge.java`（任意线程调用→
+  `runOnUiThread`；请求表 `ConcurrentHashMap<Long,RequestState>` + `AtomicBoolean`
+  单次完成；输入框 EditText/确认取消；消息框 AlertDialog 按原下标返回；菜单
+  AlertDialog 列表含 CHECKBOX/SUBMENU(" ▸")/SEPARATOR 映射与 origins；SAF 文件/目录
+  选择 `startActivityForResult` 与请求码映射、`onActivityResult` 返回 URI/取消；
+  `cancelAll` 关闭全部并各完成一次；native 回调 `nativeOnUiResult(request,kind,
+  code,text)`）；`KRKRActivity` 停止/销毁改 `HostUiBridge.cancelAll(this)`、转发
+  `onActivityResult`、`onDestroy` 调 `nativeReleaseHost`；`KRKRCall` 类保留但 C++
+  不再调用。Probe 测试宿主菜单点击兼容 `" ▸"` 后缀。
+- 主机检查：`hostui_contract.cpp`（`clang++ -std=c++17 -pthread -fsanitize=address,
+  undefined -Icpp/environ ... common/HostUiRequests.cpp`）输出 `HostUiContract passed`
+  （唯一递增 ID/kind、单次完成、重复/迟到忽略、等待移除后迟到忽略、CancelDialogWait
+  取消清理、CancelAll 唤醒清理、并发请求/complete 安全）；`protocol_contract` 回归
+  通过；`git diff --check` 通过；Android-35 `javac` 语法检查 SDK/Probe 通过。
+- 构建与身份（Release arm64 重建；B `SDL_` 未定义 71，C 0）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,515,912 | `3adbf0be5b000571d5e53fedf3cb0bf89829729a` | `d0da5d4d8afd397393f98b6f337313c945df6dded7b60d71ce795b9e3c06d186` |
+| B | 32,537,928 | `aac1b2ca16dd112abf484c7f2d7c848b90eb743e` | `14ac325c8f399c12220acdddb2e0d7ea881249df4036e6a2978d6eaf255cd33a` |
+| C | 32,525,400 | `33feb646f5b4f6e71a1d79ab83720070a8badc1c` | `c2882eabc7f37d06fa25a3e7d9c2266096294d9f786fb6bca09aae52afa06b49` |
+
+  A/B `llvm-nm -D` 不再有 `SDL_GetAndroidJNIEnv`、`SDL_ShowMessageBox`、
+  `SDL_ShowOpenFolderDialog`/`SDL_ShowSaveFileDialog` 等符号；C 仍完全无 `SDL_*`。
+- 真机（TB375FC，Android 16，arm64）：A `renderer_contract`/`session_contract` 退出 0，
+  `dialogs.py`（输入确认/取消、消息框 Right、F1 子菜单）、`startup.py`（无窗口/
+  模态销毁）、`wgpu.py`、`platform.py` 通过；另验证输入框阻塞期间宿主销毁：
+  `S5D-CANCELLED`/`S5D-AFTER` 各一次、`HostUiBridge finish request=1 kind=0 code=-1`
+  一次、`KRKRSDL3 quit successfully!` 一次。B `renderer_contract`/`session_contract`/
+  `rust_contract` 退出 0，`dialogs.py`、`startup.py`、`wgpu.py`、`scheduler.py`
+  （loop/resume/background/modal）通过。C `tests/nativehost/check.py` 11 项通过
+  （首轮 delayed-surface 等待 `Selected Render` 超时，整轮重跑 11 项全过，判为测试
+  日志采样瞬态）与 `platform.py --native-host` 通过。
+- 未执行与风险：真实旋转（测试宿主固定横屏）、真实系统文件选择器交互、混淆宿主
+  按名查找将在 S10 复验；Java SDK 改动（HostUiBridge/KRKRActivity 新 nativeReleaseHost）
+  需在 S10 交接 TYN 同步；C 组音频仍为静默桩。
+
+### S5 阶段结论
+
+- 公共层已承载时间/工具/日志/CPU/平台、线程/同步、文件/资源与 UI 请求/菜单/对话框
+  服务；A/B 仅保留 SDL 宿主自身所需窗口/GL/软件上屏/事件/音频/日志辅助（71 个导入
+  SDL 符号），C 组无任何 SDL 动态依赖。
+- 各子项独立提交（`9e09585`、`bce866d`、`f92a06e`、本提交），每项均有主机契约或
+  设备回归；任一项可通过切回上一提交并配对该宿主二进制回退。S6 准入：独立音频输出
+  （按 `iTVPSoundBuffer` 语义评估 CPAL/Oboe/AAudio/miniaudio 后选型，回调预分配缓冲、
+  欠载计数、先停数据后释放设备，覆盖 BGM/语音/音效并发、暂停/恢复/跳转/结束/退出
+  与延迟欠载记录）。
