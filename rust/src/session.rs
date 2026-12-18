@@ -1568,4 +1568,654 @@ mod tests {
         );
         assert_eq!(probe.calls.load(Ordering::SeqCst), calls_after_destroy);
     }
+
+    #[derive(Clone)]
+    struct CapturedQueueEvent {
+        event: EngineEvent,
+        now_ns: u64,
+        pending_quit: Option<u32>,
+    }
+
+    struct QueueCaptureLog {
+        events: Mutex<Vec<CapturedQueueEvent>>,
+        max_delay_ns: AtomicU64,
+        last_delay_ns: AtomicU64,
+    }
+
+    impl QueueCaptureLog {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                events: Mutex::new(Vec::new()),
+                max_delay_ns: AtomicU64::new(0),
+                last_delay_ns: AtomicU64::new(0),
+            })
+        }
+
+        fn events(&self) -> Vec<CapturedQueueEvent> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    fn install_queue_capture(
+        ctx: &Arc<TestCtx>,
+        clock: Arc<ManualClock>,
+        log: Arc<QueueCaptureLog>,
+    ) {
+        *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |_ctx, session, event| {
+            let now_ns = clock.now_ns();
+            let delay_ns = crate::scheduler::queue_delay_ns(now_ns, event.timestamp_ns);
+            log.last_delay_ns.store(delay_ns, Ordering::SeqCst);
+            log.max_delay_ns.fetch_max(delay_ns, Ordering::SeqCst);
+            let pending_quit = if event.r#type == EventType::Close {
+                Some(session.pending_quit())
+            } else {
+                None
+            };
+            log.events.lock().unwrap().push(CapturedQueueEvent {
+                event: event.clone(),
+                now_ns,
+                pending_quit,
+            });
+            CONTINUE
+        }));
+    }
+
+    fn queue_len(session: &Session) -> usize {
+        session.state.lock().unwrap().queue.len()
+    }
+
+    fn sample_queue_peak(session: &Session, peak: &AtomicU64) {
+        peak.fetch_max(queue_len(session) as u64, Ordering::SeqCst);
+    }
+
+    fn make_pointer_step(
+        producer: u32,
+        seq: u32,
+        pointer_id: u32,
+        kind: EventType,
+        phase: InputPhase,
+    ) -> EngineEvent {
+        let mut event = EngineEvent::new(kind);
+        event.device_id = producer;
+        event.pointer_id = pointer_id;
+        event.phase = phase;
+        event.x = seq as f32;
+        event
+    }
+
+    fn build_producer_script(producer: u32, cycles: u32) -> Vec<EngineEvent> {
+        const TEXT_PREFIX: &[u8] = b"\xe6\xb5\x8b\xe8\xaf\x95\xe6\x97\xa5\xe6\x9c\xac";
+        let mut events = Vec::new();
+        let mut seq = 0u32;
+        let next_seq = |seq: &mut u32| {
+            let value = *seq;
+            *seq += 1;
+            value
+        };
+        for cycle in 0..cycles {
+            let pointer_id = 1 + (cycle % 4);
+            let down_seq = next_seq(&mut seq);
+            events.push(make_pointer_step(
+                producer,
+                down_seq,
+                pointer_id,
+                EventType::PointerDown,
+                InputPhase::Down,
+            ));
+            for _ in 0..8 {
+                let move_seq = next_seq(&mut seq);
+                events.push(make_pointer_step(
+                    producer,
+                    move_seq,
+                    pointer_id,
+                    EventType::PointerMove,
+                    InputPhase::Move,
+                ));
+            }
+            let release_seq = next_seq(&mut seq);
+            let (release_kind, release_phase) = if cycle % 2 == 0 {
+                (EventType::PointerUp, InputPhase::Up)
+            } else {
+                (EventType::PointerCancel, InputPhase::Cancel)
+            };
+            events.push(make_pointer_step(
+                producer,
+                release_seq,
+                pointer_id,
+                release_kind,
+                release_phase,
+            ));
+
+            let keycode = 4 + (cycle % 26) as i32;
+            let scancode = 30 + (cycle % 26) as i32;
+            let key_down_seq = next_seq(&mut seq);
+            let mut key_down = EngineEvent::new(EventType::KeyDown);
+            key_down.device_id = producer;
+            key_down.keycode = keycode;
+            key_down.scancode = scancode;
+            key_down.x = key_down_seq as f32;
+            events.push(key_down);
+            let key_up_seq = next_seq(&mut seq);
+            let mut key_up = EngineEvent::new(EventType::KeyUp);
+            key_up.device_id = producer;
+            key_up.keycode = keycode;
+            key_up.scancode = scancode;
+            key_up.x = key_up_seq as f32;
+            events.push(key_up);
+
+            if cycle % 3 == 0 {
+                let text_seq = next_seq(&mut seq);
+                let mut text = EngineEvent::new(EventType::TextInput);
+                text.device_id = producer;
+                text.x = text_seq as f32;
+                text.text = TEXT_PREFIX.to_vec();
+                text.text
+                    .extend_from_slice(format!(":{producer}:{cycle}").as_bytes());
+                events.push(text);
+            }
+            if cycle % 30 == 29 {
+                let close_seq = next_seq(&mut seq);
+                let mut close = EngineEvent::new(EventType::Close);
+                close.device_id = producer;
+                close.x = close_seq as f32;
+                events.push(close);
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn event_queue_sustained_injection_metrics_and_order() {
+        const WORKERS: usize = 4;
+        const CYCLES: u32 = 120;
+        const FRAME_NS: u64 = 16_000_000;
+
+        let (session, ctx, manual) =
+            make_session_with_manual(Arc::new(ManualClock::new(1_000_000_000)));
+        let capture = QueueCaptureLog::new();
+        install_queue_capture(&ctx, manual.clone(), capture.clone());
+
+        let scripts: Vec<Vec<EngineEvent>> = (0..WORKERS as u32)
+            .map(|producer| build_producer_script(producer, CYCLES))
+            .collect();
+        let total_events: usize = scripts.iter().map(Vec::len).sum();
+        assert!((4000..=8000).contains(&total_events));
+        let expected_close_total: usize = scripts
+            .iter()
+            .map(|script| {
+                script
+                    .iter()
+                    .filter(|event| event.r#type == EventType::Close)
+                    .count()
+            })
+            .sum();
+        assert!(expected_close_total > 0);
+
+        let enqueue_lock = Arc::new(Mutex::new(()));
+        let posted_order = Arc::new(Mutex::new(Vec::with_capacity(total_events)));
+        let peak = Arc::new(AtomicU64::new(0));
+        let posted_count = Arc::new(AtomicU32::new(0));
+        let finished = Arc::new(AtomicU32::new(0));
+        let failures = Arc::new(AtomicU32::new(0));
+        let mut workers = Vec::with_capacity(WORKERS);
+        for worker in 0..WORKERS {
+            let session = session.clone();
+            let clock = manual.clone();
+            let script = scripts[worker].clone();
+            let enqueue_lock = enqueue_lock.clone();
+            let posted_order = posted_order.clone();
+            let peak = peak.clone();
+            let posted_count = posted_count.clone();
+            let finished = finished.clone();
+            let failures = failures.clone();
+            workers.push(thread::spawn(move || {
+                for mut queued_event in script {
+                    let guard = enqueue_lock.lock().unwrap();
+                    queued_event.timestamp_ns = clock.now_ns();
+                    let result = post(&session, &queued_event);
+                    if result == POST_OK {
+                        posted_order
+                            .lock()
+                            .unwrap()
+                            .push((queued_event.device_id, queued_event.x as u32));
+                        sample_queue_peak(&session, &peak);
+                        posted_count.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        failures.fetch_add(1, Ordering::SeqCst);
+                    }
+                    drop(guard);
+                    if result != POST_OK {
+                        break;
+                    }
+                }
+                finished.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+
+        let mut owner_ticks = 0u64;
+        while finished.load(Ordering::SeqCst) < WORKERS as u32 {
+            if posted_count.load(Ordering::SeqCst) == 0 {
+                thread::yield_now();
+                continue;
+            }
+            sample_queue_peak(&session, &peak);
+            manual.advance(FRAME_NS);
+            assert_eq!(session.tick(), CONTINUE);
+            owner_ticks += 1;
+            sample_queue_peak(&session, &peak);
+            thread::sleep(Duration::from_micros(100));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(failures.load(Ordering::SeqCst), 0);
+
+        let mut drain_rounds = 0u64;
+        while queue_len(&session) > 0 {
+            sample_queue_peak(&session, &peak);
+            manual.advance(FRAME_NS);
+            assert_eq!(session.tick(), CONTINUE);
+            owner_ticks += 1;
+            drain_rounds += 1;
+            assert!(drain_rounds < 64, "final drain did not converge");
+        }
+        assert!(drain_rounds <= 1);
+        assert!(owner_ticks >= 1);
+
+        assert_eq!(
+            ctx.handle_calls.load(Ordering::SeqCst) as usize,
+            total_events
+        );
+        assert_eq!(ctx.tick_calls.load(Ordering::SeqCst) as u64, owner_ticks);
+        assert_eq!(queue_len(&session), 0);
+        assert_eq!(session.pending_quit(), 0);
+        assert!(!session.stopping());
+        let captured = capture.events();
+        assert_eq!(captured.len(), total_events);
+
+        let expected_order = posted_order.lock().unwrap().clone();
+        assert_eq!(expected_order.len(), total_events);
+        let captured_ids: Vec<(u32, u32)> = captured
+            .iter()
+            .map(|captured| (captured.event.device_id, captured.event.x as u32))
+            .collect();
+        assert_eq!(captured_ids, expected_order);
+        for pair in captured.windows(2) {
+            assert!(pair[0].event.timestamp_ns <= pair[1].event.timestamp_ns);
+        }
+        for producer in 0..WORKERS {
+            let actual: Vec<&CapturedQueueEvent> = captured
+                .iter()
+                .filter(|captured| captured.event.device_id == producer as u32)
+                .collect();
+            let expected_script = &scripts[producer];
+            assert_eq!(actual.len(), expected_script.len());
+            for (index, (got, want)) in actual.iter().zip(expected_script.iter()).enumerate() {
+                let mut got_event = got.event.clone();
+                got_event.timestamp_ns = 0;
+                assert_eq!(&got_event, want, "producer {producer} index {index}");
+            }
+        }
+
+        let close_total = captured
+            .iter()
+            .filter(|captured| captured.event.r#type == EventType::Close)
+            .count();
+        assert_eq!(close_total, expected_close_total);
+        let mut closes_after = close_total;
+        for captured_event in &captured {
+            assert!(captured_event.event.timestamp_ns > 0);
+            assert!(captured_event.now_ns >= captured_event.event.timestamp_ns);
+            if captured_event.event.r#type == EventType::Close {
+                closes_after -= 1;
+                let pending = captured_event
+                    .pending_quit
+                    .expect("close pending recorded");
+                assert!(pending as usize <= closes_after);
+            } else {
+                assert_eq!(captured_event.pending_quit, None);
+            }
+        }
+
+        let max_delay = capture.max_delay_ns.load(Ordering::SeqCst);
+        let last_delay = capture.last_delay_ns.load(Ordering::SeqCst);
+        let recomputed_max = captured
+            .iter()
+            .map(|captured| {
+                crate::scheduler::queue_delay_ns(captured.now_ns, captured.event.timestamp_ns)
+            })
+            .max()
+            .unwrap_or(0);
+        let last_captured = captured.last().expect("captured events");
+        let recomputed_last = crate::scheduler::queue_delay_ns(
+            last_captured.now_ns,
+            last_captured.event.timestamp_ns,
+        );
+        assert_eq!(max_delay, recomputed_max);
+        assert_eq!(last_delay, recomputed_last);
+        assert!(max_delay >= FRAME_NS);
+        assert!(max_delay <= owner_ticks * FRAME_NS);
+        let stats = session.with_scheduler(|scheduler| scheduler.stats());
+        assert_eq!(stats.queue_delay_max_ns, max_delay);
+        assert_eq!(stats.queue_delay_last_ns, last_delay);
+
+        let peak_observed = peak.load(Ordering::SeqCst);
+        assert!(peak_observed > 0);
+        assert!(peak_observed <= total_events as u64);
+        println!(
+            "event_queue sustained: events={} peak_sampled={} oldest_delay_ms={:.3} \
+             oldest_delay_ns={} frames={} tick_callbacks={} drain_rounds={} closes={}",
+            total_events,
+            peak_observed,
+            max_delay as f64 / 1_000_000.0,
+            max_delay,
+            owner_ticks,
+            ctx.tick_calls.load(Ordering::SeqCst),
+            drain_rounds,
+            close_total
+        );
+
+        let handled_before_quit = ctx.handle_calls.load(Ordering::SeqCst);
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), handled_before_quit);
+        assert_eq!(queue_len(&session), 0);
+        assert_eq!(session.pending_quit(), 0);
+        assert!(session.stopping());
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 1.0)),
+            ERR_STALE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 1.0)),
+            FAILURE
+        );
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn event_queue_extreme_burst_drains_without_loss() {
+        const MOVE_COUNT: usize = 20_000;
+        const BASE_NS: u64 = 1_000_000_000;
+        const STEP_NS: u64 = 10_000;
+        const EXTRA_DELAY_NS: u64 = 16_000_000;
+
+        let (session, ctx, manual) = make_session_with_manual(Arc::new(ManualClock::new(0)));
+        let capture = QueueCaptureLog::new();
+        install_queue_capture(&ctx, manual.clone(), capture.clone());
+
+        let mut batch: Vec<EngineEvent> = Vec::new();
+        let push_moves = |events: &mut Vec<EngineEvent>, count: usize| {
+            for _ in 0..count {
+                let index = events.len();
+                let mut move_event = EngineEvent::new(EventType::PointerMove);
+                move_event.device_id = 9;
+                move_event.pointer_id = 2;
+                move_event.phase = InputPhase::Move;
+                move_event.x = index as f32;
+                events.push(move_event);
+            }
+        };
+        let push_event = |events: &mut Vec<EngineEvent>, mut queued_event: EngineEvent| {
+            queued_event.x = events.len() as f32;
+            events.push(queued_event);
+        };
+
+        let mut down = EngineEvent::new(EventType::PointerDown);
+        down.device_id = 9;
+        down.pointer_id = 2;
+        down.phase = InputPhase::Down;
+        push_event(&mut batch, down);
+        push_moves(&mut batch, 4000);
+        let mut key_down = EngineEvent::new(EventType::KeyDown);
+        key_down.device_id = 9;
+        key_down.keycode = 7;
+        key_down.scancode = 33;
+        push_event(&mut batch, key_down);
+        let mut text = EngineEvent::new(EventType::TextInput);
+        text.device_id = 9;
+        let mut text_bytes = b"\xe6\xb5\x8b\xe8\xaf\x95\xe6\x97\xa5\xe6\x9c\xac".to_vec();
+        text_bytes.extend_from_slice(b"-extreme-0");
+        text.text = text_bytes;
+        push_event(&mut batch, text);
+        push_moves(&mut batch, 8000);
+        let mut close_one = EngineEvent::new(EventType::Close);
+        close_one.device_id = 9;
+        push_event(&mut batch, close_one);
+        push_moves(&mut batch, 8000);
+        let mut key_up = EngineEvent::new(EventType::KeyUp);
+        key_up.device_id = 9;
+        key_up.keycode = 7;
+        key_up.scancode = 33;
+        push_event(&mut batch, key_up);
+        let mut up = EngineEvent::new(EventType::PointerUp);
+        up.device_id = 9;
+        up.pointer_id = 2;
+        up.phase = InputPhase::Up;
+        push_event(&mut batch, up);
+        let mut close_two = EngineEvent::new(EventType::Close);
+        close_two.device_id = 9;
+        push_event(&mut batch, close_two);
+
+        let move_events = batch
+            .iter()
+            .filter(|queued_event| queued_event.r#type == EventType::PointerMove)
+            .count();
+        assert_eq!(move_events, MOVE_COUNT);
+        assert_eq!(batch.len(), MOVE_COUNT + 7);
+
+        for (index, queued_event) in batch.iter_mut().enumerate() {
+            let timestamp_ns = BASE_NS + index as u64 * STEP_NS;
+            manual.set(timestamp_ns);
+            queued_event.timestamp_ns = timestamp_ns;
+            assert_eq!(post(&session, queued_event), POST_OK);
+        }
+        let peak_exact = queue_len(&session);
+        assert_eq!(peak_exact, batch.len());
+        assert_eq!(session.pending_quit(), 2);
+        assert!(!session.stopping());
+
+        manual.advance(EXTRA_DELAY_NS);
+        let final_clock = manual.now_ns();
+        let mut drain_ticks = 0u64;
+        while queue_len(&session) > 0 {
+            assert_eq!(session.tick(), CONTINUE);
+            drain_ticks += 1;
+            assert!(drain_ticks < 8, "burst drain did not converge");
+        }
+        assert_eq!(drain_ticks, 1);
+        assert_eq!(queue_len(&session), 0);
+        assert_eq!(
+            ctx.handle_calls.load(Ordering::SeqCst) as usize,
+            batch.len()
+        );
+        assert_eq!(ctx.tick_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.pending_quit(), 0);
+        assert!(!session.stopping());
+
+        let captured = capture.events();
+        assert_eq!(captured.len(), batch.len());
+        let mut closes_after = 2usize;
+        for (index, captured_event) in captured.iter().enumerate() {
+            assert_eq!(captured_event.event, batch[index], "burst index {index}");
+            assert_eq!(captured_event.now_ns, final_clock);
+            if captured_event.event.r#type == EventType::Close {
+                closes_after -= 1;
+                assert_eq!(captured_event.pending_quit, Some(closes_after as u32));
+            } else {
+                assert_eq!(captured_event.pending_quit, None);
+            }
+        }
+        assert_eq!(closes_after, 0);
+
+        let expected_max_delay = crate::scheduler::queue_delay_ns(
+            final_clock,
+            batch.first().expect("first event").timestamp_ns,
+        );
+        let expected_last_delay = crate::scheduler::queue_delay_ns(
+            final_clock,
+            batch.last().expect("last event").timestamp_ns,
+        );
+        assert_eq!(
+            expected_max_delay,
+            EXTRA_DELAY_NS + (batch.len() as u64 - 1) * STEP_NS
+        );
+        assert_eq!(expected_last_delay, EXTRA_DELAY_NS);
+        assert_eq!(
+            capture.max_delay_ns.load(Ordering::SeqCst),
+            expected_max_delay
+        );
+        assert_eq!(
+            capture.last_delay_ns.load(Ordering::SeqCst),
+            expected_last_delay
+        );
+        let stats = session.with_scheduler(|scheduler| scheduler.stats());
+        assert_eq!(stats.queue_delay_max_ns, expected_max_delay);
+        assert_eq!(stats.queue_delay_last_ns, expected_last_delay);
+
+        println!(
+            "event_queue burst: events={} moves={} peak_exact={} oldest_delay_ms={:.3} \
+             oldest_delay_ns={} drain_ticks={} closes={}",
+            batch.len(),
+            move_events,
+            peak_exact,
+            expected_max_delay as f64 / 1_000_000.0,
+            expected_max_delay,
+            drain_ticks,
+            2
+        );
+
+        let handled_before_quit = ctx.handle_calls.load(Ordering::SeqCst);
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), handled_before_quit);
+        assert_eq!(queue_len(&session), 0);
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 1.0)),
+            ERR_STALE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn event_queue_quit_clears_large_backlog_without_callbacks() {
+        let backlog = build_producer_script(0, 100);
+        let close_count = backlog
+            .iter()
+            .filter(|queued_event| queued_event.r#type == EventType::Close)
+            .count();
+        assert!(backlog.len() > 1000);
+        assert!(close_count > 0);
+
+        let (session, ctx, manual) =
+            make_session_with_manual(Arc::new(ManualClock::new(1_000_000_000)));
+        let mut timestamp_ns = manual.now_ns();
+        for script_event in &backlog {
+            let mut queued_event = script_event.clone();
+            timestamp_ns += 1_000;
+            manual.set(timestamp_ns);
+            queued_event.timestamp_ns = timestamp_ns;
+            assert_eq!(post(&session, &queued_event), POST_OK);
+        }
+        assert_eq!(queue_len(&session), backlog.len());
+        assert_eq!(session.pending_quit(), close_count as u32);
+        assert!(!session.stopping());
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 0);
+
+        session.quit();
+        assert!(session.is_destroyed());
+        assert!(session.stopping());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.pending_quit(), 0);
+        {
+            let state = session.state.lock().unwrap();
+            assert!(state.queue.is_empty());
+            assert_eq!(state.queued_quits, 0);
+        }
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 1.0)),
+            ERR_STALE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 1.0)),
+            FAILURE
+        );
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        println!(
+            "event_queue quit backlog: queued={} closes={} callbacks={} destroy={}",
+            backlog.len(),
+            close_count,
+            ctx.handle_calls.load(Ordering::SeqCst),
+            ctx.destroy_calls.load(Ordering::SeqCst)
+        );
+
+        let (session, ctx, manual) =
+            make_session_with_manual(Arc::new(ManualClock::new(2_000_000_000)));
+        let handled = Arc::new(AtomicU32::new(0));
+        {
+            let handled = handled.clone();
+            *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |_ctx, session, _event| {
+                if handled.fetch_add(1, Ordering::SeqCst) == 0 {
+                    session.request_stop();
+                }
+                CONTINUE
+            }));
+        }
+        let mut timestamp_ns = manual.now_ns();
+        for script_event in &backlog {
+            let mut queued_event = script_event.clone();
+            timestamp_ns += 1_000;
+            manual.set(timestamp_ns);
+            queued_event.timestamp_ns = timestamp_ns;
+            assert_eq!(post(&session, &queued_event), POST_OK);
+        }
+        assert_eq!(queue_len(&session), backlog.len());
+        assert_eq!(session.pending_quit(), close_count as u32);
+        assert_eq!(session.tick(), SUCCESS);
+        assert!(session.stopping());
+        assert!(!session.is_destroyed());
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(queue_len(&session), backlog.len() - 1);
+        assert_eq!(session.pending_quit(), close_count as u32);
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 9.0)),
+            ERR_STOPPING
+        );
+
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.pending_quit(), 0);
+        {
+            let state = session.state.lock().unwrap();
+            assert!(state.queue.is_empty());
+            assert_eq!(state.queued_quits, 0);
+        }
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 1.0)),
+            ERR_STALE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 1.0)),
+            FAILURE
+        );
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        println!(
+            "event_queue quit backlog partial: queued={} closes={} callbacks={} destroy={}",
+            backlog.len() - 1,
+            close_count,
+            ctx.handle_calls.load(Ordering::SeqCst),
+            ctx.destroy_calls.load(Ordering::SeqCst)
+        );
+    }
 }

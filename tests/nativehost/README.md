@@ -97,6 +97,28 @@ adb shell "cd /data/local/tmp/pump_contract && chmod 755 pump_contract && ./pump
 退出码 0 并打印 `pump_contract: PASS ...` 与延迟统计行；D 组（`KR_ENABLE_WGPU=OFF`）
 同样从对应构建目录取 `pump_contract` 运行。
 
+### 事件队列压力契约 queue_contract
+
+`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 下新增独立目标 `queue_contract`，
+源为 `tests/nativehost/queue_contract.cpp`，仅包含 `RustBridge.h`/`EngineEvent.h`，
+链接 `kr_presenter`（C 组）或 `kr_runtime`（D 组）及 `android log dl`，不依赖
+SDL/JNI/`libkrkrsdl3.so`。3 个 worker 线程按脚本持续注入每线程 1500 个混合事件
+（大量同 device/pointer 的相邻 PointerMove、PointerDown/Up/Cancel、KeyDown/Up、
+含 UTF-8 中/日字节的 TextInput 与少量 Close），事件带同源单调时间戳与每线程序号；
+owner 线程以约 16 ms 帧推进 `kr_session_tick`，结束后排空。契约逐事件校验每线程
+顺序、关键输入状态机、字段与文本逐字节保留、Close 计数、`pending_quit`/
+`stopping` 与退出清理（残留积压不回调、`destroy` 恰好一次、后续 `post` 返回
+STALE、`tick` 失败），并打印近似队列峰值、最老事件时延与帧推进摘要行
+`queue_contract: posted=... handled=... ticks=... oldest_ms=... peak_approx=...`
+及 `queue_contract: PASS`。
+
+```sh
+cmake --build "$BUILD_C" --target queue_contract
+adb shell "mkdir -p /data/local/tmp/queue_contract"
+adb push "$BUILD_C/queue_contract" /data/local/tmp/queue_contract/
+adb shell "cd /data/local/tmp/queue_contract && chmod 755 queue_contract && ./queue_contract"
+```
+
 ## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c/S5d 公共服务，S6 AAudio 音频）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用

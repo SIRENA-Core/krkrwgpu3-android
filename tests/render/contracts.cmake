@@ -37,6 +37,15 @@ function(add_render_contracts)
         else()
             target_link_libraries(pump_contract PRIVATE kr_runtime log dl)
         endif()
+        add_executable(queue_contract EXCLUDE_FROM_ALL
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../nativehost/queue_contract.cpp")
+        target_include_directories(queue_contract PRIVATE
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/environ")
+        if(KR_WGPU_ACTIVE)
+            target_link_libraries(queue_contract PRIVATE kr_presenter android log dl)
+        else()
+            target_link_libraries(queue_contract PRIVATE kr_runtime log dl)
+        endif()
     endif()
     add_executable(audio_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../audio/audio_contract.cpp"

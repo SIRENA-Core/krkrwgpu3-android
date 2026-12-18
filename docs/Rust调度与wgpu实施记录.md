@@ -2292,3 +2292,31 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
   旧 A/B 口径未逐条改写（不影响当前单库/双库区分）；CMake option help 文本与
   SDK Gradle 的 wgpu 参数后续可一并校准；README C 组命令未重复执行 legacy A/B
   Gradle AAR 与 macOS 构建（macOS 构建在 09/既有 S9 覆盖）。
+
+## 2026-12-19 · 收尾 06 事件队列压力与长稳验证（一）事件队列
+
+结论（事件队列部分）：Rust 事件队列在持续并发注入与极端洪峰下无饥饿、无丢事件、
+每线程顺序与文本字节保留、Close 计数正确、quit 清队不回调残留；测试负载下未出现
+需合并 Move/批处理的饥饿，未改生产队列语义。
+
+- 基线 `2163502`。改动：`rust/src/session.rs` 仅 `#[cfg(test)]` 新增 3 个压力测试
+  （持续 4 线程 5936 混合事件+帧推进+顺序/文本/Close；20000 Move 极端洪峰峰值与
+  单 tick 排空；大积压 quit 清队/不回调残留/destroy 一次）；新增
+  `tests/nativehost/queue_contract.cpp` 与 `tests/render/contracts.cmake` 的
+  `queue_contract` 目标（`KR_NATIVE_HOST`，链接 kr_presenter/kr_runtime，3 worker
+  各 1500 事件、owner 约 16ms tick、文本 UTF-8 字节/每线程序号/Close/退出校验）；
+  `tests/nativehost/README.md` 补说明。
+- 静态/单测：`cargo test --features scheduler --locked -- --nocapture` 57 项全过。
+  指标：持续注入 `events=5936 peak_sampled=5034 oldest_delay_ms=16.000`（帧/ tick
+  2 轮，`closes=16`，延迟上限 16 ms）；极端洪峰 `events=20007 moves=20000
+  peak_exact=20007 oldest_delay_ms=216.060 drain_ticks=1`；大积压退出
+  `queued=1237 closes=3 callbacks=0 destroy=1`、部分排空后 `queued=1236
+  callbacks=1 destroy=1`。顺序断言：所有事件保留（不合并 Move），Down→Move→Up、
+  KeyDown/Up、TextInput 字节、Close 相对顺序与 pending_quit 计数均正确。
+- 真机构建与运行（TB375FC Android 16）：C 构建 `queue_contract` 7,364,216 B；
+  设备运行 `queue_contract: posted=4500 handled=4500 ticks=10 oldest_ms=16.159
+  peak_approx=545` / `PASS`，退出码 0（近似峰值为采样值，契约同时断言全部顺序/
+  文本/Close/退出清理）。
+- 未测/后续：长稳 20 分钟混合场景、多设备/低版本软件路径与旋转/音频切换等仍待
+  本项后续小节记录；极端洪峰 20007 事件单 tick 排空 216ms 属一次性极端注入（非
+  现实输入速率），未触发 Move 合并需求。
