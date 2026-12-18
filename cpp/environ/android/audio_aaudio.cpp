@@ -9,8 +9,27 @@
 // concurrent streams. PCM is converted to interleaved S16 into a preallocated
 // ring buffer on the producer thread, and the real-time data callback only
 // copies from that ring, applies volume/pan, fills silence on underrun and
-// updates counters. It never allocates or calls AAudio while holding the ring
-// lock.
+// updates counters. It never allocates, takes the control lock or calls AAudio
+// while holding the ring lock.
+//
+// Lifecycle and recovery rules:
+// - Route switch / disconnect: the control thread (the caller of
+//   iTVPSoundBuffer methods) safely closes the old stream and performs a
+//   bounded reopen. Unconsumed queue, play position, volume, pan and pause
+//   state are preserved; consumed frames are never replayed. If the new actual
+//   sample rate differs and the queue is non-empty, the queue and position are
+//   cleared and resampling state is reset.
+// - Audio focus / background: the engine does not manage platform audio focus
+//   directly; the host/TJS controls playback through Pause/Play. Pause keeps
+//   the stream software-muted without advancing the queue or position, and
+//   focus restoration preserves the same queue/position semantics.
+// - Seek / replay: Stop/Reset clear the queue and position and bump the
+//   generation; old queued data is never replayed.
+// - Reopen failure: bounded retries with explicit logs, pending queue cleared
+//   and IsPlaying() false; Play() may start a fresh bounded recovery attempt.
+// - Shutdown: Release waits for in-flight callbacks (bounded), closes once and
+//   logs the close summary; if a callback does not exit, the object and stream
+//   are intentionally retained (deferred) instead of closing/deleting them.
 
 #include "tjsCommHead.h"
 #include "PlatformAudio.h"
@@ -19,6 +38,10 @@
 
 #include <aaudio/AAudio.h>
 #include <dlfcn.h>
+
+#if defined(KR_TEST_AAUDIO_FAKE)
+#include "aaudio_fake.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -111,6 +134,39 @@ void LoadAAudioOnce()
     AAudioApi& api = GetApi();
     api.reason.clear();
 
+#if defined(KR_TEST_AAUDIO_FAKE)
+    const KrTestAAudioApi* fake = kr_test_aaudio_api();
+    api.createStreamBuilder = fake->createStreamBuilder;
+    api.builderDelete = fake->builderDelete;
+    api.setDirection = fake->setDirection;
+    api.setSharingMode = fake->setSharingMode;
+    api.setFormat = fake->setFormat;
+    api.setSampleRate = fake->setSampleRate;
+    api.setChannelCount = fake->setChannelCount;
+    api.setPerformanceMode = fake->setPerformanceMode;
+    api.setDataCallback = fake->setDataCallback;
+    api.setErrorCallback = fake->setErrorCallback;
+    api.openStream = fake->openStream;
+    api.closeStream = fake->closeStream;
+    api.requestStart = fake->requestStart;
+    api.getState = fake->getState;
+    api.waitForStateChange = fake->waitForStateChange;
+    api.getSampleRate = fake->getSampleRate;
+    api.getChannelCount = fake->getChannelCount;
+    api.getFramesPerBurst = fake->getFramesPerBurst;
+    api.getBufferSizeInFrames = fake->getBufferSizeInFrames;
+    api.getBufferCapacityInFrames = fake->getBufferCapacityInFrames;
+    api.getXRunCount = fake->getXRunCount;
+    api.getFramesWritten = fake->getFramesWritten;
+    api.getFramesRead = fake->getFramesRead;
+    api.getTimestamp = fake->getTimestamp;
+    api.getFormat = fake->getFormat;
+    api.getPerformanceMode = fake->getPerformanceMode;
+    api.convertResultToText = fake->convertResultToText;
+    api.convertStreamStateToText = fake->convertStreamStateToText;
+    api.handle = reinterpret_cast<void*>(1);
+    api.loaded = true;
+#else
     void* handle = dlopen("libaaudio.so", RTLD_NOW | RTLD_LOCAL);
     if (!handle)
     {
@@ -168,6 +224,7 @@ void LoadAAudioOnce()
     }
 
     api.loaded = true;
+#endif
 }
 
 bool EnsureAAudioLoaded()
@@ -198,6 +255,12 @@ const char* ModeName(aaudio_performance_mode_t mode)
             return "unknown";
     }
 }
+
+constexpr int kCallbackDrainMs = 400;
+constexpr int kPostCloseDrainMs = 50;
+constexpr int kReopenAttempts = 3;
+constexpr int kReopenBackoffMs[kReopenAttempts - 1] = {20, 60};
+constexpr uint32_t kMaxSampleRate = 192000;
 
 bool ValidateWaveFormat(const tTVPWaveFormat& fmt, std::string& reason,
                         uint32_t& bytesPerSample)
@@ -290,80 +353,16 @@ public:
 
     ~tTVPSoundBufferAAudio() override
     {
-        // The stream normally stays STARTED for the whole lifetime (pause is
-        // handled in the callback). Signal the callback to return STOP, wait
-        // for any active callback to leave, then close the stream.
+        // Release() closes the stream before deleting, and Init() closes a
+        // mismatched stream before TVPCreateSoundBuffer deletes the object.
+        // If ShutdownStream() deferred, the object is intentionally leaked and
+        // this destructor does not run.
         _closing.store(true, std::memory_order_release);
-        std::lock_guard<std::mutex> ctl(_controlMtx);
         _playing.store(false, std::memory_order_release);
-        if (_stream)
-        {
-            const AAudioApi& api = GetApi();
-            const auto deadline =
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-            bool waited = false;
-            while (std::chrono::steady_clock::now() < deadline)
-            {
-                const int active = _callbackActive.load(std::memory_order_acquire);
-                const aaudio_stream_state_t state = api.getState(_stream);
-                const bool stateDone =
-                    state == AAUDIO_STREAM_STATE_STOPPED ||
-                    state == AAUDIO_STREAM_STATE_CLOSED ||
-                    state == AAUDIO_STREAM_STATE_DISCONNECTED ||
-                    state == AAUDIO_STREAM_STATE_PAUSED ||
-                    state == AAUDIO_STREAM_STATE_FLUSHED ||
-                    state == AAUDIO_STREAM_STATE_OPEN;
-                if (active == 0 &&
-                    (_closingObserved.load(std::memory_order_acquire) || stateDone))
-                {
-                    // Re-check active once more after yielding so a callback
-                    // that just entered cannot race the close.
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    if (_callbackActive.load(std::memory_order_acquire) == 0)
-                    {
-                        waited = true;
-                        break;
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            }
-            if (!waited)
-            {
-                const int active = _callbackActive.load(std::memory_order_acquire);
-                const int state = static_cast<int>(api.getState(_stream));
-                krkrsdl3::native::LogWarn(
-                    "AAudio release wait timeout state=%d callbackActive=%d", state, active);
-            }
-            aaudio_result_t closeResult = api.closeStream(_stream);
-            if (closeResult != AAUDIO_OK)
-            {
-                krkrsdl3::native::LogWarn("AAudio close failed result=%d (%s)",
-                                          static_cast<int>(closeResult),
-                                          ResultText(closeResult));
-            }
-            _stream = nullptr;
-        }
-        if (_opened)
-        {
-            const uint64_t submitted = _submittedFrames.load(std::memory_order_relaxed);
-            const uint64_t streamPlayed =
-                _consumedStreamFrames.load(std::memory_order_relaxed);
-            uint64_t played = streamPlayed;
-            if (_streamRate != 0 && _streamRate != _sourceRate)
-            {
-                played = static_cast<uint64_t>(
-                    static_cast<unsigned long long>(streamPlayed) * _sourceRate / _streamRate);
-            }
-            const uint64_t underruns = _underruns.load(std::memory_order_relaxed);
-            const uint64_t underrunFrames = _underrunFrames.load(std::memory_order_relaxed);
-            krkrsdl3::native::LogInfo(
-                "AAudio close submitted=%llu played=%llu underruns=%llu "
-                "underrunFrames=%llu latencyMs=%.2f",
-                static_cast<unsigned long long>(submitted),
-                static_cast<unsigned long long>(played),
-                static_cast<unsigned long long>(underruns),
-                static_cast<unsigned long long>(underrunFrames), CachedLatencyMsLocked());
-        }
+        _activeStream.store(nullptr, std::memory_order_release);
+#if defined(KR_TEST_AAUDIO_FAKE)
+        kr_test_aaudio_note_buffer_destroyed();
+#endif
     }
 
     bool Init() override
@@ -436,33 +435,16 @@ public:
 
     opened:
         _stream = stream;
-        int32_t actualRate = api.getSampleRate(_stream);
-        int32_t actualChannels = api.getChannelCount(_stream);
-        if (actualRate <= 0)
-            actualRate = static_cast<int32_t>(sourceRate);
-        if (actualChannels <= 0)
-            actualChannels = static_cast<int32_t>(_channels);
-        if (actualChannels != static_cast<int32_t>(_channels))
+        int32_t actualRate = 0;
+        int32_t actualChannels = 0;
+        aaudio_result_t mismatchResult = AAUDIO_OK;
+        if (!ValidateOpenedStream(_stream, sourceRate, actualRate, actualChannels,
+                                  mismatchResult))
         {
-            krkrsdl3::native::LogError(
-                "AAudio open failed: channel mismatch requested=%u actual=%d",
-                static_cast<unsigned>(_channels), actualChannels);
+            (void)mismatchResult;
             api.closeStream(_stream);
             _stream = nullptr;
             return false;
-        }
-        if (api.getFormat)
-        {
-            aaudio_format_t actualFormat = api.getFormat(_stream);
-            if (actualFormat != AAUDIO_FORMAT_PCM_I16)
-            {
-                krkrsdl3::native::LogError(
-                    "AAudio open failed: format mismatch requested=I16 actual=%d",
-                    static_cast<int>(actualFormat));
-                api.closeStream(_stream);
-                _stream = nullptr;
-                return false;
-            }
         }
 
         _streamRate = static_cast<uint32_t>(actualRate);
@@ -536,16 +518,37 @@ public:
         {
             krkrsdl3::native::LogWarn("AAudio latency unavailable: bursts=0 bufferFrames=0");
         }
+        _activeStream.store(_stream, std::memory_order_release);
         return true;
     }
 
-    void Release() override { delete this; }
+    void Release() override
+    {
+        bool safe = false;
+        {
+            std::lock_guard<std::mutex> ctl(_controlMtx);
+            safe = ShutdownStream();
+        }
+        if (safe)
+            delete this;
+    }
 
     void Play() override
     {
         std::lock_guard<std::mutex> ctl(_controlMtx);
+        if (_closing.load(std::memory_order_acquire))
+            return;
+        if (_reopenFailed.load(std::memory_order_acquire))
+        {
+            // Allow a fresh bounded reopen attempt after a previous failure;
+            // the pending queue was already cleared, so old data cannot replay.
+            _reopenFailed.store(false, std::memory_order_release);
+            _needsReopen.store(true, std::memory_order_release);
+        }
+        MaybeRecoverLocked();
         if (_closing.load(std::memory_order_acquire) || !_stream ||
-            _streamError.load(std::memory_order_acquire))
+            _streamError.load(std::memory_order_acquire) ||
+            _needsReopen.load(std::memory_order_acquire))
             return;
         if (_playing.load(std::memory_order_acquire))
             return;
@@ -600,6 +603,7 @@ public:
 
     void Reset() override
     {
+        std::lock_guard<std::mutex> ctl(_controlMtx);
         uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lk(_mtx);
@@ -616,7 +620,9 @@ public:
     {
         return _playing.load(std::memory_order_acquire) &&
                !_streamError.load(std::memory_order_acquire) &&
-               !_closing.load(std::memory_order_acquire);
+               !_needsReopen.load(std::memory_order_acquire) &&
+               !_closing.load(std::memory_order_acquire) &&
+               _activeStream.load(std::memory_order_acquire) != nullptr;
     }
 
     void SetVolume(float v) override
@@ -641,10 +647,17 @@ public:
 
     void AppendBuffer(const void* buf, unsigned int len) override
     {
+        std::lock_guard<std::mutex> ctl(_controlMtx);
+        MaybeRecoverLocked();
         if (!buf || len == 0 || _sourceFrameBytes == 0)
             return;
         const uint32_t sourceFrames = len / _sourceFrameBytes;
         if (sourceFrames == 0)
+            return;
+        if (_closing.load(std::memory_order_acquire) || !_stream ||
+            _streamError.load(std::memory_order_acquire) ||
+            _needsReopen.load(std::memory_order_acquire) ||
+            _reopenFailed.load(std::memory_order_acquire))
             return;
 
         std::lock_guard<std::mutex> lk(_mtx);
@@ -749,6 +762,8 @@ public:
 
     bool IsBufferValid() override
     {
+        std::lock_guard<std::mutex> ctl(_controlMtx);
+        MaybeRecoverLocked();
         std::lock_guard<std::mutex> lk(_mtx);
         if (_processedBlocks > 0)
             return true;
@@ -776,12 +791,14 @@ public:
     tjs_uint GetLatencySamples() override
     {
         std::lock_guard<std::mutex> ctl(_controlMtx);
+        MaybeRecoverLocked();
         return static_cast<tjs_uint>(LatencyFramesLocked());
     }
 
     float GetLatencySeconds() override
     {
         std::lock_guard<std::mutex> ctl(_controlMtx);
+        MaybeRecoverLocked();
         const uint32_t frames = LatencyFramesLocked();
         if (_streamRate == 0 || frames == 0)
             return 0.0f;
@@ -790,6 +807,8 @@ public:
 
     int GetRemainBuffers() override
     {
+        std::lock_guard<std::mutex> ctl(_controlMtx);
+        MaybeRecoverLocked();
         std::lock_guard<std::mutex> lk(_mtx);
         return static_cast<int>(_blockCount);
     }
@@ -814,7 +833,7 @@ private:
         aaudio_result_t result = api.createStreamBuilder(&builder);
         if (result != AAUDIO_OK || !builder)
         {
-            *resultOut = result;
+            *resultOut = result != AAUDIO_OK ? result : AAUDIO_ERROR_NULL;
             return false;
         }
         api.setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
@@ -830,12 +849,387 @@ private:
         api.builderDelete(builder);
         if (result != AAUDIO_OK || !stream)
         {
-            *resultOut = result;
+            *resultOut = result != AAUDIO_OK ? result : AAUDIO_ERROR_NULL;
             return false;
         }
         _perfModeUsed = static_cast<int>(mode);
         *streamOut = stream;
         return true;
+    }
+
+    bool ValidateOpenedStream(AAudioStream* stream, uint32_t defaultRate, int32_t& actualRateOut,
+                              int32_t& actualChannelsOut, aaudio_result_t& errorResult)
+    {
+        const AAudioApi& api = GetApi();
+        int32_t actualRate = api.getSampleRate(stream);
+        int32_t actualChannels = api.getChannelCount(stream);
+        if (actualRate <= 0)
+            actualRate = static_cast<int32_t>(defaultRate);
+        if (actualChannels <= 0)
+            actualChannels = static_cast<int32_t>(_channels);
+        if (actualChannels != static_cast<int32_t>(_channels))
+        {
+            krkrsdl3::native::LogError(
+                "AAudio open failed: channel mismatch requested=%u actual=%d",
+                static_cast<unsigned>(_channels), actualChannels);
+            errorResult = AAUDIO_ERROR_ILLEGAL_ARGUMENT;
+            return false;
+        }
+        if (api.getFormat)
+        {
+            aaudio_format_t actualFormat = api.getFormat(stream);
+            if (actualFormat != AAUDIO_FORMAT_PCM_I16)
+            {
+                krkrsdl3::native::LogError(
+                    "AAudio open failed: format mismatch requested=I16 actual=%d",
+                    static_cast<int>(actualFormat));
+                errorResult = AAUDIO_ERROR_INVALID_FORMAT;
+                return false;
+            }
+        }
+        actualRateOut = actualRate;
+        actualChannelsOut = actualChannels;
+        errorResult = AAUDIO_OK;
+        return true;
+    }
+
+    bool WaitCallbacksIdle(int timeoutMs)
+    {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        for (;;)
+        {
+            if (_callbackActive.load(std::memory_order_acquire) == 0)
+            {
+                // Re-check after yielding so a callback that just entered
+                // cannot race the close.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (_callbackActive.load(std::memory_order_acquire) == 0)
+                    return true;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    void LogCloseSummary()
+    {
+        if (_closeSummaryLogged || !_opened)
+            return;
+        _closeSummaryLogged = true;
+        const uint64_t submitted = _submittedFrames.load(std::memory_order_relaxed);
+        const uint64_t streamPlayed = _consumedStreamFrames.load(std::memory_order_relaxed);
+        uint64_t played = streamPlayed;
+        if (_streamRate != 0 && _streamRate != _sourceRate)
+        {
+            played = static_cast<uint64_t>(
+                static_cast<unsigned long long>(streamPlayed) * _sourceRate / _streamRate);
+        }
+        const uint64_t underruns = _underruns.load(std::memory_order_relaxed);
+        const uint64_t underrunFrames = _underrunFrames.load(std::memory_order_relaxed);
+        krkrsdl3::native::LogInfo(
+            "AAudio close submitted=%llu played=%llu underruns=%llu "
+            "underrunFrames=%llu latencyMs=%.2f",
+            static_cast<unsigned long long>(submitted),
+            static_cast<unsigned long long>(played),
+            static_cast<unsigned long long>(underruns),
+            static_cast<unsigned long long>(underrunFrames), CachedLatencyMsLocked());
+    }
+
+    // Caller holds _controlMtx. Idempotent: repeats after success return true
+    // without closing again; a deferred wait returns false and keeps the
+    // object (and stream) alive for late callbacks.
+    bool ShutdownStream()
+    {
+        _closing.store(true, std::memory_order_release);
+        _playing.store(false, std::memory_order_release);
+        _activeStream.store(nullptr, std::memory_order_release);
+        if (_stream)
+        {
+            const AAudioApi& api = GetApi();
+            if (!WaitCallbacksIdle(kCallbackDrainMs))
+            {
+                const int active = _callbackActive.load(std::memory_order_acquire);
+                const int state = static_cast<int>(api.getState(_stream));
+                krkrsdl3::native::LogWarn(
+                    "AAudio release timeout state=%d callbackActive=%d deferred", state, active);
+                return false;
+            }
+            AAudioStream* stream = _stream;
+            const aaudio_result_t closeResult = api.closeStream(stream);
+            if (closeResult != AAUDIO_OK)
+            {
+                krkrsdl3::native::LogWarn("AAudio close failed result=%d (%s)",
+                                          static_cast<int>(closeResult),
+                                          ResultText(closeResult));
+            }
+            _stream = nullptr;
+            if (!WaitCallbacksIdle(kPostCloseDrainMs))
+            {
+                const int active = _callbackActive.load(std::memory_order_acquire);
+                krkrsdl3::native::LogWarn(
+                    "AAudio release timeout state=%d callbackActive=%d deferred",
+                    static_cast<int>(AAUDIO_STREAM_STATE_CLOSED), active);
+                return false;
+            }
+            LogCloseSummary();
+            return true;
+        }
+        if (_callbackActive.load(std::memory_order_acquire) != 0)
+        {
+            const int active = _callbackActive.load(std::memory_order_acquire);
+            krkrsdl3::native::LogWarn(
+                "AAudio release timeout state=%d callbackActive=%d deferred",
+                static_cast<int>(AAUDIO_STREAM_STATE_CLOSED), active);
+            return false;
+        }
+        LogCloseSummary();
+        return true;
+    }
+
+    // Caller holds _controlMtx. Real-time callbacks only set flags; all
+    // AAudio control calls, logs and bounded reopen retries happen here.
+    bool MaybeRecoverLocked()
+    {
+        if (_closing.load(std::memory_order_acquire))
+            return false;
+        if (_reopenFailed.load(std::memory_order_acquire))
+            return false;
+
+        bool stateDisconnected = false;
+        if (!_needsReopen.load(std::memory_order_acquire) &&
+            !_streamError.load(std::memory_order_acquire) && _stream)
+        {
+            const AAudioApi& api = GetApi();
+            const aaudio_stream_state_t state = api.getState(_stream);
+            if (state == AAUDIO_STREAM_STATE_DISCONNECTED)
+            {
+                _streamError.store(true, std::memory_order_release);
+                _needsReopen.store(true, std::memory_order_release);
+                stateDisconnected = true;
+            }
+            else
+            {
+                return true;
+            }
+        }
+        if (!_needsReopen.load(std::memory_order_acquire) &&
+            !_streamError.load(std::memory_order_acquire) && _stream)
+            return true;
+
+        const int errorCode = _errorCode.exchange(0, std::memory_order_acq_rel);
+        if (errorCode != 0)
+            krkrsdl3::native::LogError("AAudio error=%d", errorCode);
+        else if (stateDisconnected)
+            krkrsdl3::native::LogWarn("AAudio disconnected");
+
+        _needsReopen.store(true, std::memory_order_release);
+
+        const AAudioApi& api = GetApi();
+        if (_stream)
+        {
+            _activeStream.store(nullptr, std::memory_order_release);
+            if (!WaitCallbacksIdle(kCallbackDrainMs))
+            {
+                const int active = _callbackActive.load(std::memory_order_acquire);
+                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                return false;
+            }
+            AAudioStream* oldStream = _stream;
+            const aaudio_result_t closeResult = api.closeStream(oldStream);
+            if (closeResult != AAUDIO_OK)
+            {
+                krkrsdl3::native::LogWarn("AAudio close failed result=%d (%s)",
+                                          static_cast<int>(closeResult),
+                                          ResultText(closeResult));
+            }
+            _stream = nullptr;
+            if (!WaitCallbacksIdle(kPostCloseDrainMs))
+            {
+                const int active = _callbackActive.load(std::memory_order_acquire);
+                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                return false;
+            }
+        }
+        else
+        {
+            _activeStream.store(nullptr, std::memory_order_release);
+            if (!WaitCallbacksIdle(kCallbackDrainMs))
+            {
+                const int active = _callbackActive.load(std::memory_order_acquire);
+                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                return false;
+            }
+        }
+
+        const bool wasPlaying = _playing.load(std::memory_order_acquire);
+        const uint32_t previousRate = _streamRate;
+        const uint32_t requestedRate =
+            (previousRate > 0 && previousRate <= kMaxSampleRate) ? previousRate : _sourceRate;
+        aaudio_result_t lastResult = AAUDIO_OK;
+
+        for (int attempt = 1; attempt <= kReopenAttempts; ++attempt)
+        {
+            if (attempt > 1)
+            {
+                const int backoffMs = kReopenBackoffMs[attempt - 2];
+                std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
+            }
+            uint32_t attemptRate = requestedRate;
+            aaudio_performance_mode_t attemptMode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+            if (attempt == 2)
+            {
+                attemptMode = AAUDIO_PERFORMANCE_MODE_NONE;
+            }
+            else if (attempt == 3)
+            {
+                if (requestedRate != 48000)
+                {
+                    attemptRate = 48000;
+                    attemptMode = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+                }
+                else
+                {
+                    attemptMode = AAUDIO_PERFORMANCE_MODE_NONE;
+                }
+            }
+
+            AAudioStream* candidate = nullptr;
+            aaudio_result_t result = AAUDIO_OK;
+            bool opened = TryOpenStream(attemptRate, attemptMode, &candidate, &result);
+            int32_t actualRate = 0;
+            int32_t actualChannels = 0;
+            if (opened)
+            {
+                aaudio_result_t mismatchResult = AAUDIO_OK;
+                if (!ValidateOpenedStream(candidate, attemptRate, actualRate, actualChannels,
+                                          mismatchResult))
+                {
+                    api.closeStream(candidate);
+                    candidate = nullptr;
+                    opened = false;
+                    result = mismatchResult;
+                }
+            }
+            if (!opened)
+            {
+                if (result == AAUDIO_OK)
+                    result = AAUDIO_ERROR_INTERNAL;
+                lastResult = result;
+                krkrsdl3::native::LogWarn(
+                    "AAudio reopen attempt=%d failed result=%d (%s)", attempt,
+                    static_cast<int>(result), ResultText(result));
+                continue;
+            }
+
+            // Install before requestStart so a real AAudio data callback that
+            // fires immediately after start sees the new active stream.
+            const uint32_t newRate = static_cast<uint32_t>(actualRate);
+            _stream = candidate;
+            _activeStream.store(candidate, std::memory_order_release);
+            _streamRate = newRate;
+            _framesPerBurst = api.getFramesPerBurst(candidate);
+            _bufferSizeFrames = api.getBufferSizeInFrames(candidate);
+            _bufferCapacityFrames = api.getBufferCapacityInFrames
+                                        ? api.getBufferCapacityInFrames(candidate)
+                                        : _bufferSizeFrames;
+            if (_framesPerBurst <= 0)
+                _framesPerBurst = 0;
+            if (_bufferSizeFrames <= 0)
+                _bufferSizeFrames = _framesPerBurst;
+
+            const bool rateChanged = (previousRate != newRate);
+            bool queueCleared = false;
+            {
+                std::lock_guard<std::mutex> lk(_mtx);
+                if (rateChanged)
+                {
+                    const bool hadQueue = (_blockCount > 0 || _ringUsedFrames > 0);
+                    if (hadQueue)
+                    {
+                        ClearQueueLocked();
+                        queueCleared = true;
+                    }
+                    _resampling = (newRate != _sourceRate);
+                    _resamplePos = 0.0;
+                }
+            }
+            if (queueCleared)
+            {
+                krkrsdl3::native::LogWarn(
+                    "AAudio reopen rate change old=%u new=%u queue cleared",
+                    static_cast<unsigned>(previousRate), static_cast<unsigned>(newRate));
+            }
+
+            _streamError.store(false, std::memory_order_release);
+            _errorCode.store(0, std::memory_order_release);
+            _needsReopen.store(false, std::memory_order_release);
+            _reopenFailed.store(false, std::memory_order_release);
+            _closingObserved.store(false, std::memory_order_release);
+            _latencyWarned = false;
+
+            if (wasPlaying)
+            {
+                aaudio_result_t startResult = api.requestStart(candidate);
+                if (startResult != AAUDIO_OK)
+                {
+                    _activeStream.store(nullptr, std::memory_order_release);
+                    api.closeStream(candidate);
+                    _stream = nullptr;
+                    _streamRate = previousRate;
+                    {
+                        std::lock_guard<std::mutex> lk(_mtx);
+                        if (rateChanged)
+                        {
+                            _resampling = (previousRate != 0 && previousRate != _sourceRate);
+                            _resamplePos = 0.0;
+                        }
+                    }
+                    _streamError.store(true, std::memory_order_release);
+                    _needsReopen.store(true, std::memory_order_release);
+                    lastResult = startResult;
+                    krkrsdl3::native::LogWarn(
+                        "AAudio reopen attempt=%d failed result=%d (%s)", attempt,
+                        static_cast<int>(startResult), ResultText(startResult));
+                    continue;
+                }
+            }
+
+            aaudio_performance_mode_t actualMode = AAUDIO_PERFORMANCE_MODE_NONE;
+            if (api.getPerformanceMode)
+                actualMode = api.getPerformanceMode(candidate);
+            const aaudio_performance_mode_t loggedMode =
+                api.getPerformanceMode ? actualMode
+                                       : (_perfModeUsed >= 0
+                                              ? static_cast<aaudio_performance_mode_t>(
+                                                    _perfModeUsed)
+                                              : AAUDIO_PERFORMANCE_MODE_NONE);
+            krkrsdl3::native::LogInfo(
+                "AAudio open rate=%d channels=%d bursts=%d bufferFrames=%d mode=%s",
+                actualRate, actualChannels, _framesPerBurst, _bufferSizeFrames,
+                ModeName(loggedMode));
+            if (_framesPerBurst <= 0 && _bufferSizeFrames <= 0)
+            {
+                krkrsdl3::native::LogWarn(
+                    "AAudio latency unavailable: bursts=0 bufferFrames=0");
+            }
+            return true;
+        }
+
+        krkrsdl3::native::LogError("AAudio reopen failed attempts=%d result=%d (%s)",
+                                   kReopenAttempts, static_cast<int>(lastResult),
+                                   ResultText(lastResult));
+        _streamError.store(true, std::memory_order_release);
+        _needsReopen.store(false, std::memory_order_release);
+        _reopenFailed.store(true, std::memory_order_release);
+        _playing.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(_mtx);
+            ClearQueueLocked();
+        }
+        krkrsdl3::native::LogWarn("AAudio reopen cleared pending queue");
+        return false;
     }
 
     uint64_t ClearQueueLocked()
@@ -853,7 +1247,10 @@ private:
 
     uint32_t LatencyFramesLocked()
     {
-        if (!_stream || _closing.load(std::memory_order_acquire))
+        if (!_stream || _closing.load(std::memory_order_acquire) ||
+            _streamError.load(std::memory_order_acquire) ||
+            _needsReopen.load(std::memory_order_acquire) ||
+            _activeStream.load(std::memory_order_acquire) == nullptr)
         {
             if (!_latencyWarned)
             {
@@ -892,22 +1289,26 @@ private:
         return static_cast<double>(frames) * 1000.0 / static_cast<double>(_streamRate);
     }
 
+    // Real-time error callback context: only report atomic state. Closing,
+    // reopening and logging happen on the control thread.
     void OnStreamError(aaudio_result_t error)
     {
-        const int previous =
-            _errorCode.exchange(static_cast<int>(error), std::memory_order_acq_rel);
+        _errorCode.exchange(static_cast<int>(error), std::memory_order_acq_rel);
         _streamError.store(true, std::memory_order_release);
-        if (previous == 0)
-            krkrsdl3::native::LogError("AAudio error=%d", static_cast<int>(error));
+        _needsReopen.store(true, std::memory_order_release);
     }
 
     aaudio_data_callback_result_t OnData(void* audioData, int32_t numFrames)
     {
+        const bool closing = _closing.load(std::memory_order_acquire);
+        const bool failed = _streamError.load(std::memory_order_acquire) ||
+                            _needsReopen.load(std::memory_order_acquire);
         if (numFrames <= 0)
         {
-            if (_closing.load(std::memory_order_acquire))
+            if (closing || failed)
             {
-                _closingObserved.store(true, std::memory_order_release);
+                if (closing)
+                    _closingObserved.store(true, std::memory_order_release);
                 return AAUDIO_CALLBACK_RESULT_STOP;
             }
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -915,12 +1316,19 @@ private:
 
         const uint32_t channels = _channels;
         const size_t bytes = static_cast<size_t>(numFrames) * channels * sizeof(int16_t);
-        if (_closing.load(std::memory_order_acquire) ||
-            _streamError.load(std::memory_order_acquire))
+        if (closing || failed)
         {
             if (audioData)
                 std::memset(audioData, 0, bytes);
-            if (_closing.load(std::memory_order_acquire))
+            else if (_callbackScratchFrames >= static_cast<uint32_t>(numFrames))
+                std::memset(_callbackScratch.data(), 0, bytes);
+            else
+            {
+                _underruns.fetch_add(1, std::memory_order_relaxed);
+                _underrunFrames.fetch_add(static_cast<uint64_t>(numFrames),
+                                          std::memory_order_relaxed);
+            }
+            if (closing)
                 _closingObserved.store(true, std::memory_order_release);
             return AAUDIO_CALLBACK_RESULT_STOP;
         }
@@ -1011,7 +1419,6 @@ private:
     static aaudio_data_callback_result_t DataCallbackThunk(AAudioStream* stream, void* userData,
                                                           void* audioData, int32_t numFrames)
     {
-        (void)stream;
         auto* self = static_cast<tTVPSoundBufferAAudio*>(userData);
         if (!self)
             return AAUDIO_CALLBACK_RESULT_STOP;
@@ -1021,15 +1428,39 @@ private:
             std::atomic<int>& active;
             ~ActiveGuard() { active.fetch_sub(1, std::memory_order_release); }
         } guard{self->_callbackActive};
+        if (stream != self->_activeStream.load(std::memory_order_acquire))
+        {
+            if (audioData && numFrames > 0)
+            {
+                const size_t bytes = static_cast<size_t>(numFrames) * self->_channels *
+                                     sizeof(int16_t);
+                std::memset(audioData, 0, bytes);
+            }
+            return AAUDIO_CALLBACK_RESULT_STOP;
+        }
+#if defined(KR_TEST_AAUDIO_FAKE)
+        kr_test_aaudio_callback_gate(0);
+#endif
         return self->OnData(audioData, numFrames);
     }
 
     static void ErrorCallbackThunk(AAudioStream* stream, void* userData, aaudio_result_t error)
     {
-        (void)stream;
         auto* self = static_cast<tTVPSoundBufferAAudio*>(userData);
-        if (self)
-            self->OnStreamError(error);
+        if (!self)
+            return;
+        self->_callbackActive.fetch_add(1, std::memory_order_acq_rel);
+        struct ActiveGuard
+        {
+            std::atomic<int>& active;
+            ~ActiveGuard() { active.fetch_sub(1, std::memory_order_release); }
+        } guard{self->_callbackActive};
+        if (stream != self->_activeStream.load(std::memory_order_acquire))
+            return;
+        self->OnStreamError(error);
+#if defined(KR_TEST_AAUDIO_FAKE)
+        kr_test_aaudio_callback_gate(1);
+#endif
     }
 
     tTVPWaveFormat _format{};
@@ -1047,16 +1478,20 @@ private:
     AAudioStream* _stream = nullptr;
     bool _opened = false;
     bool _latencyWarned = false;
+    bool _closeSummaryLogged = false;
     int _perfModeUsed = -1;
     uint32_t _streamRate = 0;
     int32_t _framesPerBurst = 0;
     int32_t _bufferSizeFrames = 0;
     int32_t _bufferCapacityFrames = 0;
 
+    std::atomic<AAudioStream*> _activeStream{nullptr};
     std::atomic<bool> _closing{false};
     std::atomic<bool> _closingObserved{false};
     std::atomic<bool> _playing{false};
     std::atomic<bool> _streamError{false};
+    std::atomic<bool> _needsReopen{false};
+    std::atomic<bool> _reopenFailed{false};
     std::atomic<int> _errorCode{0};
     std::atomic<int> _callbackActive{0};
     std::atomic<float> _volume{1.0f};

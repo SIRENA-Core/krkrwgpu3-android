@@ -168,6 +168,24 @@ AAudio 流，源格式 1/2 声道、8/16/32 位（含 32 位浮点）经 S16 转
 played=... underruns=... underrunFrames=... latencyMs=...`/`AAudio reset gen=`/
 `AAudio error=`/`AAudio unavailable:`）。
 
+### AAudio 断线恢复契约 audio_contract
+
+`tests/render/contracts.cmake` 新增独立目标 `audio_contract`，直接编译
+`cpp/environ/android/audio_aaudio.cpp`、`tests/audio/aaudio_fake.cpp` 与
+`tests/audio/audio_contract.cpp`（`KR_TEST_AAUDIO_FAKE=1` 替换运行期 dlopen
+函数表），不链接 `libkrkrsdl3.so` 或 SDL。覆盖正常生命周期、错误回调只报告状态与
+断线重开续播、重开失败有界重试与清队、采样率变化重开清队、暂停状态跨重开、
+回调阻塞时释放延迟（泄漏保安全）与有界等待、打开失败及格式/通道不匹配。
+
+```sh
+cmake --build "$BUILD_C" --target audio_contract
+adb shell "mkdir -p /data/local/tmp/audio_contract"
+adb push "$BUILD_C/audio_contract" /data/local/tmp/audio_contract/
+adb shell "cd /data/local/tmp/audio_contract && chmod 755 audio_contract && LD_LIBRARY_PATH=. ./audio_contract"
+```
+
+退出码 0 并打印各用例 `audio_contract: PASS ...`；失败打印原因并返回非 0。
+
 C 组设备检查（需先按上文构建/安装 `org.tvp.nativehost` 调试包）：
 
 ```sh
@@ -177,6 +195,23 @@ ANDROID_SERIAL=... python3 -B tests/session/audio.py --isolated --native-host
 脚本只写测试包私有 `files/fixture/` 的三条自建 WAV 与 `startup.tjs`，验证并发三流、
 暂停/恢复、seek、自然结束、停止与释放关闭，断言 3 条 open/close 摘要、递增 reset
 代际、`KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误，打印延迟/欠载摘要。
+
+### 音频失败夹具 audio_failure.py
+
+缺库/缺符号/音频格式打开失败时 BGM 与语音调用方的安全行为由同一测试包上的
+`tests/session/audio_failure.py` 覆盖（不安装包，只写测试包私有 `files/fixture/`）：
+
+```sh
+ANDROID_SERIAL=... python3 -B tests/session/audio_failure.py --isolated --native-host
+```
+
+脚本只生成自建的 200000 Hz 单声道 PCM16 坏 WAV `bad.wav`（引擎 RIFF 解码器可
+打开，AAudio 后端因采样率超过 192000 拒绝创建并返回 `nullptr`）与最小窗口
+`startup.tjs`；验证 `open()`/`play()` 不崩溃、失败后 `status` 为 `stop` 且
+`position`/`samplePosition` 为 0、定时器回调继续执行，再次 `stop()`/`play()`、
+查询、改参和 `freeDirectSound()` 安全，并断言日志至少含一次 `AAudio open failed`、
+`KRKRSDL3 quit successfully!` 与 `Startup script ended.` 各一次且无 FATAL/TJS
+脚本错误。
 
 ## 原生软件输出（S7）
 

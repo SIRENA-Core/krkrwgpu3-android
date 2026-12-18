@@ -2077,3 +2077,95 @@ C++ 用户消息/定时器与 Rust 会话唤醒源全部接入，保留 16 ms �
   waker 即时唤醒（`Wake` 只记序号；属第二平台既有行为，未在 macOS 做延迟测量）；
   A/B 真机未重跑 scheduler.py 全部用例（仅 B 编译、静态/退出测量与 C 原生路径
   完整验证）；未做长稳/多设备。回退：撤回本项改动恢复旧库/旧工具，不混装。
+
+## 2026-12-19 · 收尾 04 AAudio 断线恢复与回调退出
+
+结论：完成 AAudio 后端安全关闭/断线重开与调用方失败路径修复；data/error 回调共用
+在途计数与流代际隔离，实时回调只报告原子状态，控制线程安全关闭旧流、至多 3 次
+退避重开；回调不退出时 `Release` 有界等待后记 deferred 并保留对象（泄漏换安全）；
+BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换、音频焦点与视频音画同步
+无条件实测，列为未测。
+
+- 基线 `2f8e9b3`。改动：
+  - `cpp/environ/android/audio_aaudio.cpp`：`DataCallbackThunk`/`ErrorCallbackThunk`
+    共用 RAII `_callbackActive` 计数并校验 `stream == _activeStream`（旧流迟到回调
+    清零并返回 STOP/错误忽略，不碰队列与状态）；`OnStreamError` 仅原子置
+    `_errorCode/_streamError/_needsReopen`，不在实时回调取锁、调 AAudio 或打印；
+    data 回调在 closing/error 时静音返回 STOP。控制线程 `MaybeRecoverLocked()` 在
+    `Play/AppendBuffer/GetRemainBuffers/IsBufferValid/GetLatencySamples/Seconds`
+    触发：首次消费错误码打一次 `AAudio error=<code>`（状态断开打 `AAudio
+    disconnected`），`_activeStream=null` 后有界等回调退出（`AAudio reopen deferred
+    callbackActive=` 分支不关闭不重开），安全 `closeStream` 后最多 3 次重开
+    （模式/采样率回退，退避 20/60 ms，日志 `AAudio reopen attempt=`/`AAudio reopen
+    failed attempts=3`）；成功重开保留未消费队列、播放位置、音量/pan 与暂停状态
+    （`_playing` 为真则 `requestStart`），已消费帧不重播，旧流代际回调被忽略；实际
+    采样率变化且队列非空或最终失败时清队清位（`AAudio reopen rate change ...
+    queue cleared`/`AAudio reopen cleared pending queue`），`IsPlaying()` 在错误/
+    重开前为 false；`Play()` 在 `_reopenFailed` 后允许一次新的有界恢复。`Release`
+    经幂等 `ShutdownStream()`：有界等待回调空闲后 close 一次并输出原格式 close 摘要；
+    超时（data 或 error 回调在途）记录 `AAudio release timeout ... deferred`，不
+    close 不 delete（对象/流故意保留防 UAF）。保留正常 `AAudio open`/`AAudio close`/
+    `AAudio reset gen=` 日志与行为；`KR_TEST_AAUDIO_FAKE=1` 下可注入 fake 函数表与
+    析构计数，生产宏关闭时仍走 `dlopen("libaaudio.so")+dlsym`（无 `libaaudio.so`
+    NEEDED）。文件头补充路由切换/焦点/暂停/跳转/失败/关闭策略说明。
+  - 调用方：`cpp/core/script/tjsNativeWaveSoundBuffer.cpp` 在无 `SoundBuffer` 时
+    `StartPlay` 清标志提前返回、`Play` 保持/置 `ssStop` 不抛异常，`CreateSoundBuffer`
+    仅成功时缓存格式且 `!SoundBuffer` 强制重建，`StopPlay`/`FillDSBuffer`/
+    `SetSamplePosition`/`Stop`/`GetTotalTime` 补空指针/除零保护；正常路径不变。
+    `cpp/core/media/movie/VideoPlayerAudio.{h,cpp}` 析构/`Destroy` 改用
+    `m_soundDevice->Release()`，全部 `m_soundDevice->` 先判空，`Create` 失败清理
+    swr/audio_buf 并置 `m_audioUnavailable` 避免每帧重建与日志风暴（新 `OpenStream`
+    重置），`SYNC_STARTING` 延迟按 0 并照常发送启动消息，视频无音频设备时继续无声
+    播放不崩溃。
+  - 测试：新增 `tests/audio/aaudio_fake.{h,cpp}`（完整 fake AAudio 函数表、open/
+    start 失败脚本、实际采样率/通道/格式/状态注入、回调阻塞 gate、计数/析构 hook）
+    与 `tests/audio/audio_contract.cpp`（自包含日志/转换 stub，不链 krkrsdl3/SDL）；
+    `tests/render/contracts.cmake` 新增 `audio_contract` 目标（`KR_TEST_AAUDIO_FAKE=1`）；
+    新增 `tests/session/audio_failure.py`（自建 200000 Hz 单声道 PCM16 坏 WAV，引擎
+    RIFF 可打开但 AAudio 采样率上限拒绝；断言 open/play/stop/重试/查询 status=stop、
+    位置 0、Timer 仍存活、`AAudio open failed`、退出与脚本结束各一次、无 FATAL/TJS
+    错误）；`tests/nativehost/README.md` 补 `audio_contract`/`audio_failure.py` 说明。
+- 版本与支持范围：SDK `minSdk 21`、原生目标 `android-28`、C 宿主 API 29+、D 宿主
+  `NATIVE_HOST_MIN_SDK=26` 可至 API26；AAudio 运行期加载，API<26 缺 `libaaudio.so`
+  或缺符号时保持可加载但 `TVPCreateSoundBuffer` 记录 `AAudio open failed: AAudio
+  unavailable...` 并返回 nullptr（BGM/语音 `status=stop` 不崩溃、视频无声继续），
+  最低出声支持仍为 Android 8.0/API 26；本项真机为 Android 16/API 36，未在 API26–28
+  真机验证出声。
+- 静态/编译：`git diff --check` 通过；C 构建 `krkrsdl3/rust_contract/pump_contract/
+  audio_contract`、A/B 构建 `krkrsdl3`、D 构建 `krkrsdl3/audio_contract`、
+  `krkrsdl3_macos` 增量编译链接均通过。身份（Release arm64-v8a，增量）：C
+  `libkrkrsdl3.so` 32,563,720 B / Build ID `18ee7c4fbab52812295222e36183c8a61d610808`
+  / SHA-256 `b3f103350ae975c864a67d49f823b7f3c566a79090bd79427f00ab7a3918ba09`；C/D
+  `audio_contract` 3,685,512 B；A 32,540,920 B / `bc17f6ac5b9d3de02cc115f34ffa1f69719a12a0`
+  / `a7b29b844c02d27b5135ce296c5307cac99629972d17a19bb1b111ba0d4f2716`；B
+  32,563,528 B / `72929088193838b11f45c83b1cedad146766347f` /
+  `43c764ed1856490b52dd6e35413522308f9bed9e1ea9f6a87de4dc12a4f5b4f5`；D
+  28,765,000 B / `d95b75fe7303b7cfd61e1284aea5575d42939f4a` /
+  `c4a64455dad69cd8db90a40ce31b3e156ad13eb8e8ceb1edd9bd7cbbbd5e1c51`。C 新库重建
+  测试宿主 `NativeHost-debug.apk` 33,144,548 B / SHA-256
+  `fe9fed4fe367b92e79783a6e95c8a08e15e0f2d6e9a03551e908697282340c6f`（仅测试宿主）。
+- 真机（TB375FC，Android 16，arm64）：
+  - 故障注入契约（fake，C/D 均 rc=0，10 项全部 PASS）：`normal_lifecycle`、
+    `error_callback_reopen_continue`、`reopen_failure_bounded_clears_queue`、
+    `reopen_rate_change_clears_queue`、`reopen_preserves_pause_state`、
+    `reopen_deferred_blocked_error`、`release_blocked_data_callback`、
+    `release_blocked_error_callback`、`release_waits_finite_callback`、
+    `open_failures_and_mismatches`（断线重开续播不重播旧帧、旧流迟到隔离、3 次有界
+    重试清队、采样率变化清队、暂停跨重开、data/error 回调阻塞时 Release 超时泄漏
+    不关闭不删除、有限回调 Release 关闭一次、打开失败/格式/通道不匹配）。
+  - 正常与失败脚本：全新安装 04 库 APK 后 `tests/session/audio.py --isolated
+    --native-host` 通过（3 路 open/close、reset 代际、无错误）；新增
+    `tests/session/audio_failure.py --isolated --native-host` 通过：`statuses=['stop']`
+    `aliveElapsedMs=513` `aaudioFailures=2` `openStatus=stop` `playStatus=stop`，
+    无 FATAL/TJS 错误并正常退出；`tests/nativehost/check.py --isolated` 11 项全过；
+    `pump_contract`/`rust_contract` rc=0。
+  - 后台/恢复自建夹具（4 秒 440 Hz 音调，Timer 每 400 ms 记录）：同 pid，位置
+    384→784→…→3584（自然结束回 0），状态 play→stop，`BG-PLAY`/`BG-DONE`/
+    `Startup script ended.`/`KRKRSDL3 quit successfully!` 各一次，无 `AAudio error=`/
+    `AAudio open failed`。
+- 未测与风险：蓝牙/有线音频设备切换（设备未连接外部音频设备，无法物理触发路由
+  切换；仅 fake 断线与状态断开覆盖）；音频焦点抢占/恢复（引擎不管理平台音频焦点，
+  测试宿主无 AudioManager 焦点控制，系统默认行为未测，宿主/TJS 以 Pause/Play 控制）；
+  视频音画同步与视频音频真实播放（VideoPlayerAudio 仅静态修复+编译通过，无设备视频
+  夹具，S6 亦未做设备验证）；API26–28 真机出声、长稳/跨设备/进程强制结束未覆盖。
+  回退：撤回本项各源/测试/脚本改动并重建 A/B/C/D 库与测试宿主，不混装。

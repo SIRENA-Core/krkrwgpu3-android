@@ -1458,7 +1458,7 @@ void tTJSNI_WaveSoundBuffer::CreateSoundBuffer()
 
     TVPInitDirectSound(); // ensure DirectSound object
 
-    bool format_is_not_identical = TVPAlwaysRecreateSoundBuffer ||
+    bool format_is_not_identical = !SoundBuffer || TVPAlwaysRecreateSoundBuffer ||
                                    C_InputFormat.SamplesPerSec != InputFormat.SamplesPerSec ||
                                    C_InputFormat.Channels != InputFormat.Channels ||
                                    C_InputFormat.BitsPerSample != InputFormat.BitsPerSample ||
@@ -1576,7 +1576,10 @@ void tTJSNI_WaveSoundBuffer::CreateSoundBuffer()
     // reset sound buffer
     ResetSoundBuffer();
 
-    C_InputFormat = InputFormat;
+    // keep the cached format only when a buffer actually exists, so a failed
+    // creation is retried by the next Play/StartPlay attempt
+    if (SoundBuffer)
+        C_InputFormat = InputFormat;
 }
 //---------------------------------------------------------------------------
 void tTJSNI_WaveSoundBuffer::DestroySoundBuffer()
@@ -1793,7 +1796,7 @@ void tTJSNI_WaveSoundBuffer::FillDSBuffer(tjs_int writepos, tTVPWaveSegmentQueue
 {
     segments.Clear();
 
-    if (SoundBuffer->IsBufferValid())
+    if (SoundBuffer && SoundBuffer->IsBufferValid())
     {
         tjs_uint decoded = ReadL2Buffer(UseVisBuffer ? VisBuffer + writepos : nullptr, segments);
     }
@@ -2060,6 +2063,15 @@ void tTJSNI_WaveSoundBuffer::StartPlay()
 
         CreateSoundBuffer();
 
+        if (!SoundBuffer)
+        {
+            BufferPlaying = false;
+            DSBufferPlaying = false;
+            ThreadCallbackEnabled = false;
+            DecodeActive.store(false, std::memory_order_release);
+            return;
+        }
+
         // reset filter chain
         ResetFilterChain();
 
@@ -2095,7 +2107,11 @@ void tTJSNI_WaveSoundBuffer::StopPlay()
     if (!Decoder)
         return;
     if (!SoundBuffer)
+    {
+        DSBufferPlaying = false;
+        BufferPlaying = false;
         return;
+    }
 
     tTJSCriticalSectionHolder holder(BufferCS);
     tTJSCriticalSectionHolder l2holder(L2BufferCS);
@@ -2121,7 +2137,10 @@ void tTJSNI_WaveSoundBuffer::Play()
     tTJSCriticalSectionHolder l2holder(L2BufferCS);
 
     StartPlay();
-    SetStatus(ssPlay);
+    if (BufferPlaying)
+        SetStatus(ssPlay);
+    else if (Status != ssUnload)
+        SetStatus(ssStop);
 }
 //---------------------------------------------------------------------------
 void tTJSNI_WaveSoundBuffer::Stop()
@@ -2139,7 +2158,7 @@ void tTJSNI_WaveSoundBuffer::Stop()
         SetStatus(ssStop);
 
     // rewind
-    if (LoopManager)
+    if (LoopManager && Decoder)
         LoopManager->SetPosition(0);
 }
 
@@ -2295,12 +2314,14 @@ void tTJSNI_WaveSoundBuffer::SetSamplePosition(tjs_uint64 pos)
     if (BufferPlaying && DSBufferPlaying)
     {
         StopPlay();
-        LoopManager->SetPosition(possamples);
+        if (LoopManager && Decoder)
+            LoopManager->SetPosition(possamples);
         StartPlay();
     }
     else
     {
-        LoopManager->SetPosition(possamples);
+        if (LoopManager && Decoder)
+            LoopManager->SetPosition(possamples);
     }
 }
 //---------------------------------------------------------------------------
@@ -2321,6 +2342,8 @@ void tTJSNI_WaveSoundBuffer::SetPosition(tjs_uint64 pos)
 //---------------------------------------------------------------------------
 tjs_uint64 tTJSNI_WaveSoundBuffer::GetTotalTime()
 {
+    if (InputFormat.SamplesPerSec <= 0)
+        return 0;
     return InputFormat.TotalSamples * 1000 / InputFormat.SamplesPerSec;
 }
 //---------------------------------------------------------------------------

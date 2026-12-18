@@ -125,6 +125,7 @@ protected:
     void AbortAddPackets();
 
     iTVPSoundBuffer* m_soundDevice = nullptr;
+    bool m_audioUnavailable = false;
     struct SwrContext* swr_ctx = nullptr;
     AVSampleFormat swr_tgtFormat;
     unsigned int src_buffer_count = 0;

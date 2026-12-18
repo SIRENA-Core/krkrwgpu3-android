@@ -38,6 +38,29 @@ function(add_render_contracts)
             target_link_libraries(pump_contract PRIVATE kr_runtime log dl)
         endif()
     endif()
+    add_executable(audio_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../audio/audio_contract.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../audio/aaudio_fake.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/environ/android/audio_aaudio.cpp")
+    target_compile_definitions(audio_contract PRIVATE KR_TEST_AAUDIO_FAKE=1)
+    target_compile_options(audio_contract PRIVATE -UNDEBUG)
+    target_include_directories(audio_contract PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../audio"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/environ"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/archive"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/main"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/media/font"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/media/image"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/media/movie"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/media/sound"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/msg"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/render"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/script"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/utils"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/core/utils/math"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/tjs2"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/plugins")
+    target_link_libraries(audio_contract PRIVATE android log dl m)
 endfunction()
 
 cmake_language(DEFER CALL add_render_contracts)

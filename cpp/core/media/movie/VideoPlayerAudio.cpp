@@ -59,7 +59,7 @@ CVideoPlayerAudio::~CVideoPlayerAudio()
     }
     if (m_soundDevice)
     {
-        delete m_soundDevice;
+        m_soundDevice->Release();
         m_soundDevice = nullptr;
     }
 
@@ -100,6 +100,9 @@ void CVideoPlayerAudio::OpenStream(CDVDStreamInfo& hints, CDVDAudioCodec* codec)
     /* store our stream hints */
     m_streaminfo = hints;
 
+    /* a new stream may retry creating the audio output */
+    m_audioUnavailable = false;
+
     /* check if we only just got sample rate, in which case the previous call
      * to CreateAudioCodec() couldn't have started passthrough */
     if (hints.samplerate != m_streaminfo.samplerate)
@@ -126,7 +129,7 @@ void CVideoPlayerAudio::OpenStream(CDVDStreamInfo& hints, CDVDAudioCodec* codec)
 
 void CVideoPlayerAudio::CloseStream(bool bWaitForBuffers)
 {
-    bool bWait = bWaitForBuffers && m_speed > 0 && m_soundDevice->IsPlaying();
+    bool bWait = bWaitForBuffers && m_speed > 0 && m_soundDevice && m_soundDevice->IsPlaying();
 
     // wait until buffers are empty
     if (bWait)
@@ -229,7 +232,7 @@ void CVideoPlayerAudio::Execute()
             double pts = static_cast<CDVDMsgDouble*>(pMsg)->m_value;
 
             m_audioClock = pts;
-            if (m_speed != DVD_PLAYSPEED_PAUSE)
+            if (m_speed != DVD_PLAYSPEED_PAUSE && m_soundDevice)
                 m_soundDevice->Play();
             m_syncState = IDVDStreamPlayer::SYNC_INSYNC;
             m_syncTimer.Set(3000);
@@ -270,7 +273,7 @@ void CVideoPlayerAudio::Execute()
             {
                 if (speed != m_speed)
                 {
-                    if (m_syncState == IDVDStreamPlayer::SYNC_INSYNC)
+                    if (m_syncState == IDVDStreamPlayer::SYNC_INSYNC && m_soundDevice)
                         m_soundDevice->Play();
                 }
             }
@@ -379,15 +382,18 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame& audioframe)
         audioframe.m_channelCount = m_streaminfo.channels;
 
     // we have succesfully decoded an audio frame, setup renderer to match
-    if (!IsValidFormat(audioframe))
+    if (!m_audioUnavailable && !IsValidFormat(audioframe))
     {
-
         Destroy();
 
-        Create(audioframe, m_streaminfo.codec, m_setsynctype == SYNC_RESAMPLE);
-
-        if (m_syncState == IDVDStreamPlayer::SYNC_INSYNC)
+        if (!Create(audioframe, m_streaminfo.codec, m_setsynctype == SYNC_RESAMPLE))
+        {
+            m_audioUnavailable = true;
+        }
+        else if (m_syncState == IDVDStreamPlayer::SYNC_INSYNC && m_soundDevice)
+        {
             m_soundDevice->Play();
+        }
 
         m_streaminfo.channels = audioframe.m_channelCount;
 
@@ -412,7 +418,10 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame& audioframe)
     // signal to our parent that we have initialized
     if (m_syncState == IDVDStreamPlayer::SYNC_STARTING)
     {
-        double cachetotal = DVD_SEC_TO_TIME(m_soundDevice->GetLatencySeconds());
+        double latency = 0.0;
+        if (m_soundDevice)
+            latency = static_cast<double>(m_soundDevice->GetLatencySeconds());
+        double cachetotal = DVD_SEC_TO_TIME(latency);
         {
             m_syncState = IDVDStreamPlayer::SYNC_WAITSYNC;
 
@@ -545,7 +554,10 @@ bool CVideoPlayerAudio::Create(const DVDAudioFrame& audioframe, AVCodecID codec,
     format.Seekable = false;
     m_soundDevice = TVPCreateSoundBuffer(format, 8);
     if (!m_soundDevice)
+    {
+        Destroy();
         return false;
+    }
 
     return true;
 }
@@ -559,10 +571,11 @@ void CVideoPlayerAudio::Destroy()
     if (audio_buf)
     {
         av_freep(&audio_buf);
+        audio_buf_size = 0;
     }
     if (m_soundDevice)
     {
-        delete m_soundDevice;
+        m_soundDevice->Release();
         m_soundDevice = nullptr;
     }
 
