@@ -100,12 +100,13 @@ if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
 endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: wgpu = ${KR_WGPU_ACTIVE}")
 
-# Group C/D: standalone Android native host (ANDROID_NATIVE + RUST scheduler).
-# Group C (KR_ENABLE_WGPU=ON) outputs through wgpu; group D (KR_ENABLE_WGPU=OFF)
-# is the software-only native host. Both use their own engine loop, so the SDL
-# main-loop macro and the SDL_GPU Vulkan path must stay disabled. Transitional
-# builds still link SDL3 for the remaining file/thread/utils/audio/CPU services
-# (removed in S8).
+# Group C/D: standalone Android native single-library host (no SDL).
+# Group C (KR_ENABLE_WGPU=ON) renders through wgpu with native software fallback;
+# group D (KR_ENABLE_WGPU=OFF) is the software-only validation host. Both use
+# their own engine loop driven by the Rust session/scheduler, so the SDL
+# main-loop macro and the SDL_GPU Vulkan path must stay disabled. KR_NATIVE_HOST=ON
+# forces USE_SDL3=OFF and an empty vcpkg manifest feature set, so no SDL3 is
+# installed or linked; legacy A/B compatibility builds keep SDL3.
 set(KR_NATIVE_HOST_ACTIVE OFF)
 if(KR_NATIVE_HOST)
     if(NOT ANDROID_ABI STREQUAL "arm64-v8a" OR NOT KR_RUST_ACTIVE
@@ -159,7 +160,7 @@ if(KR_NATIVE_HOST_ACTIVE)
     add_definitions(-DKR_NATIVE_HOST=1)
 endif()
 
-# Android 16 KB page size 兼容：NDK r27 默认 max-page-size 为 4 KB，
+# Android 16 KB page size 兼容：NDK 构建默认可能按 4 KB 对齐，
 # 显式对齐到 16 KB，否则 libkrkrsdl3.so 无法在 16 KB 页设备上加载。
 add_link_options(-Wl,-z,max-page-size=16384)
 

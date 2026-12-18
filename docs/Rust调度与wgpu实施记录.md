@@ -2235,3 +2235,26 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 未测/风险：远端工作流首次执行依赖 runner 预接受 Android SDK 许可、JDK17
   `/usr/lib/jvm/java-17-openjdk-amd64`、Gradle 下载与 Rust 1.96.0/vcpkg 拉取；
   D 组仅构建与静态校验（未在 CI 运行设备测试）；正式 publish 未授权未触发。
+
+## 2026-12-19 · 收尾 07 校准项目说明
+
+结论：README、AGENTS 与根 CMake 注释已按当前路线校准（原生 C 单库首选、旧 A/B
+双库仅本地/历史资产、D 仅验证、macOS 第二平台宿主），旧 `tyn-runtime.yml`/双库
+发布指引与“Rust 默认关闭/仅实验”等过时说法已移除；文档链接与命令核对通过。
+
+- 基线 `58efa91`。改动：`README.md` 重写交付路线/组合表、TYN 接入与
+  `native-runtime.yml` 验证/发布门禁说明、C/D 干净构建与 `package-native.sh`/
+  `check-native.py`/`test-native-guards.sh` 示例（参数与工作流一致）、工具链/
+  Cubism 许可、旧 A/B legacy SDK 与 `package-tyn.sh` 说明、渲染/GLES Stage V1/
+  `-vkfilter=cas`/AAudio 边界、Rust 与契约测试入口（rust_contract/pump_contract/
+  audio_contract 等）、macOS Metal 宿主章节及限制交接（JNI 测试宿主、混淆、发布
+  授权）；`AGENTS.md` 仅更新仓库边界交付路线与发布/交付段（保留其余规范）；
+  `CMakeLists.txt` 仅更新 KR_NATIVE_HOST 与 16KB 对齐过时注释，未改逻辑/默认值。
+- 自查：README 40 个、AGENTS 7 个相对链接全部存在；`git diff --check` 通过；
+  文档命令与 `.github/workflows/native-runtime.yml`、`script/package-native.sh`、
+  `script/check-native.py`、`tests/nativehost/README.md`、`macos/README.md` 一致。
+- 验收复跑：按 README 在独立新目录（干净源码快照）复跑 C 组 configure/build/
+  package/APK/check/guards 的结果待后续记录补充。
+- 未覆盖/后续关注：`cpp/cmake_main.txt` 少量历史注释与 `tests/render/README.md`
+  旧 A/B 口径未逐条改写（不影响当前单库/双库区分）；CMake option help 文本与
+  SDK Gradle 的 wgpu 参数后续可一并校准。

@@ -11,7 +11,7 @@
 ## 仓库边界
 
 - 本仓库维护引擎、平台适配、内置插件、SDK 宿主和运行资源。游戏库、权限申请、存档位置策略、启动界面、独立进程和画质滤镜由 TYN 维护。不要引入对 TYN 应用类的依赖。
-- TYN 从本仓库的 Release 下载 `arm64-v8a` 的 `libkrkrsdl3.so` 和 `libSDL3.so`。**仅更新这两份库不会同步 SDK 的 Java 代码或资源。** 改动 `android/sdk/java/`、`Res/` 或 JNI 契约时，逐项列出 TYN 宿主和资源所需的配套改动。未经任务授权，不跨仓修改或发布。
+- 交付路线：Android 首选 C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，唯一运行库 `libkrkrsdl3.so`，Rust 会话/调度 + wgpu 默认 + 软件回退）。当前 JNI 仍绑定测试宿主 `org.tvp.nativehost.NativeEngineActivity`，TYN 新宿主与生产 JNI 桥由用户后续单独授权接入，尚未修改 TYN 版本锁、打包、图形桥或混淆规则，不能直接替换 TYN 旧双库；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。旧 A/B 双库（`libkrkrsdl3.so` + `libSDL3.so`）仅供本地兼容回归与历史 `tyn-arm64-*` Release，CI/CD 已停止分发双库；D 组（`KR_ENABLE_WGPU=OFF`）仅独立验证，不进入发布目录。**仅更新运行库不会同步 SDK 的 Java 代码或资源。** 改动 `android/sdk/java/`、`android/native/java/`、`Res/` 或 JNI 契约时，逐项列出宿主和资源所需的配套改动。未经任务授权，不跨仓修改或发布。
 - SDK 的入口在 `android/sdk/`。根 `CMakeLists.txt` 选择 Android 工具链和依赖，`cpp/cmake_main.txt` 汇总四个子目录的源文件并链接共享库。新增编译单元要更新对应子目录的 `CMakeLists.txt`，同时检查条件编译和链接依赖。
 
 ## 从入口定位实现
@@ -56,7 +56,7 @@
 
 使用 JDK 17 和 `android/` 下的 Gradle Wrapper。当前 SDK 工程配置为 Gradle 8.10、AGP 8.7.3、compileSdk 35、Build Tools 34.0.0、NDK 28.0.13004108、CMake 3.31.1。版本以 `android/build.gradle`、`android/sdk/build.gradle` 和 Wrapper 配置为准。
 
-准备 Android SDK、Ninja 和完整的 vcpkg。设置 `VCPKG_ROOT` 或将 vcpkg 放到仓库同级的 `../vcpkg`。仓库内的 `vcpkg/` 提供覆盖配置，依赖基线在 `vcpkg.json`。保留 SDL3 动态链接和 16 KB 页对齐设置。
+准备 Android SDK、Ninja 和完整的 vcpkg。设置 `VCPKG_ROOT` 或将 vcpkg 放到仓库同级的 `../vcpkg`。仓库内的 `vcpkg/` 提供覆盖配置，依赖基线在 `vcpkg.json`。保留旧 A/B 兼容构建的 SDL3 动态链接和 16 KB 页对齐设置；原生单库 C/D 使用 `USE_SDL3=OFF`（vcpkg 不安装 SDL），同样保持 16 KB 页对齐。
 
 从仓库根目录执行以下命令，Windows 使用 `gradlew.bat`。
 
@@ -72,9 +72,9 @@ git diff --check
 
 ## 发布与交付
 
-1. 发布前对最终交付的两份 arm64 库分别计算 SHA-256，用 NDK 的 `llvm-readelf -h -l -d -n` 检查架构、每个 LOAD 段的对齐、动态依赖和 Build ID。用 `llvm-nm -D` 检查 JNI 及 TYN 图形桥所需的动态符号。记录源码提交、工具链、构建参数和产物来源。
-2. 经授权发布时使用新 Release 标签，保留旧版本资产。TYN 按 `gradle/krkrsdl3.properties` 锁定版本和哈希。`engine/src/main/cpp/krkrsdl3_graphics.cpp` 同时校验两库 Build ID，重编后须复核符号与滤镜行为，禁止绕过身份检查。
-3. TYN 接入后使用其 `tools/check-krkrsdl3-runtime.py` 校验最终 APK。确认内核在运行库包中，SDL3 在 APK 的 `lib/arm64-v8a/` 中。发布说明明确需要同步的宿主、资源和兼容性变化。
+1. 原生单库发布前用 [script/package-native.sh](script/package-native.sh) 打包 C 组，并用 `script/check-native.py --build ... --dist ... --map ... --apk ... --expect-wgpu on` 及负向自测 `script/test-native-guards.sh` 校验配置、vcpkg 无 SDL、编译/链接输入、ELF 架构/对齐/Build ID/NEEDED/动态符号、dist 白名单与 SHA-256；`--dist-only` 可在没有构建目录时复核下载产物。记录源码提交、工具链、构建参数和产物来源。旧 A/B 兼容包继续用 `script/package-tyn.sh`，不得与单库混装。
+2. CI/CD 只使用 `.github/workflows/native-runtime.yml` 手动触发：默认 `publish=false` 仅验证 C/D（D 组只验证不上传、不进发布目录）；仅当 `publish=true`、`main` 分支、全部验证通过、`environment: release` 且获得明确任务授权后，才以新标签 `native-arm64-<sha7>-<run>` 发布 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三项白名单资产。不得在未授权时触发发布、修改历史 Release 或补发双库。
+3. TYN 接入待后续单独授权：当前单库 JNI 绑定测试宿主 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.*`，生产 TYN JNI 桥、混淆包验收、版本锁/图形桥/APK 校验与更新/整包回滚验证尚未完成；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。发布说明明确需要同步的宿主、资源、混淆 keep 规则和兼容性变化。
 
 ## 代码与提交
 
