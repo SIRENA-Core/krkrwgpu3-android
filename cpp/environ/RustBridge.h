@@ -114,6 +114,15 @@ int32_t kr_session_stopping(uint64_t session);
 int32_t kr_session_pending_quit(uint64_t session);
 // Any thread may call; requests stop, clears queued events and wakes the owner.
 void kr_session_quit(uint64_t session);
+// Owner-only: installs (or clears with a null `wake`, ignoring `context`) the
+// session wake callback. Stale/destroyed sessions return KR_SESSION_ERR_STALE,
+// non-owner calls return KR_SESSION_ERR_OWNER and success returns KR_SESSION_OK.
+// `wake` is invoked outside the session state lock after a successful post,
+// when request_stop first enters stopping and when quit records the destroy
+// request; it may re-enter queries/post but must not unwind. Destroy clears the
+// waker before invoking the destroy callback, so it is never called afterwards.
+// This does not change KR_SESSION_ABI_VERSION or any structure layout.
+int32_t kr_session_set_waker(uint64_t session, void (*wake)(void*), void* context);
 
 // Scheduler ABI v1. Shares session ids, owner checks and error codes with the
 // session ABI; returns KR_SCHED_OK (0) or a negative KR_SESSION_ERR_* value.

@@ -31,6 +31,18 @@ pub type StartEngineFn = unsafe extern "C" fn(*mut c_void, i32, *const *mut c_ch
 pub type HandleEventFn = unsafe extern "C" fn(*mut c_void, *const KrEngineEvent) -> i32;
 pub type TickFn = unsafe extern "C" fn(*mut c_void) -> i32;
 pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
+pub type WakeFn = extern "C" fn(*mut c_void);
+
+#[derive(Clone, Copy)]
+struct Waker {
+    func: WakeFn,
+    context: *mut c_void,
+}
+
+// The waker context pointer whose validity is part of the session lifetime
+// contract; the session and its waker may be used from multiple threads.
+unsafe impl Send for Waker {}
+unsafe impl Sync for Waker {}
 
 #[derive(Clone, Copy)]
 pub struct EngineCallbacks {
@@ -53,6 +65,7 @@ struct State {
     destroy_requested: bool,
     destroyed: bool,
     callbacks: Option<EngineCallbacks>,
+    waker: Option<Waker>,
     queue: VecDeque<EngineEvent>,
     queued_quits: u32,
     wake_seq: u64,
@@ -87,6 +100,7 @@ impl Session {
                 destroy_requested: false,
                 destroyed: false,
                 callbacks: Some(callbacks),
+                waker: None,
                 queue: VecDeque::new(),
                 queued_quits: 0,
                 wake_seq: 0,
@@ -108,6 +122,21 @@ impl Session {
 
     pub fn is_destroyed(&self) -> bool {
         self.destroyed.load(Ordering::Acquire)
+    }
+
+    /// Install or clear the wake callback. Returns SUCCESS or FAILURE when the
+    /// session has already been destroyed. The callback is always invoked
+    /// without holding the state lock.
+    pub fn set_waker(&self, waker: Option<WakeFn>, context: *mut c_void) -> i32 {
+        if self.is_destroyed() {
+            return FAILURE;
+        }
+        let mut state = self.lock_state();
+        if state.destroyed {
+            return FAILURE;
+        }
+        state.waker = waker.map(|func| Waker { func, context });
+        SUCCESS
     }
 
     /// Run a short scheduler operation under its own lock. The lock is never
@@ -273,24 +302,30 @@ impl Session {
             Ok(event) => event,
             Err(_) => return ERR_INVALID,
         };
-        let mut state = self.lock_state();
-        if state.destroyed || self.is_destroyed() {
-            return ERR_STALE;
+        let waker = {
+            let mut state = self.lock_state();
+            if state.destroyed || self.is_destroyed() {
+                return ERR_STALE;
+            }
+            if state.stopping {
+                return ERR_STOPPING;
+            }
+            if event.r#type == EventType::Close {
+                state.queued_quits = state.queued_quits.saturating_add(1);
+            }
+            state.queue.push_back(event);
+            state.wake_seq = state.wake_seq.wrapping_add(1);
+            self.changed.notify_all();
+            state.waker
+        };
+        if let Some(w) = waker {
+            (w.func)(w.context);
         }
-        if state.stopping {
-            return ERR_STOPPING;
-        }
-        if event.r#type == EventType::Close {
-            state.queued_quits = state.queued_quits.saturating_add(1);
-        }
-        state.queue.push_back(event);
-        state.wake_seq = state.wake_seq.wrapping_add(1);
-        self.changed.notify_all();
         POST_OK
     }
 
     pub fn request_stop(&self) {
-        let stopped_at_ns = {
+        let (stopped_at_ns, waker) = {
             let mut state = self.lock_state();
             if state.destroyed || state.stopping {
                 return;
@@ -299,9 +334,12 @@ impl Session {
             state.stopped_at_ns = self.clock.now_ns();
             state.wake_seq = state.wake_seq.wrapping_add(1);
             self.changed.notify_all();
-            state.stopped_at_ns
+            (state.stopped_at_ns, state.waker)
         };
         self.with_scheduler(|scheduler| scheduler.note_stop(stopped_at_ns));
+        if let Some(w) = waker {
+            (w.func)(w.context);
+        }
     }
 
     /// Request termination from any thread. Clears queued events, records the
@@ -309,7 +347,7 @@ impl Session {
     /// the owner thread through `finish`.
     pub fn quit(&self) {
         self.request_stop();
-        {
+        let waker = {
             let mut state = self.lock_state();
             if state.destroyed {
                 return;
@@ -319,6 +357,10 @@ impl Session {
             state.destroy_requested = true;
             state.wake_seq = state.wake_seq.wrapping_add(1);
             self.changed.notify_all();
+            state.waker
+        };
+        if let Some(w) = waker {
+            (w.func)(w.context);
         }
         self.finish();
     }
@@ -337,6 +379,7 @@ impl Session {
             state.destroyed = true;
             self.destroyed.store(true, Ordering::SeqCst);
             let callbacks = state.callbacks.take();
+            state.waker = None;
             state.queue.clear();
             state.queued_quits = 0;
             state.stopping = true;
@@ -430,7 +473,7 @@ mod tests {
     use super::*;
     use crate::clock::ManualClock;
     use crate::event::{EventType, InputPhase};
-    use std::sync::atomic::{AtomicI32, AtomicU32};
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -1370,5 +1413,159 @@ mod tests {
         assert!(session.is_destroyed());
         assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
         assert_eq!(ctx.destroy_thread(), Some(owner));
+    }
+
+    struct WakeProbe {
+        session: Mutex<Option<std::sync::Weak<Session>>>,
+        calls: AtomicU32,
+        reentry_ok: AtomicU32,
+        post_ok: AtomicU32,
+        last_stopping: AtomicU32,
+        last_wake_seq: AtomicU64,
+        reenter_posts: AtomicU32,
+    }
+
+    impl WakeProbe {
+        fn new(session: &Arc<Session>, reenter_posts: u32) -> Arc<Self> {
+            Arc::new(Self {
+                session: Mutex::new(Some(Arc::downgrade(session))),
+                calls: AtomicU32::new(0),
+                reentry_ok: AtomicU32::new(0),
+                post_ok: AtomicU32::new(0),
+                last_stopping: AtomicU32::new(0),
+                last_wake_seq: AtomicU64::new(0),
+                reenter_posts: AtomicU32::new(reenter_posts),
+            })
+        }
+    }
+
+    extern "C" fn probe_wake(context: *mut c_void) {
+        let probe = unsafe { &*(context as *const WakeProbe) };
+        probe.calls.fetch_add(1, Ordering::SeqCst);
+        let session = probe
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let Some(session) = session else {
+            return;
+        };
+        let stopping = session.stopping();
+        let wake_seq = session.wake_seq();
+        probe
+            .last_stopping
+            .store(u32::from(stopping), Ordering::SeqCst);
+        probe.last_wake_seq.store(wake_seq, Ordering::SeqCst);
+        probe.reentry_ok.fetch_add(1, Ordering::SeqCst);
+        if probe
+            .reenter_posts
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                remaining.checked_sub(1)
+            })
+            .is_ok()
+        {
+            let extra = event(EventType::PointerMove, 9.0);
+            if post(&session, &extra) == POST_OK {
+                probe.post_ok.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn waker_notified_outside_lock_and_cleared_on_destroy() {
+        let (session, ctx, _) = make_session();
+        let probe = WakeProbe::new(&session, 0);
+        let probe_ptr = Arc::as_ptr(&probe) as *mut c_void;
+        assert_eq!(session.set_waker(Some(probe_wake), probe_ptr), SUCCESS);
+
+        let worker_session = session.clone();
+        let posted = thread::spawn(move || {
+            post(&worker_session, &event(EventType::PointerDown, 1.0))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(posted, POST_OK);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.reentry_ok.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.last_stopping.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.last_wake_seq.load(Ordering::SeqCst), 1);
+
+        assert_eq!(session.set_waker(None, std::ptr::null_mut()), SUCCESS);
+        assert_eq!(post(&session, &event(EventType::PointerMove, 2.0)), POST_OK);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+
+        assert_eq!(session.set_waker(Some(probe_wake), probe_ptr), SUCCESS);
+        let worker_session = session.clone();
+        let wake_seq = thread::spawn(move || {
+            worker_session.request_stop();
+            worker_session.wake_seq()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.reentry_ok.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.last_stopping.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.last_wake_seq.load(Ordering::SeqCst), wake_seq);
+        assert!(session.stopping());
+
+        let worker_session = session.clone();
+        thread::spawn(move || worker_session.quit())
+            .join()
+            .unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 3);
+        assert!(!session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+
+        assert_eq!(session.tick(), SUCCESS);
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        let calls_after_destroy = probe.calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_destroy, 3);
+        session.quit();
+        session.finish();
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 3.0)),
+            ERR_STALE
+        );
+        assert_eq!(session.set_waker(Some(probe_wake), probe_ptr), FAILURE);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), calls_after_destroy);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn waker_reentrant_post_is_bounded_and_safe() {
+        let (session, ctx, _) = make_session();
+        let probe = WakeProbe::new(&session, 1);
+        let probe_ptr = Arc::as_ptr(&probe) as *mut c_void;
+        assert_eq!(session.set_waker(Some(probe_wake), probe_ptr), SUCCESS);
+
+        let worker_session = session.clone();
+        let posted = thread::spawn(move || {
+            post(&worker_session, &event(EventType::PointerDown, 4.0))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(posted, POST_OK);
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.reentry_ok.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.post_ok.load(Ordering::SeqCst), 1);
+        assert!(!session.stopping());
+
+        assert_eq!(session.tick(), CONTINUE);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(ctx.events.lock().unwrap().len(), 2);
+
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        let calls_after_destroy = probe.calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_destroy, 4);
+        session.quit();
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 5.0)),
+            ERR_STALE
+        );
+        assert_eq!(probe.calls.load(Ordering::SeqCst), calls_after_destroy);
     }
 }

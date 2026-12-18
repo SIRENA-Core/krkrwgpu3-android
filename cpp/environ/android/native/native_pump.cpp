@@ -46,15 +46,23 @@ int PollEvent(EngineEvent&)
     return 0;
 }
 
-int WaitEvent(EngineEvent&, int timeoutMs)
+int WaitEvent(EngineEvent&, int timeoutMs, uint64_t seenSequence)
 {
     if (timeoutMs <= 0)
         return 0;
     const auto bounded = std::chrono::milliseconds(std::min(timeoutMs, 16));
     std::unique_lock<std::mutex> lock(waitMutex);
-    const uint64_t seen = wakeGeneration;
-    waitChanged.wait_for(lock, bounded, [seen] { return wakeGeneration != seen; });
+    if (wakeGeneration != seenSequence)
+        return 0;
+    waitChanged.wait_for(lock, bounded,
+                         [seenSequence] { return wakeGeneration != seenSequence; });
     return 0;
+}
+
+uint64_t WakeSequence()
+{
+    std::lock_guard<std::mutex> lock(waitMutex);
+    return wakeGeneration;
 }
 
 void Wake()

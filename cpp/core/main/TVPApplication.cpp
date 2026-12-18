@@ -30,6 +30,7 @@
 #include "MainWindowLayer.h"
 #include "TVPCompositor.h"
 #include "RenderManager.h"
+#include "common/PlatformPump.h"
 
 tTVPApplication* Application = new tTVPApplication;
 static tTJSCriticalSection _NoMemCallBackCS;
@@ -230,8 +231,11 @@ void tTVPApplication::Terminate()
 
 void tTVPApplication::PostUserMessage(const std::function<void()>& func, void* host, int msg)
 {
-    tTJSCSH cs(m_msgQueueLock);
-    m_lstUserMsg.emplace_back(host, msg, func);
+    {
+        tTJSCSH cs(m_msgQueueLock);
+        m_lstUserMsg.emplace_back(host, msg, func);
+    }
+    krkrsdl3::platform::Wake();
 }
 
 void tTVPApplication::FilterUserMessage(

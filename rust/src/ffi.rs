@@ -13,7 +13,9 @@ use std::thread;
 use crate::clock::{Clock, SystemClock};
 use crate::event::KrEngineEvent;
 use crate::scheduler::FLAG_MASK;
-use crate::session::{CONTINUE, ERR_INVALID, ERR_STALE, ERR_STOPPING, FAILURE, Session};
+use crate::session::{
+    CONTINUE, ERR_INVALID, ERR_STALE, ERR_STOPPING, FAILURE, Session, WakeFn,
+};
 
 pub const SESSION_ABI_VERSION: u32 = 2;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -390,6 +392,29 @@ pub extern "C" fn kr_session_quit(session: u64) {
     cleanup_if_destroyed(session, &state);
 }
 
+/// Owner-only wake callback registration. A null `waker` clears the callback;
+/// `context` is passed through unchanged. Stale/destroyed sessions report
+/// `SESSION_ERR_STALE`, non-owner calls `SESSION_ERR_OWNER` and success
+/// `SESSION_OK`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kr_session_set_waker(
+    session: u64,
+    waker: Option<WakeFn>,
+    context: *mut c_void,
+) -> i32 {
+    let state = match lookup_owner_session(session) {
+        Ok(state) => state,
+        Err(code) => return code,
+    };
+    let code = state.set_waker(waker, context);
+    cleanup_if_destroyed(session, &state);
+    if code == crate::session::SUCCESS {
+        SESSION_OK
+    } else {
+        SESSION_ERR_STALE
+    }
+}
+
 fn lookup_owner_session(session: u64) -> Result<Arc<Session>, i32> {
     let Some(state) = lookup_session(session) else {
         return Err(SESSION_ERR_STALE);
@@ -618,6 +643,7 @@ mod tests {
         handle_calls: AtomicU32,
         tick_calls: AtomicU32,
         destroy_calls: AtomicU32,
+        wake_calls: AtomicU32,
         last_text: Mutex<Vec<u8>>,
         handle_kinds: Mutex<Vec<u32>>,
         post_in_destroy: Mutex<Option<i32>>,
@@ -635,6 +661,7 @@ mod tests {
                 handle_calls: AtomicU32::new(0),
                 tick_calls: AtomicU32::new(0),
                 destroy_calls: AtomicU32::new(0),
+                wake_calls: AtomicU32::new(0),
                 last_text: Mutex::new(Vec::new()),
                 handle_kinds: Mutex::new(Vec::new()),
                 post_in_destroy: Mutex::new(None),
@@ -676,6 +703,11 @@ mod tests {
         ctx.handle_kinds.lock().unwrap().push(event.r#type as u32);
         *ctx.last_text.lock().unwrap() = event.text;
         CONTINUE
+    }
+
+    extern "C" fn test_wake(context: *mut c_void) {
+        let ctx = unsafe { &*(context as *const FfiCtx) };
+        ctx.wake_calls.fetch_add(1, Ordering::SeqCst);
     }
 
     unsafe extern "C" fn test_tick(context: *mut c_void) -> i32 {
@@ -975,10 +1007,22 @@ mod tests {
         assert_eq!(kr_session_is_owner(id), 1);
         assert_eq!(kr_session_stopping(id), 0);
         assert_eq!(kr_session_pending_quit(id), 0);
+        let ctx_ptr = Arc::as_ptr(&ctx) as *mut c_void;
+        let ctx_addr = ctx_ptr as usize;
+        assert_eq!(
+            kr_session_set_waker(id, Some(test_wake), ctx_ptr),
+            SESSION_OK
+        );
+        assert_eq!(
+            kr_session_set_waker(id.wrapping_add(1), Some(test_wake), ctx_ptr),
+            SESSION_ERR_STALE
+        );
 
         // Non-owner calls are rejected; non-owner posts copy text immediately.
         let worker = thread::spawn(move || {
             let owner = kr_session_is_owner(id);
+            let set_waker =
+                kr_session_set_waker(id, Some(test_wake), ctx_addr as *mut c_void);
             let start = kr_session_start(id, 0, std::ptr::null());
             let tick = kr_session_tick(id);
             let close = EngineEvent::new(EventType::Close);
@@ -1001,6 +1045,7 @@ mod tests {
             let sched_advance = kr_sched_note_advance(id, 1);
             (
                 owner,
+                set_waker,
                 start,
                 tick,
                 owner_event,
@@ -1013,6 +1058,7 @@ mod tests {
         });
         let (
             owner,
+            set_waker,
             start,
             tick,
             owner_event,
@@ -1023,6 +1069,7 @@ mod tests {
             sched_advance,
         ) = worker.join().unwrap();
         assert_eq!(owner, 0);
+        assert_eq!(set_waker, SESSION_ERR_OWNER);
         assert_eq!(start, FAILURE);
         assert_eq!(tick, FAILURE);
         assert_eq!(owner_event, FAILURE);
@@ -1031,6 +1078,7 @@ mod tests {
         assert_eq!(sched_stats, SESSION_ERR_OWNER);
         assert_eq!(sched_wait, SESSION_ERR_OWNER);
         assert_eq!(sched_advance, SESSION_ERR_OWNER);
+        assert_eq!(ctx.wake_calls.load(Ordering::SeqCst), 1);
 
         // Invalid post/event inputs are reported without crashing.
         let mut bad_event = EngineEvent::new(EventType::PointerMove).to_raw();
@@ -1325,10 +1373,14 @@ mod tests {
         assert_eq!(kr_sched_get_stats(id, &mut stats), SESSION_OK);
         assert_eq!(stats.rounds, 6);
 
-        // Stop and duplicate stop; posts are rejected once stopping.
-        assert_eq!(kr_session_request_stop(id), SESSION_OK);
+        // Stop and duplicate stop; posts are rejected once stopping. The first
+        // stop runs on a worker so its waker call crosses threads.
+        let wake_before_stop = ctx.wake_calls.load(Ordering::SeqCst);
+        let stop_worker = thread::spawn(move || kr_session_request_stop(id));
+        assert_eq!(stop_worker.join().unwrap(), SESSION_OK);
         assert_eq!(kr_sched_next_wait_ms(id), 0);
         assert_eq!(kr_session_request_stop(id), SESSION_OK);
+        assert_eq!(ctx.wake_calls.load(Ordering::SeqCst), wake_before_stop + 1);
         assert_eq!(kr_session_stopping(id), 1);
         assert_eq!(kr_session_post(id, &bad_event), SESSION_ERR_INVALID);
         let valid = direct.to_raw();
@@ -1340,6 +1392,7 @@ mod tests {
         // A worker may quit repeatedly, but it only requests stop; destroy stays
         // on the owner thread and the session remains registered.
         let owner = thread::current().id();
+        let wake_before_worker_quit = ctx.wake_calls.load(Ordering::SeqCst);
         let (worker_id, worker_post, worker_request_stop, worker_owner_event) =
             thread::spawn(move || {
                 kr_session_quit(id);
@@ -1356,6 +1409,7 @@ mod tests {
         assert_eq!(worker_post, SESSION_ERR_STOPPING);
         assert_eq!(worker_request_stop, SESSION_OK);
         assert_eq!(worker_owner_event, FAILURE);
+        assert!(ctx.wake_calls.load(Ordering::SeqCst) > wake_before_worker_quit);
         assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
         assert_eq!(ctx.destroy_thread(), None);
         assert_eq!(kr_session_stopping(id), 1);
@@ -1375,9 +1429,20 @@ mod tests {
         assert_eq!(ctx.tick_in_destroy.lock().unwrap().unwrap(), FAILURE);
         assert_eq!(ctx.stopping_in_destroy.lock().unwrap().unwrap(), 1);
         assert_eq!(ctx.pending_in_destroy.lock().unwrap().unwrap(), 0);
+        let wake_after_destroy = ctx.wake_calls.load(Ordering::SeqCst);
         kr_session_quit(id);
         kr_session_quit(id.wrapping_add(1));
         assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.wake_calls.load(Ordering::SeqCst), wake_after_destroy);
+        assert_eq!(
+            kr_session_set_waker(id, Some(test_wake), ctx_ptr),
+            SESSION_ERR_STALE
+        );
+        assert_eq!(
+            kr_session_set_waker(id.wrapping_add(1), None, std::ptr::null_mut()),
+            SESSION_ERR_STALE
+        );
+        assert_eq!(ctx.wake_calls.load(Ordering::SeqCst), wake_after_destroy);
         assert_eq!(kr_session_post(id, &valid), SESSION_ERR_STALE);
         assert_eq!(kr_session_post(id, std::ptr::null()), SESSION_ERR_INVALID);
         assert_eq!(kr_session_owner_event(id, &valid), FAILURE);

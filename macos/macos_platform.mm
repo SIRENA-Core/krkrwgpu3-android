@@ -48,6 +48,7 @@ std::string g_title = "TVP Engine";
 bool g_fullscreen = false;
 uint64_t g_outputGeneration = 1;
 std::atomic<uint64_t> g_session{0};
+std::atomic<uint64_t> g_wakeSequence{0};
 bool g_quitPosted = false;
 
 uint64_t NowMs()
@@ -668,16 +669,37 @@ namespace krkrsdl3
 {
 namespace platform
 {
-void InitializePump() {}
-void ShutdownPump() {}
-int PollEvent(EngineEvent&) { return 0; }
-int WaitEvent(EngineEvent&, int timeoutMs)
+void InitializePump()
 {
-    if (timeoutMs > 0)
-        SDL_Delay(static_cast<Uint32>(std::min(timeoutMs, 16)));
+    g_wakeSequence.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void ShutdownPump()
+{
+    g_wakeSequence.fetch_add(1, std::memory_order_acq_rel);
+}
+
+int PollEvent(EngineEvent&) { return 0; }
+
+int WaitEvent(EngineEvent&, int timeoutMs, uint64_t seenSequence)
+{
+    if (timeoutMs <= 0 || g_wakeSequence.load(std::memory_order_acquire) != seenSequence)
+        return 0;
+    SDL_Delay(static_cast<Uint32>(std::min(timeoutMs, 16)));
     return 0;
 }
-void Wake() {}
+
+uint64_t WakeSequence()
+{
+    return g_wakeSequence.load(std::memory_order_acquire);
+}
+
+void Wake()
+{
+    // The macOS main loop still uses bounded SDL_WaitEventTimeout; Wake records
+    // the notification in the sequence without pushing a new SDL event type.
+    g_wakeSequence.fetch_add(1, std::memory_order_acq_rel);
+}
 bool QuitPending() { return false; }
 uint64_t NowNs()
 {

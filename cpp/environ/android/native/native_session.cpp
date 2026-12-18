@@ -29,6 +29,11 @@ namespace
 std::atomic<uint64_t> g_session{0};
 int g_stateTag = 0;
 
+extern "C" void SessionWake(void*) noexcept
+{
+    krkrsdl3::platform::Wake();
+}
+
 template <typename Callback>
 krkrsdl3::EngineResult Guard(Callback callback) noexcept
 {
@@ -154,10 +159,13 @@ void RunNativeEngine(uint64_t generation, std::vector<std::string> args)
         return;
     }
     g_session.store(id);
+    if (kr_session_set_waker(id, SessionWake, nullptr) != KR_SESSION_OK)
+        krkrsdl3::native::LogInfo("Native host failed to bind session waker");
     if (!IsGenerationActive(generation))
         kr_session_request_stop(id);
     krkrsdl3::EngineResult result =
         static_cast<krkrsdl3::EngineResult>(kr_session_start(id, argc, argv.data()));
+    uint64_t seen = krkrsdl3::platform::WakeSequence();
     while (result == krkrsdl3::EngineResult::Continue)
     {
         result = krkrsdl3::HostTick();
@@ -171,7 +179,8 @@ void RunNativeEngine(uint64_t generation, std::vector<std::string> args)
         if (krkrsdl3::SessionStopping())
             waitMs = 0;
         krkrsdl3::EngineEvent ignored;
-        krkrsdl3::platform::WaitEvent(ignored, waitMs);
+        krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
+        seen = krkrsdl3::platform::WakeSequence();
     }
     krkrsdl3::RequestSessionStop();
     // Owner-thread teardown; a non-owner quit only requests stop.

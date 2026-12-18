@@ -26,6 +26,18 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../session/file_contract.cpp")
     target_compile_options(file_contract PRIVATE -UNDEBUG)
     target_link_libraries(file_contract PRIVATE krkrsdl3)
+    if(KR_NATIVE_HOST)
+        add_executable(pump_contract EXCLUDE_FROM_ALL
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../nativehost/pump_contract.cpp"
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/environ/android/native/native_pump.cpp")
+        target_include_directories(pump_contract PRIVATE
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cpp/environ")
+        if(KR_WGPU_ACTIVE)
+            target_link_libraries(pump_contract PRIVATE kr_presenter android log dl)
+        else()
+            target_link_libraries(pump_contract PRIVATE kr_runtime log dl)
+        endif()
+    endif()
 endfunction()
 
 cmake_language(DEFER CALL add_render_contracts)

@@ -235,7 +235,10 @@ arm64 构建生效）。Rust `scheduler.rs` 独立决定每轮推进、等待、
 码），结构均带 `size` 且 32/64 位偏移一致。`cpp/environ/common/PlatformPump.h`
 定义不暴露 SDL 类型的 poll/wait/wake/quit-peek/单调时钟接口，`sdl3/sdl3_pump.cpp`
 用 `SDL_PollEvent`、`SDL_WaitEventTimeout` 和注册的 SDL 用户事件实现跨线程唤醒，
-并过滤 TERMINATING（调用 `RequestSessionStop`）。`HostTick`/`HostEvent` 统一
+并过滤 TERMINATING（调用 `RequestSessionStop`）。`WakeSequence()` 返回
+Wake/InitializePump/ShutdownPump 递增的泵通知序号，`WaitEvent(event, timeoutMs,
+seenSequence)` 在等待前复查序号：变化时立即返回 0（避免检查到休眠之间丢失唤醒），
+否则保持 16 ms 有界等待。`HostTick`/`HostEvent` 统一
 `SDL_App*` 回调、`StartEngine` 首次迭代、`TVPDrawSceneOnce` 和 Rust 主动循环的
 入口；`CancelDialogWait` 通过平台泵检查待处理 QUIT。
 

@@ -396,6 +396,7 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
     {
         // The Surface may be offered before or after engine start. Prepare(true)
         // waits up to two seconds and WakeStartupWait() interrupts it on stop.
+        uint64_t seen = krkrsdl3::platform::WakeSequence();
         for (;;)
         {
             if (wg::Prepare(true))
@@ -415,7 +416,8 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
                 break;
             }
             krkrsdl3::EngineEvent ignored;
-            krkrsdl3::platform::WaitEvent(ignored, 16);
+            krkrsdl3::platform::WaitEvent(ignored, 16, seen);
+            seen = krkrsdl3::platform::WakeSequence();
         }
         if (SessionStopping())
             return EngineResult::Success;
@@ -431,6 +433,7 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
         // wgpu swapchain has been closed.
         if (!krhost::CallJavaRequestSoftwareOutput(krhost::CurrentGeneration()))
             krkrsdl3::native::LogWarn("Failed to request software output surface");
+        uint64_t seen = krkrsdl3::platform::WakeSequence();
         for (;;)
         {
             if (krkrsdl3::software::Prepare(true))
@@ -438,7 +441,8 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
             if (SessionStopping())
                 return EngineResult::Success;
             krkrsdl3::EngineEvent ignored;
-            krkrsdl3::platform::WaitEvent(ignored, 16);
+            krkrsdl3::platform::WaitEvent(ignored, 16, seen);
+            seen = krkrsdl3::platform::WakeSequence();
         }
         if (SessionStopping())
             return EngineResult::Success;

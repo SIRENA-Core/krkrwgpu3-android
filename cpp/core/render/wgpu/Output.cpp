@@ -1,4 +1,5 @@
 #include "Output.h"
+#include "common/PlatformPump.h"
 #include <android/native_window_jni.h>
 #include <chrono>
 #include <condition_variable>
@@ -86,15 +87,20 @@ Java_org_tvp_wgpu_EngineOutput_offer(JNIEnv* env, jclass, jlong id, jobject surf
         pending.swap(next);
     }
     ready.notify_one();
+    krkrsdl3::platform::Wake();
     return true;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_EngineOutput_withdraw(JNIEnv*, jclass, jlong id)
 {
     std::shared_ptr<Window> old;
-    std::lock_guard<std::mutex> guard(mutex);
-    if (pending && pending->id == static_cast<uint64_t>(id))
-        old.swap(pending);
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (pending && pending->id == static_cast<uint64_t>(id))
+            old.swap(pending);
+    }
+    if (old)
+        krkrsdl3::platform::Wake();
 }
 
 bool HasDisplayedSurface()

@@ -170,6 +170,13 @@ Session session;
 uint64_t g_session = 0;
 int g_stateTag = 0;
 
+#if defined(KR_RUST_LOOP)
+extern "C" void SessionWake(void*) noexcept
+{
+    krkrsdl3::platform::Wake();
+}
+#endif
+
 template <typename Callback>
 krkrsdl3::EngineResult Guard(Callback callback) noexcept
 {
@@ -532,8 +539,11 @@ int main(int argc, char** argv)
     if (!id)
         return 1;
     g_session = id;
+    if (kr_session_set_waker(id, SessionWake, nullptr) != KR_SESSION_OK)
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Failed to bind session waker");
     krkrsdl3::EngineResult result = static_cast<krkrsdl3::EngineResult>(
         kr_session_start(g_session, argc, static_cast<char* const*>(argv)));
+    uint64_t seen = krkrsdl3::platform::WakeSequence();
     while (result == krkrsdl3::EngineResult::Continue)
     {
         krkrsdl3::EngineEvent event;
@@ -559,7 +569,8 @@ int main(int argc, char** argv)
             waitMs = 16;
         if (krkrsdl3::SessionStopping())
             waitMs = 0;
-        const int waited = krkrsdl3::platform::WaitEvent(event, waitMs);
+        const int waited = krkrsdl3::platform::WaitEvent(event, waitMs, seen);
+        seen = krkrsdl3::platform::WakeSequence();
         if (waited > 0)
         {
             result = HandleLoopEvent(event);

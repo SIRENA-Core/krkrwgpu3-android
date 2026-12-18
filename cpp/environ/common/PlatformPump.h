@@ -18,12 +18,21 @@ int PollEvent(EngineEvent& event);
 
 // WaitEvent first processes queued events, then blocks for up to `timeoutMs`
 // milliseconds. Internal Wake calls interrupt the wait without producing an
-// EngineEvent (the loop re-evaluates its decision and stop state). Platform
-// events are polled by the caller at wake/timeout; the SDL adapter uses a
-// bounded internal wake wait because SDL_WaitEventTimeout(1 ms) busy-polls on
-// Android. Returns 1 for an event, 0 for wake/timeout and a negative value on
-// failure.
-int WaitEvent(EngineEvent& event, int timeoutMs);
+// EngineEvent (the loop re-evaluates its decision and stop state). Callers
+// should sample WakeSequence() before computing a wait plan or processing
+// events and pass it as `seenSequence`: if the sequence has already changed,
+// WaitEvent returns 0 immediately without sleeping so a wake that arrived
+// between planning and waiting is never lost. Otherwise it waits on the wake
+// condition until the sequence changes or a bounded timeout (16 ms maximum)
+// expires. Platform events are polled by the caller at wake/timeout; the SDL
+// adapter uses a bounded internal wake wait because SDL_WaitEventTimeout(1 ms)
+// busy-polls on Android. Returns 1 for an event, 0 for wake/timeout (including
+// timeoutMs <= 0) and a negative value on failure.
+int WaitEvent(EngineEvent& event, int timeoutMs, uint64_t seenSequence);
+
+// Current pump notification sequence. Every Wake, InitializePump and
+// ShutdownPump call increments it under the pump lock.
+uint64_t WakeSequence();
 
 // Thread-safe wakeup that interrupts WaitEvent on the pump owner thread.
 void Wake();

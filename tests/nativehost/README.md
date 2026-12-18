@@ -77,6 +77,26 @@ ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
 目录，不访问游戏资产。
 
+### 平台泵等待契约 pump_contract
+
+`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 下生成独立目标 `pump_contract`，
+直接编译真实 `cpp/environ/android/native/native_pump.cpp` 并链接 `kr_presenter`
+（C 组）或 `kr_runtime`（D 组），不依赖 SDL/JNI/`libkrkrsdl3.so`。测试覆盖
+`WakeSequence()` 与带 `seenSequence` 的 `WaitEvent`：Rust 会话 waker 驱动的触摸
+PointerDown、EnterForeground 恢复、定时器/用户消息 `Wake` 与 `request_stop` 停止
+唤醒（均在 owner 取样计划后由屏障注入并断言不靠 200 ms 超时返回）、有界夹取与
+零超时、过期序号虚假唤醒、唤醒后仍保持有界睡眠，以及 40 轮等待中唤醒延迟统计。
+
+```sh
+cmake --build "$BUILD_C" --target pump_contract
+adb shell "mkdir -p /data/local/tmp/pump_contract"
+adb push "$BUILD_C/pump_contract" /data/local/tmp/pump_contract/
+adb shell "cd /data/local/tmp/pump_contract && chmod 755 pump_contract && ./pump_contract"
+```
+
+退出码 0 并打印 `pump_contract: PASS ...` 与延迟统计行；D 组（`KR_ENABLE_WGPU=OFF`）
+同样从对应构建目录取 `pump_contract` 运行。
+
 ## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c/S5d 公共服务，S6 AAudio 音频）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用

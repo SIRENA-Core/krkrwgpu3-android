@@ -1997,3 +1997,83 @@ S10 阶段在本仓库范围内完成并单独提交。
   编译通过；Android A/B 分支未改行为）；macOS 仅调用处注释变化，`krkrsdl3_macos`
   增量编译链接通过（17,217,472 B），未重跑完整 G2 回归。回退：撤回本项会话/契约/
   测试改动，恢复旧库与旧测试宿主 APK，不混装。
+
+## 2026-12-19 · 收尾 03 消除检查到休眠之间的唤醒竞态
+
+结论：完成。平台泵以 `WakeSequence()` + 带 `seenSequence` 的 `WaitEvent` 统一通知
+序号与等待前复查；各主循环在取样/计划前取得序号并在等待后更新，事件在「计划后、
+真正等待前」到达时不再睡满 16 ms 周期；Java 输入/窗口、surface offer/withdraw、
+C++ 用户消息/定时器与 Rust 会话唤醒源全部接入，保留 16 ms 有界等待。
+
+- 基线 `93d9f1f`。改动：
+  - `cpp/environ/common/PlatformPump.h` 新增 `uint64_t WakeSequence()`；`WaitEvent`
+    改为 `WaitEvent(event, timeoutMs, seenSequence)`。`native_pump.cpp`、
+    `sdl3_pump.cpp`、`macos/macos_platform.mm` 同步实现：Wake/InitializePump/
+    ShutdownPump 递增序号；等待前若序号已变或 timeout<=0 立即返回 0，否则条件变量
+    等待序号变化或有界超时（≤16 ms）。macOS 主循环仍用有界 SDL_WaitEventTimeout，
+    `Wake()` 只记录序号（不推新 SDL 事件）。
+  - 循环：`native_session.cpp` `RunNativeEngine`、`EngineSession.cpp` `KR_RUST_LOOP`
+    `main`、`native_entry.cpp` 两处启动等待均先取样 `seen`（首轮循环前），
+    `WaitEvent(..., seen)` 返回后更新 `seen = WakeSequence()`。
+  - Rust 会话 waker：`rust/src/session.rs` 增加 `WakeFn`/`Waker` 与
+    `Session::set_waker`，`post` 成功、`request_stop` 首次进入 stopping、`quit`
+    记录销毁请求后均在释放 state 锁后调用 waker；`finish` 销毁时清空 waker 不再
+    调用。`ffi.rs` 导出 owner-only `kr_session_set_waker`（stale→`ERR_STALE`、
+    非 owner→`ERR_OWNER`、null 清除、成功→`OK`），`RustBridge.h` 同步声明与契约
+    （ABI/布局不变）。`native_session.cpp` 与 `EngineSession.cpp` loop 分支安装
+    `SessionWake` thunk 调 `platform::Wake()`。
+  - 其他唤醒源：`TVPApplication::PostUserMessage` 入队后（释放队列锁）调用
+    `platform::Wake()`（定时器/图片加载等后台 C++ 用户消息）；`wgpu/Output.cpp`
+    `EngineOutput_offer/withdraw` 与 `android/software_output.cpp`
+    `SoftwareOutput_offer/withdraw` 在状态变化后调用 `Wake()`；`PostEngineEvent`/
+    `RequestSessionStop`/`UpdateSurface` 原 Wake 保留（重复唤醒允许）。
+  - 测试：Rust 新增 waker 测试（worker post/request_stop/quit 锁外调用并可重入
+    查询/post、清除与销毁后不调用）；FFI 生命周期测试补 owner-only/清除/销毁后
+    不触发与唤醒计数。新增 `tests/nativehost/pump_contract.cpp` 与
+    `tests/render/contracts.cmake` 的 `pump_contract` 目标（真实
+    `native_pump.cpp` + Rust 会话 FFI，不依赖 SDL/JNI），同步更新
+    `tests/nativehost/README.md` 与 `tests/render/README.md`。
+- 静态检查：`cargo test --features scheduler --locked` 54 项通过；`cargo +stable
+  clippy --features scheduler --locked -- -D warnings` 通过；`git diff --check` 通过。
+  `cargo +stable fmt --check` 对既有未改文件仍有基线差异，未改无关格式。
+- 构建与身份（增量，Release arm64-v8a）：C `libkrkrsdl3.so` 32,558,840 B / Build ID
+  `1346f94fd6f9f6f83e9ed1f6a3361a8cea65b57b` / SHA-256
+  `9f2508789dc29577523ea6449534cf1a613e076c5e0e48555a5364ebb1bb63c1`；C
+  `pump_contract` 7,350,480 B、`rust_contract` 7,481,504 B；B `libkrkrsdl3.so`
+  32,558,712 B / Build ID `45915c6f4de6d5e5537584c6e8851c5312a97343` / SHA-256
+  `3460e99e7d5443d03f44f762efbf02d9c84181f4f74a38f2098ec1c25a9ed9b9`；D
+  `libkrkrsdl3.so` 28,760,136 B / Build ID
+  `5ea9510a35ecf14e86c488e576fc97c62035ae98` / SHA-256
+  `70dd604b871ab2a80b7d63599241b68b27a53fd29cdec8dce7c21d1af5688df4`；D
+  `pump_contract` 7,350,448 B；`krkrsdl3_macos` 增量编译链接通过。C 测试宿主
+  `NativeHost-debug.apk` 33,143,936 B / SHA-256
+  `6ba62f80c789593b9855b2a9b61953d9d0b77719401d94658582346884b64861`（仅测试宿主，
+  包含 02+03 改动）。
+- 真机（TB375FC，Android 16，arm64）：
+  - C `pump_contract` rc=0：`touch=0us resume=0us timer=0us stop=1us
+    clamp100=16151us zero=0us stale=0us bounded25=16163us fresh30=17964us`；40 轮
+    等待中唤醒延迟 min=1208 / avg=2842.7 / max=5040 us；`spurious_wakes=1`
+    （过期序号立即返回，新序号仍睡有界片）；四类屏障注入（触摸 `kr_session_post`、
+    恢复 EnterForeground、`platform::Wake` 定时器/用户消息、`kr_session_request_stop`
+    waker）均在取样计划后注入并立即返回（不靠 200 ms 超时），停止后 tick 返回
+    SUCCESS、owner quit 销毁一次。D `pump_contract` rc=0：touch/resume/timer/stop
+    0/0/0/0us、clamp100=16261us、zero=1us、stale=0us、bounded25=16256us、
+    fresh30=16276us，延迟 min=1232 / avg=2906.9 / max=5614 us。
+  - C `rust_contract` rc=0（02 契约回归）；部署最新 C 库测试宿主后在全新安装状态
+    重跑 `tests/nativehost/check.py --isolated` 11 项全过（含 home-resume、
+    modal-destroy、dialog-destroy、delayed-surface）；`tests/session/audio.py
+    --isolated --native-host` 通过（3 路 open/close、reset 代际、无错误）。
+  - 静态 CPU 与退出：C 宿主静态场景（无 Timer）10.09 s 采样 15 ticks = **1.49%**，
+    日志含 `KR wgpu ready: Vulkan`/`generation 1`/`Startup script ended.` 各一次；
+    B 会话宿主新库（`SessionTest-debug.apk`）`baseline_metrics.py --isolated --only
+    static,exit --static-seconds 5 --exit-runs 2`：静态 CPU **2.94%**、线程 38、
+    PSS 247.90 MB；退出中位 onPause→quit **39.5 ms**、quit→main 返回 1.0 ms、
+    onPause→main 返回 40.5 ms、onPause→onDestroy 649.0 ms。后台/模态等待退出见
+    modal-destroy/dialog-destroy 与 A/B 既有 scheduler 路径（未重复 scheduler.py）。
+- 复核补充（02）：`tests/nativehost/check.py` 仅在测试包未安装时安装 APK；02 期间
+  机器上残留旧包可能复用旧库，故在 03 卸载后全新安装 C 新库 APK 重跑 11 项与
+  audio.py，覆盖 02 会话与 03 等待改动。
+- 未覆盖与风险：macOS 主循环仍用有界 SDL_WaitEventTimeout，未接入平台等待序号与
+  waker 即时唤醒（`Wake` 只记序号；属第二平台既有行为，未在 macOS 做延迟测量）；
+  A/B 真机未重跑 scheduler.py 全部用例（仅 B 编译、静态/退出测量与 C 原生路径
+  完整验证）；未做长稳/多设备。回退：撤回本项改动恢复旧库/旧工具，不混装。
