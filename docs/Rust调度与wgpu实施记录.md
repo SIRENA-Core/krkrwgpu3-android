@@ -2270,8 +2270,25 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 自查：README 40 个、AGENTS 7 个相对链接全部存在；`git diff --check` 通过；
   文档命令与 `.github/workflows/native-runtime.yml`、`script/package-native.sh`、
   `script/check-native.py`、`tests/nativehost/README.md`、`macos/README.md` 一致。
-- 验收复跑：按 README 在独立新目录（干净源码快照）复跑 C 组 configure/build/
-  package/APK/check/guards 的结果待后续记录补充。
+- 验收复跑：在独立干净 clone（`git clone` 到
+  `/Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/readme-clone`，HEAD `ad262d5`，
+  `CUBISM_CORE_ROOT` 指向本机已授权副本）按 README 原样执行 C 组 configure
+  （Release/arm64-v8a/android-28/flag 与工作流一致）、`cmake --build build-c
+  --target krkrsdl3 rust_contract pump_contract audio_contract`、`package-native.sh
+  build-c dist-c`、同库构建 `NativeHost-debug.apk`、`check-native.py --build
+  build-c --dist dist-c --apk ... --map build-c/libkrkrsdl3.map --expect-wgpu on`
+  与 `test-native-guards.sh` 全部通过：dist `libkrkrsdl3.so` 32,564,072 B / Build ID
+  `a47faab4c4e1adcee5a801bf2a36752b76411131` / SHA-256
+  `6ca4681ac0e84418879e22a376f6754659b55c714e33e67c686bd92f9284ca39`；checker
+  PASS cmake/config（USE_SDL3=OFF、wgpu ON、rust ON）、vcpkg 24 包无 SDL、
+  compile_commands 318 项、build/link 1 块、link map 32,729,031 B、dist（8 NEEDED、
+  SHA/runtime 标记）、apk（4 dex/2 assets）与 `--dist-only` 复核；guards 拒绝
+  extra-file/old-sdl-library/wrong-hash/checksum-extra-entry/wrong-abi/
+  missing-runtime-marker/symlink 7 类并打印 `native package guard checks passed`。
+  另注：无 `.git` 的 `git archive` 快照执行 `package-native.sh` 会因无法解析 git
+  HEAD 失败（`error: cannot resolve git HEAD`），应使用带 `.git` 的 clone/工作区
+  （CI checkout 满足）。
 - 未覆盖/后续关注：`cpp/cmake_main.txt` 少量历史注释与 `tests/render/README.md`
   旧 A/B 口径未逐条改写（不影响当前单库/双库区分）；CMake option help 文本与
-  SDK Gradle 的 wgpu 参数后续可一并校准。
+  SDK Gradle 的 wgpu 参数后续可一并校准；README C 组命令未重复执行 legacy A/B
+  Gradle AAR 与 macOS 构建（macOS 构建在 09/既有 S9 覆盖）。
