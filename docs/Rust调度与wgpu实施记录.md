@@ -1423,3 +1423,86 @@ A/B 不再引用 `SDL_GetAndroidJNIEnv` 或 SDL 对话框，`sdl3_dialog.cpp` �
   （按 `iTVPSoundBuffer` 语义评估 CPAL/Oboe/AAudio/miniaudio 后选型，回调预分配缓冲、
   欠载计数、先停数据后释放设备，覆盖 BGM/语音/音效并发、暂停/恢复/跳转/结束/退出
   与延迟欠载记录）。
+
+## 2026-12-18 · S6 独立音频输出（AAudio）
+
+结论：A/B/C 三组音频输出统一改为 `cpp/environ/android/audio_aaudio.cpp`（无 SDL、
+运行期 `dlopen("libaaudio.so")`），删除 `sdl3/sdl3_audio.cpp` 与 `native/native_audio.cpp`
+静默桩；`sdl3_entry.cpp` 只保留 `SDL_INIT_VIDEO`，不再初始化 SDL 音频。三组并发
+音频、暂停/恢复、跳转、自然结束、停止释放与退出真机通过，既有 wgpu/startup/dialogs/
+scheduler/原生宿主 11 项回归通过。S6 阶段完成。
+
+- 基线 `50e049d`。选型比较（完整表见 `tests/session/README.md` S6 小节）：
+  CPAL（新增 Rust crates/锁文件/许可与跨语言回调所有权，不采用）、Oboe（新增 C++
+  prefab/Gradle 依赖与打包维护，不采用）、miniaudio（vendored 第三方源码/许可并重复
+  封装 AAudio，不采用）、AAudio（NDK API 26+ 系统库，仅包含头文件取类型/枚举，
+  运行期 `dlopen`/`dlsym` 单例函数表不卸载，`libkrkrsdl3.so` 无 `DT_NEEDED
+  libaaudio.so`，可加载性保留 API<26；无第三方依赖，直接控制回调/延迟/欠载/流生命
+  周期，多流由系统混音；**采用**）。
+- 实现：每个 `iTVPSoundBuffer` 独立打开 OUTPUT/SHARED/`AAUDIO_FORMAT_PCM_I16` 流，
+  源采样率优先、低延迟失败按 `low_latency→none→48000` 记录 `AAudio open retry`/`rate
+  fallback` 并用线性重采样；1/2 声道、8/16/32 位（含浮点）经 `TVPConvertPCMTo16bits`
+  转 S16；每实例预分配 `max(256 KiB, bufcount*8 KiB)` 环形缓冲，`AppendBuffer` 满则整体
+  拒绝，回调仅短锁复制、音量/双声道 pan、欠载补零并统计 `_underruns`/`_underrunFrames`；
+  `GetCurrentPlaySamples` 返回自 Reset 起累计已消费源帧（`_consumedStreamFrames` 与
+  `_positionStreamFrames` 分离，重采样按源/流速率换算），`GetLatencySamples/Seconds`
+  为 `bufferSizeInFrames+framesPerBurst`；`Stop`/`Reset` 清空队列并递增 `AAudio reset
+  gen=`。暂停/恢复为回调层软件状态（`_playing` 原子标记，保持 AAudio 流 `STARTED`，
+  暂停时回调输出静音不消费队列/不推进位置，恢复只置位不再调用 `requestStart`）；
+  析构先置 `closing` 使回调填零并返回 `AAUDIO_CALLBACK_RESULT_STOP`，记录
+  `closingObserved` 后等回调退场（上限 400 ms，超时记录 `AAudio release wait
+  timeout state=<n> callbackActive=<n>`）再直接 `AAudioStream_close`，不调用
+  `requestPause`/`requestStop`/`requestFlush`。稳定日志 `AAudio init/open/open
+  failed/open retry/rate fallback/reset gen/error/close submitted= played= underruns=
+  underrunFrames= latencyMs=/unavailable`（标签 `KRSDL3`）。
+- 修复过程：初版直接调用 `requestPause` 时本机流停留在 `PAUSING`（枚举 5），恢复
+  `requestStart` 返回 `-885 AAUDIO_ERROR_TIMEOUT`、位置冻结，析构 `requestStop` 停留
+  `STOPPING`（枚举 9）超时；改为软件暂停并让回调 STOP 关闭流后全部消失。测试脚本
+  原以打开前为计时零点且短音 0.8 s/0.6 s，首帧初始化使首个 Timer 回调延后约 500 ms，
+  tone3 恰在 0.5 s L1 环回绕边界采样到 0；改为三次 `play()` 后计时、音效延长到
+  1.4 s/1.2 s、阶段阈值 300/700/1000/1300/1800/2050/2450/2650/2800 ms，并修正
+  单分组正则匹配类型（`["true"]`/`["false"]`）。
+- 构建与身份（Release arm64 重建；A/B `SDL_` 未定义符号均 53，C 0；C `DT_NEEDED`
+  无 `libSDL3.so`/`libaaudio.so`；SDL3 仍为 `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`
+  / Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,526,728 | `2013a55779cd3e2e26c6c33cfafcc1f7e82eb450` | `059e7c76151f0386d029f6158bf4402ac7e0692067260b3400dd5e6f3603c860` |
+| B | 32,548,920 | `b95885341ebea555af822ebee060f13a471fadb5` | `ab9020fd465d384cee51b370e38c383258462858ee6de01ac4e673acef727386` |
+| C | 32,544,312 | `fbd0802e3f4a145015b3cc596cd88130d34dbeb4` | `9ccc3530b67682d23a5df07493484a551ed8a7dc11f63a6a74e8e274cb93be8e` |
+
+  A/B 经 `script/package-tyn.sh` 重新打包，`SessionTest-A/B.apk` 与 `NativeHost-debug.apk`
+  以最终库重建。新增 `tests/session/audio.py` 与 `tests/session/README.md` S6 说明、
+  `tests/nativehost/README.md` 音频说明；`git diff --check` 通过。
+- 真机（TB375FC，Android 16，arm64，API 36）：`python3 -B tests/session/audio.py
+  --isolated`（A/B）与 `--native-host`（C）各通过。三条流打开参数：44100/1ch
+  `bursts=472 bufferFrames=1418 mode=none`（自动重试降级）、48000/2ch 与 48000/1ch
+  均 `bursts=256 bufferFrames=2048 mode=low_latency`；估算延迟 42.86/48.00/48.00 ms
+  （min/avg/max 42.86/46.29/48.00 ms，`bufferSizeInFrames+framesPerBurst` 公式）。
+  最终轮关流汇总（submitted/played/underruns/underrunFrames）：
+  - A：126776/92469/0/0、67200/67200/3/640、57600/57600/6/1536，总计
+    251576/217269/9/2176；位置采样 tone1/2/3 `(544ms,23997)`/`(533ms,25600)`/
+    `(533ms,25600)`，暂停两采样均为 `(816ms,35992)`，恢复 `(1232ms,54366)`，
+    跳转 `(1501ms,66200)→(787ms,34736)`。
+  - B：126776/92131/0/0、67200/67200/2/384、57600/57600/3/768，总计
+    251576/216931/5/1152；位置 `(524,23128)`/`(528,25344)`/`(517,24832)`，暂停
+    `(800,35286)` 不变，恢复 `(1216,53632)`，跳转 `(1488,65627)→(783,34574)`。
+  - C：126776/92001/0/0、67200/67200/2/384、57600/57600/2/512，总计
+    251576/216801/4/896；位置 `(320,14118)`/`(330,15872)`/`(314,15104)`，暂停
+    `(800,35286)` 不变，恢复 `(1222,53899)`，跳转 `(1494,65894)→(783,34574)`。
+  三组均出现递增 `AAudio reset gen=`（打开/跳转/停止/释放），`A6-FREED`/`A6-DONE`/
+  `Startup script ended.`/`KRKRSDL3 quit successfully!` 各一次，无 `AAudio open
+  failed`/`unavailable`/`error=`/`release wait timeout`/FATAL/脚本错误。回归：
+  A `wgpu.py`/`startup.py`/`dialogs.py` 通过；B `wgpu.py`/`scheduler.py`（loop/resume/
+  background/modal）/`dialogs.py` 通过；C `tests/nativehost/check.py` 11 项全过
+  （均以最终库重建的宿主运行）。
+- 未执行与风险：耳机插拔/蓝牙路由切换、音频焦点（来电/他应用抢占）、视频音画同步
+  未在真机注入测量（无物理插拔/焦点注入条件，亦未做声学采集）；视频音频复用同一
+  `iTVPSoundBuffer` 但未跑视频同步脚本；`GetLatencySeconds` 为缓冲+burst 估算，未用
+  `AAudioStream_getTimestamp` 校准；API 26–28 未验证实际出声；未做长稳/句柄/内存
+  统计；单声道 pan 仅存储不改变输出（TJS pan 经 3D no-op 路径）。AAudio 低延迟模式
+  在设备上可能由系统降级（日志记录实际 mode），暂停/停止/析构未依赖异步状态跃迁。
+  失败回退：切回 `50e049d` 并配对重建该提交的宿主/库（旧 SDL 音频与 C 静默桩）。
+- 下阶段准入：S7 原生软件输出分离 CPU 合成与呈现，C 组 wgpu 失败回退/显式软件 D 组
+  验证颜色、方向、透明、黑边、触摸、恢复与退出。

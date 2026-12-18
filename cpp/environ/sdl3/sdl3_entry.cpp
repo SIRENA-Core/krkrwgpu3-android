@@ -721,8 +721,10 @@ krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
     if (!TVPParseArguments(argc, argv))
         return EngineResult::Failure;
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO))
-    { // for format converter
+    // Audio output is provided by the SDL-free AAudio backend
+    // (cpp/environ/android/audio_aaudio.cpp); SDL only needs video/events.
+    if (!SDL_Init(SDL_INIT_VIDEO))
+    {
         SDL_Log("Fail to initialize SDL.");
         return EngineResult::Failure;
     }

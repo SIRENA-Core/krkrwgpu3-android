@@ -26,11 +26,13 @@ cmake --build "$BUILD_C" --target krkrsdl3
 `android_core.cpp`、`android_host_ui.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、
 `sdl3_platform.cpp`、`sdl3_pump.cpp`、`sdl3_input.cpp`（`sdl3_dialog.cpp` 已由公共
 UI 层取代并删除），时间/日志/CPU/语言/显示/URL/线程/文件/UI 请求等平台服务由
-`cpp/environ/common/` 的公共实现提供（与 A/B 共用），音频仍以
-`cpp/environ/native/native_audio.cpp` 的无 SDL 实现提供；不
+`cpp/environ/common/` 的公共实现提供（与 A/B 共用），音频使用同一份无 SDL 的
+AAudio 后端 `cpp/environ/android/audio_aaudio.cpp`（运行期 `dlopen("libaaudio.so")`，
+不直接链接 libaaudio）；不
 `find_package`/链接 `SDL3::SDL3` 与 `SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so`
-无 `DT_NEEDED libSDL3.so`、无 SDL 头或 `SDL_*` 符号引用，也不导出
-`SDL_main`/`SDL_App*`。`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时
+无 `DT_NEEDED libSDL3.so`、无 `DT_NEEDED libaaudio.so`、无 SDL 头或 `SDL_*` 符号
+引用，也不导出 `SDL_main`/`SDL_App*`。`tests/render/contracts.cmake` 在
+`KR_NATIVE_HOST` 时
 跳过 `session_contract`；`file_contract` 不依赖 SDL，可从 `$BUILD_C` 构建并与
 `libkrkrsdl3.so` 一同运行（见 `tests/session/README.md` S5c）。
 
@@ -70,7 +72,7 @@ ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
 目录，不访问游戏资产。
 
-## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c/S5d 公共服务）
+## 无 SDL 依赖（S4 C 组，S5a/S5b/S5c/S5d 公共服务，S6 AAudio 音频）
 
 C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用
 `System.loadLibrary("krkrsdl3")`，`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 与
@@ -110,16 +112,46 @@ C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只�
   `std::condition_variable`/原子操作实现 `tTVPThread`、`tTVPThreadEvent`、
   `tTJSCriticalSection`（同线程重复加锁返回 false）、`tTVPCondition`、
   `tTJSSpinLock` 及线程任务/退出回调。
-- 音频：`native_audio.cpp` 为静默桩：`TVPInitDirectSound`/`TVPUninitDirectSound`
-  为 no-op，`TVPCreateSoundBuffer` 记录一次提示并返回 `nullptr`；真实音频留待 S6。
+- 音频：见下节 S6；原 `native_audio.cpp` 静默桩已删除，`cpp/environ/android/audio_aaudio.cpp`
+  为 A/B/C 共用的无 SDL、无 `libaaudio` 直接依赖实现。
 
-A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程/文件/UI 请求），仍
-分别保留 SDL 宿主（窗口/输入/音频/事件泵与 Java HostUiBridge）与原生宿主（UI 后端
+A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程/文件/UI 请求/音频），仍
+分别保留 SDL 宿主（窗口/输入/事件泵与 Java HostUiBridge）与原生宿主（UI 后端
 与 `native_jni`）。S5d 已完成 UI 与 JNI 迁移：公共 `HostUi`/`HostUiRequests` 统一
 请求编号、单次完成与取消；C 组 `native_ui.cpp` 收敛为原生宿主后端；A/B 的
 `android_core.cpp` 去掉 SDL 头、`SDL_GetAndroidJNIEnv` 与 UI/对话框函数，
 `sdl3_dialog.cpp` 已删除，改由 `android_host_ui.cpp` 经 Java `HostUiBridge` 转发并
-提供强 `kr_platform_open_url`。S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
+提供强 `kr_platform_open_url`。S6 已以 AAudio 替换真实音频，S8 清理 vcpkg 与剩余
+SDL 依赖（C 组音频无 SDL 残留）。
+
+## 音频（S6 AAudio）
+
+C 组音频由 `cpp/environ/android/audio_aaudio.cpp` 提供，与 A/B 共用同一份源码：
+包含 `<aaudio/AAudio.h>` 只取类型/枚举，运行期 `dlopen("libaaudio.so", RTLD_NOW |
+RTLD_LOCAL)` + `dlsym` 解析 `AAudio_*` 函数表并保持单例不卸载，因此
+`libkrkrsdl3.so` 无 `DT_NEEDED libaaudio.so`，在 API<26 上仍可加载；缺少库时
+`TVPCreateSoundBuffer` 记录 `AAudio open failed: AAudio unavailable: ...
+(requires Android 8.0 / API 26)` 并返回 `nullptr`。最低支持为 Android 8.0/API 26，
+本宿主验证范围仍为 API 29+ arm64。每个 `iTVPSoundBuffer` 独立持有一个
+OUTPUT/SHARED/`AAUDIO_FORMAT_PCM_I16`、优先低延迟（失败降级 `none` 并记录）的
+AAudio 流，源格式 1/2 声道、8/16/32 位（含 32 位浮点）经 S16 转换写入预分配环形
+缓冲（≥256 KiB），回调只做短临界区复制、音量/双声道 pan、欠载补零计数；暂停为
+软件状态（保持 AAudio 流 `STARTED`，回调输出静音且不推进位置），停止/跳转清空
+队列并递增 seek 代际，析构置 `closing` 让回调返回 STOP 并等待回调退场（有界
+400 ms）后直接关闭流。日志标签 `KRSDL3` 的输出与字段语义见
+`tests/session/README.md` S6 小节（`AAudio open`/`AAudio close submitted=...
+played=... underruns=... underrunFrames=... latencyMs=...`/`AAudio reset gen=`/
+`AAudio error=`/`AAudio unavailable:`）。
+
+C 组设备检查（需先按上文构建/安装 `org.tvp.nativehost` 调试包）：
+
+```sh
+ANDROID_SERIAL=... python3 -B tests/session/audio.py --isolated --native-host
+```
+
+脚本只写测试包私有 `files/fixture/` 的三条自建 WAV 与 `startup.tjs`，验证并发三流、
+暂停/恢复、seek、自然结束、停止与释放关闭，断言 3 条 open/close 摘要、递增 reset
+代际、`KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误，打印延迟/欠载摘要。
 
 ## JNI、代际与线程约定
 
@@ -169,16 +201,16 @@ A/B 组与 C 组共享上述公共平台服务（时间/工具/日志/CPU/线程
 
 ## 未覆盖项与风险
 
-- 未验证真实商业游戏、Live2D/GPU 网格、音视频播放与音频路由、长稳与性能；
-  这些沿用 A/B 组的既有验收项。
+- 未验证真实商业游戏、Live2D/GPU 网格、长稳与性能；这些沿用 A/B 组的既有验收项。
 - 屏幕旋转、黑边、三指菜单、低位深度/离屏 Surface 撤销竞态、低于 API 29 设备
   与软件输出（S7）不在 S4 验证范围。
 - SAF 文件选择器只验证了请求通路与代码路径的编译接线，未在设备上覆盖系统
   选择器交互；真实 IME 软键盘布局与候选提交由 `imeTest` 直接调用 wrapper
   代替。
-- 音频静默桩下 `TVPCreateSoundBuffer` 返回 `nullptr`，播放/视频音频路径（如
-  `CVideoPlayerAudio::CloseStream` 直接访问 `m_soundDevice`）未在 S4 真机矩阵
-  验证，S6 需替换真实音频并回归；S5a 平台时间/日志/CPU/平台名与屏幕查询由
+- 音频输出已由 S6 的 AAudio 后端替代静默桩并通过 `tests/session/audio.py
+  --isolated --native-host` 覆盖并发三流/暂停恢复/seek/自然结束/停止释放与退出；
+  耳机/蓝牙路由切换、音频焦点、视频音画同步、API 26–28 真机与长稳欠载对照仍未
+  验证（S6 未覆盖项同样适用于 C 组）。S5a 平台时间/日志/CPU/平台名与屏幕查询由
   `tests/session/platform.py --isolated --native-host` 在 C 组覆盖，语言
   `TVPGetCurrentLanguage` 与 `TVPOpenPatchLibUrl` 无宿主错误路径以静态代码和
   A/B 兼容回归为准（无对应 TJS 入口）。
