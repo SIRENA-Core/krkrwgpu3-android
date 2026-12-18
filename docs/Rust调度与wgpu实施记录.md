@@ -1889,3 +1889,40 @@ C++ TVP/TJS2/KAG 核心与 wgpu presenter 的 Metal Surface；完成目录与 XP
   存档路径与错误上报，并明确 GLES Stage V1 与 wgpu 滤镜边界；TYN 宿主、版本锁、
   打包、图形桥校验与 APK 检查工具须另行授权后再改，混淆包验收/更新/整包回滚/
   旧资产验证未完成时标记待交接，不宣称 TYN 已可用。
+
+## 2026-12-19 · S10 交付与 TYN 交接清单
+
+结论：本仓库侧 S10 交付完成——新增 [原生宿主交接清单](原生宿主交接清单.md)，逐项
+列明加载顺序、当前库名/字节/Build ID/SHA-256、JNI 与 Java 类/回调方法签名、
+线程与代际、资源资产、参数与存档路径、首帧/输出代际、输入/IME、宿主销毁、
+错误上报、混淆保留规则，以及 GLES Stage V1 与 wgpu 滤镜边界。按方案，TYN 宿主、
+版本锁、打包、图形桥校验与 APK 检查工具未修改；混淆包验收、更新与整包回滚、
+旧版资产验证标记为待 TYN 授权后实施，不宣称 TYN 已可直接使用单库或通过验收。
+S10 阶段在本仓库范围内完成并单独提交。
+
+- 基线 `08cc865`（S9）。改动：仅新增 `docs/原生宿主交接清单.md` 并更新本记录/
+  方案进度；未改运行时代码、未改 TYN、未发布。
+- 交付身份核验：用 S9 源码当前重建的 A/B/C/D 库重新打包
+  `S10/A-dist`/`B-dist`/`C-dist`/`D-dist`。A `libkrkrsdl3.so` 32,535,672 B /
+  Build ID `5b146e8c185904a2c6de2ee11b0645d4f284865e` / SHA-256
+  `0aabeaf6f0f2e8d1eea458a038b58cff75a3d7729b82282aa53a93e6b9032bdb`；B
+  32,557,832 B / `cb4a1721af03747dbb228efc9ee7cc8a0065683a` /
+  `940f7fa4f184bbeb00c88f0509b3ab375430edf990dcefa0efeabcbce609629a`；C
+  32,556,776 B / `96c6cbdea2b79173f38d17dc9f28b38ec61c604d` /
+  `ac8e59cc2439692e6075543b779af8b9275bd39ecddecb0fcc004118fce9895a`；D
+  28,758,136 B / `19b72be804a75423f2fc6c80c8caedd4a57f4ffc` /
+  `620caf68c6a415eb57c6787bdb7b4f832c342c227fe9ab0b76d5c2f4cf92289f`；双库
+  组 `libSDL3.so` 2,053,272 B / `c6ae4383b991cdf2c14bc5555f7273923e47581a` /
+  `9b1ae950c5b90168193f474c3f53dbcf7eba7230729ae025dcdba83f34def790`。
+  `script/package-tyn.sh` 对 A/B 打包校验通过；`script/package-native.sh` 对
+  C/D 打包后 `script/check-native.py` 均通过（cmake/config、vcpkg 24 包无 SDL、
+  compile_commands、build/link inputs、link map、dist、apk 无 SDL）。S9 的
+  Android C 宿主机真机回归 `tests/nativehost/check.py --isolated` 11 项通过；
+  其 APK SHA-256 `4de6a05add5d3564827cbd6bf56c11d9f824fb6668ecd432bd6857ffb531cd3b`
+  （仅测试宿主）。
+- 未执行与风险：TYN 未授权未改动；当前单库 JNI 导出名仍绑定测试宿主
+  `org.tvp.nativehost.NativeEngineActivity`，生产宿主需要后续新增/迁移 JNI 桥，
+  不得直接把测试宿主当生产类；未生成混淆包/未在 TYN 验证更新、整包回滚、旧资产
+  或图形桥；未做 20 分钟长稳/多游戏/多设备。交接清单 §6 已逐项标记待交接。
+- 下阶段：无（S0–S10 本仓库计划完成）；后续 TYN 接入须单独立项授权，沿用清单
+  §6 的混淆包验收、更新/回滚与旧资产验证门禁，未通过不宣称 TYN 可用。
