@@ -1118,3 +1118,107 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   输入；停用旧 SDL 输入通道；C 组无 SDLActivity/SDLThread/SDL 窗口驱动即可运行完整
   脚本、弹窗并安全退出（残留 SDL 服务逐项列明，若服务仍要求 SDLActivity 先替换），
   失败回 B。
+
+## S4 · 2026-12-18 · 独立 Android 原生宿主（C 组）
+
+结论：新增 `KR_NATIVE_HOST` 平台变体（ANDROID_NATIVE + RUST 调度 + WGPU）与专用
+测试 Activity/原生入口。C 组无 SDLActivity、SDLThread、SDL 窗口/事件/输入驱动，
+`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 且无任何 `SDL_*` 动态符号，APK 仅含
+`lib/arm64-v8a/libkrkrsdl3.so`、DEX 无 `org.libsdl3.app`。真机 11 项宿主用例两轮
+通过，A/B 默认组回归无影响，S4 出口满足。
+
+- 基线 `7fb3e33`。CMake 新增 `KR_NATIVE_HOST`（要求 arm64-v8a、`KR_ENABLE_RUST=ON`、
+  `KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
+  `KR_RUST_LOOP=OFF`，否则报错打印有效组合）；`KR_NATIVE_HOST` 独立 environ 源清单
+  与编译定义，`contracts.cmake` 跳过 `session_contract`，`cmake_main.txt` 在原生
+  变体不查找/链接 SDL3/SDL3_ttf（vcpkg manifest 清理留 S8）。`Output.h/.cpp` 仅新增
+  `WakeStartupWait()` 打断启动等待。
+- 原生平台（`cpp/environ/android/native/`）：
+  - `native_core.cpp`：AssetManager/`GetResourceStream`、包/系统信息，替代
+    `android_core.cpp`；
+  - `native_pump.cpp`：实现 `PlatformPump.h` 的后端无关等待（条件变量+有界超时+跨线程
+    `Wake`，无独立平台事件队列；UI 事件经 JNI 直达 Rust 队列）；
+  - `native_session.cpp`：唯一引擎线程运行 Rust 会话/调度循环（`kr_session_start` →
+    `HostTick` → `kr_sched_next_wait_ms` 有界 `WaitEvent` → 非 Continue 后
+    `RequestSessionStop`/`kr_session_quit`；异常 `Guard`、单次销毁）；
+  - `native_entry.cpp`：wgpu-only 的 `StartEngine/TickEngine/HandleEngineEvent/
+    DestroyEngine`、`TVPDrawSceneOnce` 与 `PlatformView.h`/IME 接口；启动等待输出
+    Surface 可早于/晚于引擎初始化且可由停止唤醒；调度接入 `kr_sched_*`（进入决策、
+    推进计时、保活/请求呈现、重试 16/16/500 ms 最大 9 次、`no_window`/致命、`KRSched`
+    每秒汇总）；事件经公共 `DispatchEngineEvent` 与 `EngineEventHost`；
+  - `native_jni.cpp/.h`：`nativeHostAttach/Start/Destroy`、输入/按键/文本/返回/前后台/
+    Surface JNI；保存 JavaVM、Activity/AssetManager 全局引用与类方法缓存；`ScopedEnv`
+    每线程自取 JNIEnv、仅自行附加线程脱离；宿主代际校验拒绝旧代际调用；销毁时幂等
+    停止/取消请求/释放引用，引擎线程句柄交 detached joiner 回收（UI 不等待）；
+  - `native_ui.cpp`：输入框/消息框/菜单/文件选择请求表（kind 0–3、单调 `requestId`、
+    确认/取消/dismiss/销毁只完成一次，迟到回调忽略），`TVPShowSimpleMessageBox/
+    TVPShowSimpleInputBox/TVPInvokeMenu/TVPShowFileSelector/DirectorySelector/
+    StopMenuWait/StopFileWait` 经 Java `hostShow*`/`hostCancelAll` 与
+    `nativeOnUiResult` 完成；菜单保留原 `tTJSNI_MenuItem` 转换与子菜单递归。
+- S4 验收阻塞与预迁移（`cpp/environ/native/`）：首次真机加载 `libSDL3.so` 即因
+  SDL3 `JNI_OnLoad` 查找 `org.libsdl3.app.SDLActivity` 失败而 abort；按 S4“残留服务
+  要求 SDLActivity 先替换”规则，为 C 组提供无 SDL 实现并解除对 `libSDL3.so` 的链接：
+  `native_file.cpp`（POSIX 文件流/枚举/复制/删除/目录创建，保留 append/update 小于
+  4 MiB 的 MemBuffer 回退与 TVP 存储名语义）、`native_thread.cpp`（std::thread/
+  mutex/condition_variable/atomic 实现 tTVPThread/条件/临界区/自旋锁与线程 ID）、
+  `native_utils.cpp`（`TVP_stat`、`TVPConsoleLog` 经 `__android_log_print` 标签
+  `KRNative`、steady_clock 毫秒、平台名/语言/URL、屏幕查询）、`native_platform.cpp`
+  （CPU 检测/核心数/RAM/`TVPExitApplication → _exit` 特例保留）、`native_audio.cpp`
+  （`TVPInitDirectSound`/`TVPUninitDirectSound` no-op，`TVPCreateSoundBuffer` 记录提示
+  并返回 nullptr 的静默桩，真实音频留 S6）。A/B 默认组仍用原 SDL 服务文件，行为
+  未变；S5 将统一切换公共实现并补齐回归。
+- 测试宿主与脚本（`tests/nativehost/`）：`host` 为独立 Debug Gradle 应用
+  `org.tvp.nativehost`（无 appcompat，仅编译 `org.tvp.nativehost` 与
+  `android/native/java` 的 `OutputLayer/EngineOutput`，assets=`Res/`，`NATIVE_HOST_LIBS`
+  仅需 `libkrkrsdl3.so`，禁用 release）。`NativeEngineActivity`：全屏 SurfaceView +
+  隐藏 EditText；`EngineOutput.bind` 复用子图层，Surface 可延迟/任意顺序到达；
+  `dispatchTouchEvent` 逐指归一化坐标 `nativePointer`；`dispatchKeyEvent` 映射
+  Android keyCode→引擎沿用的 SDL scancode（F1=58、Enter=40、Esc=41、Backspace=42、
+  Tab=43、Space=44、A–Z/0–9/方向/F1–F12 等），BACK 触发 Activity `finish()`（与
+  SDLActivity 默认返回行为一致，原仅投 Close 不终止进程已修正）；IME
+  `InputConnectionWrapper` 的 `commitText` 走 `nativeText`（UTF-8 中/日/假名/补充
+  平面）、`deleteSurroundingText` 每次发 Backspace 42、`sendKeyEvent` 复用按键映射；
+  `hostShow*` 在 UI 线程显示 AlertDialog/SAF 选择器、`AtomicBoolean` 单次完成并回调
+  `nativeOnUiResult`；`hostCancelAll` 在停止/销毁时取消本代；测试钩子 `autoDrive
+  dialogs|submenu|menu|ime|touch2`、`imeTest`、`destroy`+`destroyDelayMs`、
+  `delayedSurface`/`surfaceDelayMs`。`check.py --isolated` 仅安装/使用本包私有
+  fixture 与自建脚本，检查 APK DEX 无 `Lorg/libsdl3/`、APK 仅含 libkrkrsdl3.so、
+  ELF NEEDED 无 libSDL、动态符号无 `SDL_*`、运行 maps 无 libSDL；覆盖 11 项设备用例。
+- 真机验收（TB375FC，Android 16，arm64，wgpu；原生变体 `S4/native` 独立目录）：
+  `check.py --isolated` 连续两轮输出 `cold-start ok`、`touch-corners ok`、
+  `touch-multi-cancel ok`、`dialogs ok`、`submenu ok`、`ime ok`、`hardware-f1 ok`、
+  `home-resume ok`、`modal-destroy ok`、`dialog-destroy ok`、`delayed-surface ok`、
+  `all native host cases passed`。覆盖：冷启动日志 `Selected Render: wgpu`/`KR wgpu
+  ready: Vulkan`/`Render backend initialized: wgpu`/`KR wgpu submitted generation 1`、
+  三点颜色采样、BACK 安全退出与 quit 一次；四角触摸 ±2 游戏像素、两指右键与单指
+  取消不误触发点击；输入框确认/取消、消息框右按钮、F1 两层菜单（请求完成序列
+  `(1,0,0),(2,0,-1),(3,1,1)` 与两次菜单）；IME `commitText("中文テスト")`、
+  `setComposingText/commitText("変換")` 产生 中/文/テ/ス/ト/変/換 `onKeyPress` 且
+  `deleteSurroundingText` 产生 VK_BACK 8 down/up；硬件 F1 菜单点击一次；Home→同进程
+  generation 2 恢复；模态与输入框显示中销毁各取消一次并 quit 一次；Surface 延迟
+  1500 ms 到达仍正常启动/呈现。原生变体设备 `renderer_contract`/`rust_contract`
+  退出 0。
+- 构建与身份（Release arm64-v8a，独立目录）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| C 原生宿主（无 SDL 依赖） | 32,511,632 | `e0031effe1c8d5e50e3c8f765271f19d5908faf7` | `1d20cbee55f5de2067d9ed964b982b65b73bcfcc650ebc8f8338a032837c628b` |
+| A 回退组（重建回归） | 32,494,984 | `92154fbbbfacb7b78e20006ac0f29f3e62432bc0` | `887acf7e4fff6e35e2583c766d6d96412b44d148740ed46f8c144de7f64ea6b6` |
+| B 回调+调度组（重建回归） | 32,517,160 | `975dfcee42b93c5350a4480263b8fe1451f518be` | `ab0fe686c6a3242b8e36e1b9a21d05670df5d691482fa98cc831153347279260` |
+
+  C 组 `llvm-readelf -d` NEEDED 为 `libm/libandroid/libmediandk/libEGL/libGLESv3/
+  liblog/libdl/libc`（无 SDL），`llvm-nm -D` 无 `SDL_*`，导出 12 个
+  `Java_org_tvp_nativehost_NativeEngineActivity_*` 与 2 个
+  `Java_org_tvp_wgpu_EngineOutput_*`；APK `lib/arm64-v8a/libkrkrsdl3.so` 单个 32,511,632 B。
+  A/B 重建后 `wgpu.py --isolated`（B 另跑 `scheduler.py`）全过，行为未受 `Output.cpp`
+  的 `WakeStartupWait` 增量影响。
+- 未执行与风险：SAF 文件选择器只验证了请求表/接线与销毁取消路径（输入框销毁），
+  未在设备上操作系统文件选择器 UI；IME 以程序调用真实 `InputConnectionWrapper`
+  替代真实软键盘候选交互；三指菜单、旋转、黑边、低于 API 29、三指/黑屏之外的
+  渲染异常注入、G2 完整游戏、音频（当前静默桩，视频/音频脚本不覆盖）、长稳与
+  混淆宿主未测；`TVPGetCurrentLanguage`/屏幕查询为原生简化实现，S5a 统一回归；
+  Java 请求表依赖 AlertDialog/WindowInspector 点击文本的测试宿主假设。
+- S5 准入：按 S5a 时间与工具、S5b 线程与同步、S5c 文件与资源、S5d UI 与 JNI 逐类
+  将 A/B 组与公共层切换到无 SDL 实现（复用/完善 `cpp/environ/native` 并移入公共
+  目录），每子项独立提交并做 A/B 回归；S5d 清理残余 `SDL_GetAndroidJNIEnv`/SDL
+  对话框/事件泵并统一 UI 请求生命周期；失败按服务切回旧实现并重建匹配宿主。

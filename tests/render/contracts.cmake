@@ -16,7 +16,7 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/stage_contract.c")
     target_compile_options(stage_contract PRIVATE -UNDEBUG)
     target_link_libraries(stage_contract PRIVATE krkrsdl3)
-    if(NOT KR_RUST_LOOP)
+    if(NOT KR_RUST_LOOP AND NOT KR_NATIVE_HOST)
         add_executable(session_contract EXCLUDE_FROM_ALL
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../session/session_contract.cpp")
         target_compile_options(session_contract PRIVATE -UNDEBUG)

@@ -17,7 +17,7 @@ if(USE_FFMPEG)
     list(APPEND KRKRSDL_SRC ${KRKRSDL_CORE_FFMPEG_SRC})
     add_definitions(-D_KRKRSDL3_USE_FFMPEG=1)
 endif()
-if(USE_SDL3)
+if(USE_SDL3 AND NOT KR_NATIVE_HOST_ACTIVE)
     add_definitions(-D_KRKRSDL3_USE_SDL3=1)
 endif()
 
@@ -93,11 +93,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE Opus::opus)
 find_package(OpusFile CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE OpusFile::opusfile)
 
-find_package(SDL3 CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE SDL3::SDL3)
+if(NOT KR_NATIVE_HOST_ACTIVE)
+    find_package(SDL3 CONFIG REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SDL3::SDL3)
 
-find_package(SDL3_ttf CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE SDL3_ttf::SDL3_ttf)
+    find_package(SDL3_ttf CONFIG REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE SDL3_ttf::SDL3_ttf)
+endif()
 
 find_package(plutovg CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE plutovg::plutovg)
@@ -152,6 +154,28 @@ if(KR_RUST_ACTIVE)
     if(KR_RUST_LOOP)
         set_property(SOURCE cpp/environ/sdl3/EngineSession.cpp cpp/environ/sdl3/sdl3_entry.cpp
             APPEND PROPERTY COMPILE_DEFINITIONS KR_RUST_LOOP=1)
+    endif()
+    if(KR_NATIVE_HOST_ACTIVE)
+        # Native host sources are compiled with the Rust session/scheduler and
+        # wgpu output macros directly; they do not include SDL_App* glue.
+        set(kr_native_sources
+            cpp/environ/android/native/native_core.cpp
+            cpp/environ/android/native/native_pump.cpp
+            cpp/environ/android/native/native_session.cpp
+            cpp/environ/android/native/native_entry.cpp
+            cpp/environ/android/native/native_jni.cpp
+            cpp/environ/android/native/native_ui.cpp)
+        set_property(SOURCE ${kr_native_sources} APPEND PROPERTY COMPILE_DEFINITIONS
+            KR_NATIVE_HOST=1
+            KR_ENABLE_RUST=1
+            KR_RUST_SCHEDULER=1
+            KR_ENABLE_WGPU=1)
+        if(KR_WGPU_GPU_MESH)
+            set_property(SOURCE ${kr_native_sources} APPEND PROPERTY COMPILE_DEFINITIONS
+                KR_WGPU_GPU_MESH=1)
+        endif()
+        set_property(SOURCE ${kr_native_sources} APPEND PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
     endif()
     add_executable(rust_contract EXCLUDE_FROM_ALL tests/render/rust_contract.cpp)
     target_include_directories(rust_contract PRIVATE cpp/environ)

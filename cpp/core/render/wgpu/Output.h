@@ -7,6 +7,8 @@ namespace krkrsdl3::wg
 {
 // Only the engine thread may use the presenter. Zero means no usable surface.
 uint64_t Prepare(bool startup);
+// Wakes a startup Prepare() wait early (host shutdown while waiting for a surface).
+void WakeStartupWait();
 // Reason string for the last failed startup Prepare, or null when it succeeded or was not
 // a startup call.
 const char* LastError();

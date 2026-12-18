@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def runtime = System.getenv('NATIVE_HOST_LIBS')
+def root = file('../../..')
+if (!runtime || !new File(runtime, 'arm64-v8a/libkrkrsdl3.so').isFile()) {
+    throw new GradleException('Set NATIVE_HOST_LIBS to the isolated native host JNI library directory (arm64-v8a/libkrkrsdl3.so)')
+}
+
+android {
+    namespace 'org.tvp.nativehost'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.tvp.nativehost'
+        minSdk 29
+        targetSdk 35
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main {
+            java.srcDir new File(root, 'android/native/java')
+            assets.srcDir new File(root, 'Res')
+            jniLibs.srcDirs = [runtime]
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ['**/*.so']
+            excludes += ['**/libSDL*.so']
+        }
+    }
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { it.enable = false }

@@ -1,0 +1,148 @@
+# S4 独立 Android 原生宿主（C 组）
+
+仅测试 Android API 29+、arm64-v8a、Debug。宿主不继承 SDLActivity、不启动
+SDLThread，也不创建 SDL 窗口或使用 SDL 事件/输入；引擎由 `libkrkrsdl3.so`
+内的 Rust 会话/调度器和独立引擎线程驱动，画面经 wgpu 呈现到
+`org.tvp.wgpu.EngineOutput/OutputLayer` 子图层。本目录的 APK 和脚本只服务
+于自建测试，不读取商业游戏资产。
+
+## 构建原生宿主变体
+
+按 `tests/render/README.md` 准备 JDK 17、NDK 28、SDK 35、vcpkg 和 Rust
+工具链，使用独立构建目录：
+
+```sh
+cmake -S . -B "$BUILD_C" \
+  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+  -DKR_ENABLE_WGPU=ON -DKR_ENABLE_RUST=ON -DKR_RUST_SCHEDULER=ON \
+  -DKR_RUST_LOOP=OFF -DKR_NATIVE_HOST=ON -DKR_ENABLE_VULKAN=OFF
+cmake --build "$BUILD_C" --target krkrsdl3
+```
+
+`KR_NATIVE_HOST=ON` 只接受 arm64-v8a，并要求 `KR_ENABLE_RUST=ON`、
+`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、
+`KR_RUST_LOOP=OFF`；不满足时 CMake 报错并打印有效组合。原生源清单排除
+`android_core.cpp`、`EngineSession.cpp`、`sdl3_entry.cpp`、`sdl3_platform.cpp`、
+`sdl3_pump.cpp`、`sdl3_dialog.cpp`、`sdl3_input.cpp`，并以 `cpp/environ/native/`
+下的无 SDL 实现替换 `Platform.cpp`/`sdl3_file.cpp`/`sdl3_thread.cpp`/
+`sdl3_utils.cpp`/`sdl3_audio.cpp`；不 `find_package`/链接 `SDL3::SDL3` 与
+`SDL3_ttf::SDL3_ttf`，产物 `libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so`、无 SDL
+头或 `SDL_*` 符号引用，也不导出 `SDL_main`/`SDL_App*`。
+`tests/render/contracts.cmake` 在 `KR_NATIVE_HOST` 时跳过 `session_contract`。
+
+## 打包测试 APK
+
+`libkrkrsdl3.so` 已由 CMake POST_BUILD 自动剥离，C 组不再需要或打包
+`libSDL3.so`：
+
+```sh
+export NATIVE_HOST_LIBS="$(mktemp -d)"
+mkdir -p "$NATIVE_HOST_LIBS/arm64-v8a"
+cp "$BUILD_C/libkrkrsdl3.so" "$NATIVE_HOST_LIBS/arm64-v8a/"
+./android/gradlew -p tests/nativehost/host assembleDebug --no-daemon
+```
+
+Gradle 工程 `tests/nativehost/host` 只编译 `org.tvp.nativehost` 与仓库
+`android/native/java`（`org.tvp.wgpu`），assets 直接指向 `Res/`，JNI 库仅取自
+`NATIVE_HOST_LIBS/arm64-v8a/libkrkrsdl3.so`（缺失时抛 `GradleException`，目录中
+即使残留 `libSDL*.so` 也在打包时排除），APK 的 `lib/arm64-v8a/` 只有
+`libkrkrsdl3.so`，禁用 release 变体。APK 产物为
+`tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk`。
+
+## 运行检查
+
+```sh
+ANDROID_SERIAL=... NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
+  python3 -B tests/nativehost/check.py --isolated
+```
+
+脚本检查 APK DEX 不包含 `Lorg/libsdl3/`，APK 仅打包 `lib/arm64-v8a/libkrkrsdl3.so`，
+`libkrkrsdl3.so` 的 ELF `DT_NEEDED` 不含 `libSDL*` 且动态符号无 `SDL_*` 导入；在
+测试包未安装时安装 Debug APK，通过 `run-as` 写入测试包私有
+`files/fixture/startup.tjs`，依次覆盖：冷启动/画面/返回键/退出与进程映射（断言
+`libkrkrsdl3.so` 已映射且 maps 无 `libSDL`）、四角触摸与两指右键/取消、输入框/
+消息框/菜单与 F1 子菜单、IME 中文/日文/组合文本/删除与硬件 F1、Home 恢复新输出
+代际、模态/对话框销毁与延迟 Surface。日志文本（标签 `KRNative`）按内容匹配，不
+按 tag 过滤。结束时 force-stop，并在本脚本安装时卸载。脚本只依赖自建脚本与包内
+目录，不访问游戏资产。
+
+## 无 SDL 依赖（S4 C 组）
+
+C 组完全不链接、不加载 `libSDL3.so`，也不包含 SDL 头：Java 只调用
+`System.loadLibrary("krkrsdl3")`，`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 与
+`SDL_*` 动态符号。非窗口服务由 `cpp/environ/native/` 的原生实现提供：
+
+- 文件：`native_file.cpp` 使用 POSIX（open/read/write/lseek/fsync/stat/opendir/
+  mkdir/remove/rename/getcwd），保留 append/update 打开失败时 <4 MiB 文件的
+  MemBuffer 回退写回；`unix_file.cpp` 继续提供媒体映射、内存信息与文件时间/属性。
+- 线程与同步：`native_thread.cpp` 基于 `std::thread`/`std::mutex`/
+  `std::condition_variable`/原子操作实现 `tTVPThread`、`tTVPThreadEvent`、
+  `tTJSCriticalSection`（同线程重复加锁返回 false）、`tTVPCondition`、
+  `tTJSSpinLock` 及线程任务/退出回调。
+- 工具/日志/平台/CPU：`native_utils.cpp` 提供 `TVP_stat` 与 `KRNative` 日志辅助，
+  `native_platform.cpp` 提供 `TVPConsoleLog`（printf 风格，写 logcat 标签
+  `KRNative`）、`steady_clock` 毫秒时钟、`/proc/cpuinfo` CPU 检测、平台名
+  `Android`、系统属性语言（`persist.sys.locale`/`ro.product.locale`，缺省
+  `en_US`）、屏幕尺寸取当前 Surface/窗口尺寸（无 Surface 时回退 1280×720）、
+  `TVPOpenPatchLibUrl` 仅记录日志，以及 `TVPExitApplication` 的 `_exit()` 逻辑。
+- 音频：`native_audio.cpp` 为静默桩：`TVPInitDirectSound`/`TVPUninitDirectSound`
+  为 no-op，`TVPCreateSoundBuffer` 记录一次提示并返回 `nullptr`；真实音频留待 S6。
+
+A/B 组仍使用原有 SDL 路径与构建配置，不受上述实现影响。S5 将统一 A/B 与公共
+实现细节并回归文件/线程/UI，S6 替换真实音频，S8 清理 vcpkg 与剩余 SDL 依赖。
+
+## JNI、代际与线程约定
+
+- `nativeHostAttach(AssetManager)` 在 UI 线程调用，保存 JavaVM、Activity 与
+  AssetManager 全局引用、类/方法缓存，返回递增的宿主代际 `gen>0`（绑定前
+  先回收旧引擎线程）。
+- `nativeHostStart(gen, argv)` 校验代际且只允许启动一次；argv 直接是
+  `["krkrsdl3", ...]`，对应 C++ `argc/argv`。唯一引擎线程运行 Rust 会话循环：
+  `kr_session_start` 后循环 `HostTick()` 与 `kr_sched_next_wait_ms()` 上限 16 ms
+  的 `platform::WaitEvent`；Input/生命周期事件经 `kr_session_post` + `Wake`
+  直接进入 Rust 队列，原生平台队列始终为空。
+- `nativeHostDestroy(gen)` 幂等：请求停止会话、唤醒调度等待与 `wg::Prepare`
+  的启动等待、取消本代 UI 请求（通知 Java `hostCancelAll`）、使代际失效并释放
+  Activity/AssetManager/类全局引用；旧代际的输入/结果回调在 C++ 全部拒绝。
+  引擎线程句柄转交 detached joiner 线程回收，不在 UI 线程等待。
+- 每线程经 `ScopedEnv` 获取自身 `JNIEnv`；只有自行 `AttachCurrentThread` 的
+  线程负责 `DetachCurrentThread`。引擎线程全程保持附加。
+- UI 请求表（`native_ui.cpp`）按 `kind`（0 输入/1 消息/2 菜单/3 文件）与单调
+  递增 `requestId>0` 编号；确认、取消、dismiss、Activity 销毁只完成一次，迟到
+  或重复回调被忽略。Java 侧每个请求同样用 `AtomicBoolean` 单次完成，并在
+  Activity 侧维护请求表与 SAF 请求码。引擎线程以 20 ms 周期检查
+  `CancelDialogWait()`，停止/销毁/BACK/quit 立即取消并返回取消结果。
+- Surface：`OutputLayer` 负责子图层 Surface 的创建/撤销与代际号，继续调用
+  `EngineOutput.offer/withdraw`；Activity 自己的 `SurfaceHolder.Callback` 只调用
+  `nativeSurface(gen,w,h,destroyed)`，更新原子尺寸并投递 Resize 唤醒引擎。
+  `QuerySize` 在尺寸为 0 时返回无效，调度器按 `SIZE_INVALID` 等待；`wgpu`
+  启动等待可由 `wg::WakeStartupWait()` 打断。
+- 输入：触摸归一化到全屏 view 尺寸后逐指调用 `nativePointer`（0 Down、1 Move、
+  2 Up、3 Cancel）；Move 遍历全部指针，Cancel 取消全部活跃指针。按键把 Android
+  keyCode 映射到引擎沿用的 USB/SDL scancode 数值（A–Z→4–29、0–9→30–39、
+  ENTER→40、ESCAPE→41、DEL/Backspace→42、TAB→43、SPACE→44、F1–F12→58–69、
+  DPAD 上/下/左/右→82/81/80/79），BACK 转 Close 请求。IME 包装
+  `InputConnectionWrapper`：`commitText` 经 `nativeText` 发送 UTF-8（标准 UTF-8
+  与 JNI modified UTF-8 互转，支持中/日/假名与补充平面），`setComposingText`
+  更新编辑框，`deleteSurroundingText` 每次删除发送 Backspace 42 down/up，
+  `sendKeyEvent` 走同一按键映射或 BACK。
+- 测试钩子（仅测试宿主）：`--es autoDrive dialogs|submenu|menu|ime|touch2`
+  （`menu` 只点击 Parent/Leaf，供硬件 F1 用例）、`--ez imeTest true`、
+  `--ez destroy true` + `--ei destroyDelayMs`、`--ez delayedSurface true` /
+  `--ei surfaceDelayMs`。Activity 日志标签 `NativeHost` 记录每次请求的唯一完成
+  （`finish request=... kind=... code=...`）。
+
+## 未覆盖项与风险
+
+- 未验证真实商业游戏、Live2D/GPU 网格、音视频播放与音频路由、长稳与性能；
+  这些沿用 A/B 组的既有验收项。
+- 屏幕旋转、黑边、三指菜单、低位深度/离屏 Surface 撤销竞态、低于 API 29 设备
+  与软件输出（S7）不在 S4 验证范围。
+- SAF 文件选择器只验证了请求通路与代码路径的编译接线，未在设备上覆盖系统
+  选择器交互；真实 IME 软键盘布局与候选提交由 `imeTest` 直接调用 wrapper
+  代替。
+- 音频静默桩下 `TVPCreateSoundBuffer` 返回 `nullptr`，播放/视频音频路径（如
+  `CVideoPlayerAudio::CloseStream` 直接访问 `m_soundDevice`）未在 S4 真机矩阵
+  验证，S6 需替换真实音频并回归；语言/屏幕查询与 `TVPOpenPatchLibUrl` 仅验证
+  编译路径，S5 统一核对。

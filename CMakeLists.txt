@@ -71,6 +71,7 @@ endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust frame scheduler = ${KR_RUST_SCHEDULER_ACTIVE}")
 
 option(KR_RUST_LOOP "Rust-driven SDL main loop variant" OFF)
+option(KR_NATIVE_HOST "Android native test host (no SDL window/input/Java glue)" OFF)
 if(KR_RUST_LOOP AND NOT KR_RUST_SCHEDULER_ACTIVE)
     message(FATAL_ERROR
         "KR_RUST_LOOP requires arm64 KR_ENABLE_RUST=ON and KR_RUST_SCHEDULER=ON "
@@ -96,6 +97,28 @@ if(KR_ENABLE_VULKAN OR KR_WGPU_ACTIVE)
     list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
 endif()
 
+# Group C: standalone Android native host (ANDROID_NATIVE + RUST scheduler +
+# WGPU output). It has its own engine loop, so the SDL main-loop macro and the
+# SDL_GPU Vulkan path must stay disabled. Transitional builds still link SDL3
+# for the remaining file/thread/utils/audio/CPU services (removed in S8).
+set(KR_NATIVE_HOST_ACTIVE OFF)
+if(KR_NATIVE_HOST)
+    if(NOT ANDROID_ABI STREQUAL "arm64-v8a" OR NOT KR_RUST_ACTIVE
+       OR NOT KR_RUST_SCHEDULER_ACTIVE OR NOT KR_WGPU_ACTIVE
+       OR KR_ENABLE_VULKAN OR KR_RUST_LOOP)
+        message(FATAL_ERROR
+            "KR_NATIVE_HOST requires arm64-v8a, KR_ENABLE_RUST=ON, "
+            "KR_RUST_SCHEDULER=ON, KR_ENABLE_WGPU=ON, KR_ENABLE_VULKAN=OFF and "
+            "KR_RUST_LOOP=OFF (effective combination: ANDROID_ABI=${ANDROID_ABI}, "
+            "KR_RUST_ACTIVE=${KR_RUST_ACTIVE}, "
+            "KR_RUST_SCHEDULER_ACTIVE=${KR_RUST_SCHEDULER_ACTIVE}, "
+            "KR_WGPU_ACTIVE=${KR_WGPU_ACTIVE}, "
+            "KR_ENABLE_VULKAN=${KR_ENABLE_VULKAN}, KR_RUST_LOOP=${KR_RUST_LOOP})")
+    endif()
+    set(KR_NATIVE_HOST_ACTIVE ON)
+endif()
+message(STATUS "krkrsdl3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE}")
+
 # 建立项目
 project(krkrsdl3 VERSION "0.0.6" LANGUAGES C CXX)
 
@@ -109,6 +132,9 @@ add_definitions(
     -D_KRKRSDL3_EGL=1
     -D_KRKRSDL3_LIB=1
 )
+if(KR_NATIVE_HOST_ACTIVE)
+    add_definitions(-DKR_NATIVE_HOST=1)
+endif()
 
 # Android 16 KB page size 兼容：NDK r27 默认 max-page-size 为 4 KB，
 # 显式对齐到 16 KB，否则 libkrkrsdl3.so 无法在 16 KB 页设备上加载。

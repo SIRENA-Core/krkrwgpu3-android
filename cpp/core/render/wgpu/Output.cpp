@@ -43,8 +43,9 @@ struct Window
 std::mutex mutex;
 std::condition_variable ready;
 std::shared_ptr<Window> pending;
-// The mutex protects only pending, never a driver call.
+// The mutex protects only pending and startupWake, never a driver call.
 std::shared_ptr<Window> current;
+bool startupWake = false;
 KrPresenter* presenter = nullptr;
 KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
@@ -114,6 +115,15 @@ void Close()
     current.reset();
 }
 
+void WakeStartupWait()
+{
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        startupWake = true;
+    }
+    ready.notify_all();
+}
+
 uint64_t Prepare(bool startup)
 {
     commands.clear();
@@ -131,7 +141,12 @@ uint64_t Prepare(bool startup)
     {
         std::unique_lock<std::mutex> lock(mutex);
         if (startup)
-            ready.wait_for(lock, std::chrono::seconds(2), [] { return pending != nullptr; });
+        {
+            if (!startupWake)
+                ready.wait_for(lock, std::chrono::seconds(2),
+                               [] { return pending != nullptr || startupWake; });
+            startupWake = false;
+        }
         current = pending;
     }
     if (!current)
