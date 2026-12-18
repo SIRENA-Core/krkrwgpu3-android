@@ -235,6 +235,12 @@ void TVPGetMemoryInfo(TVPMemoryInfo& m)
 
     /* Try to read /proc/meminfo, bail out if fails */
     meminfo = fopen("/proc/meminfo", "r");
+    if (!meminfo)
+    {
+        m.MemTotal = m.MemFree = m.SwapTotal = m.SwapFree = 0;
+        m.VirtualTotal = m.VirtualUsed = 0;
+        return;
+    }
 
     static const char pszMemFree[] = "MemFree:", pszMemTotal[] = "MemTotal:",
                       pszSwapTotal[] = "SwapTotal:", pszSwapFree[] = "SwapFree:",

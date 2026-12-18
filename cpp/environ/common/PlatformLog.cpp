@@ -14,14 +14,28 @@ void LogRaw(int priority, const char* message)
 {
     if (!message)
         return;
+#ifdef __ANDROID__
     __android_log_write(priority, kLogTag, message);
+#else
+    (void)priority;
+    std::fprintf(stderr, "[KRSDL3] %s\n", message);
+    std::fflush(stderr);
+#endif
 }
 
 void LogV(int priority, const char* format, va_list args)
 {
     if (!format)
         return;
+#ifdef __ANDROID__
     __android_log_vprint(priority, kLogTag, format, args);
+#else
+    (void)priority;
+    std::fprintf(stderr, "[KRSDL3] ");
+    std::vfprintf(stderr, format, args);
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
+#endif
 }
 
 void LogInfo(const char* format, ...)

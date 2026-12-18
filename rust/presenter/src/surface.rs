@@ -2,7 +2,10 @@
 use super::gpu::{LayerRef, MeshDraw, Renderer};
 use super::Blend;
 use pollster::block_on;
+#[cfg(target_os = "android")]
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
+#[cfg(target_os = "macos")]
+use raw_window_handle::{AppKitDisplayHandle, AppKitWindowHandle};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{
@@ -24,6 +27,7 @@ pub struct SurfaceHandle {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     format: TextureFormat,
+    last_layers: Vec<KrLayerV2FFI>,
 }
 
 #[repr(C)]
@@ -56,8 +60,14 @@ pub unsafe extern "C" fn krwg_abi_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_presenter_create() -> *mut Presenter {
+    #[cfg(target_os = "android")]
+    let backends = Backends::VULKAN;
+    #[cfg(target_os = "macos")]
+    let backends = Backends::METAL;
+    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    let backends = Backends::VULKAN | Backends::METAL;
     let instance = Instance::new(InstanceDescriptor {
-        backends: Backends::VULKAN,
+        backends,
         ..InstanceDescriptor::new_without_display_handle()
     });
     let Ok(adapter) =
@@ -90,6 +100,45 @@ pub unsafe extern "C" fn krwg_presenter_create() -> *mut Presenter {
     }))
 }
 
+#[cfg(target_os = "android")]
+unsafe fn create_platform_surface(
+    instance: &Instance,
+    window: NonNull<c_void>,
+) -> Option<Surface<'static>> {
+    // SAFETY: owner holds ANativeWindow and Java Surface until the surface is dropped.
+    (unsafe {
+        instance.create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(AndroidDisplayHandle::new().into()),
+            raw_window_handle: AndroidNdkWindowHandle::new(window).into(),
+        })
+    })
+    .ok()
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn create_platform_surface(
+    instance: &Instance,
+    window: NonNull<c_void>,
+) -> Option<Surface<'static>> {
+    // SAFETY: the caller passes a non-null retained NSView that outlives the surface;
+    // wgpu attaches a metal layer to it.
+    (unsafe {
+        instance.create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(AppKitDisplayHandle::new().into()),
+            raw_window_handle: AppKitWindowHandle::new(window).into(),
+        })
+    })
+    .ok()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+unsafe fn create_platform_surface(
+    _instance: &Instance,
+    _window: NonNull<c_void>,
+) -> Option<Surface<'static>> {
+    None
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_presenter_destroy(ptr: *mut Presenter) {
     if !ptr.is_null() {
@@ -113,13 +162,7 @@ pub unsafe extern "C" fn krwg_surface_open(
     if width == 0 || height == 0 || p.failed.load(Ordering::Acquire) {
         return std::ptr::null_mut();
     }
-    // SAFETY: owner holds ANativeWindow and Java Surface until the surface is dropped.
-    let Ok(surface) = (unsafe {
-        p.instance.create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(AndroidDisplayHandle::new().into()),
-            raw_window_handle: AndroidNdkWindowHandle::new(window).into(),
-        })
-    }) else {
+    let Some(surface) = (unsafe { create_platform_surface(&p.instance, window) }) else {
         return std::ptr::null_mut();
     };
     let caps = surface.get_capabilities(&p.adapter);
@@ -157,6 +200,7 @@ pub unsafe extern "C" fn krwg_surface_open(
         surface,
         config,
         format,
+        last_layers: Vec::new(),
     }))
 }
 
@@ -371,9 +415,68 @@ pub unsafe extern "C" fn krwg_present_layers(
     if p.renderer.draw_layers(s.format, &view, &refs).is_err() {
         return -1;
     }
+    s.last_layers = unsafe { std::slice::from_raw_parts(layers, count) }.to_vec();
     p.queue.present(frame);
     if p.device.poll(PollType::Poll).is_err() || p.failed.load(Ordering::Acquire) {
         return -1;
     }
     1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_surface_capture(
+    presenter: *mut Presenter,
+    surface: *mut SurfaceHandle,
+    dst: *mut u8,
+    length: usize,
+    pitch: u32,
+) -> bool {
+    let Some(p) = (unsafe { presenter.as_mut() }) else {
+        return false;
+    };
+    let Some(s) = (unsafe { surface.as_mut() }) else {
+        return false;
+    };
+    let width = s.config.width;
+    let height = s.config.height;
+    if dst.is_null() || pitch / 4 < width || s.last_layers.is_empty() {
+        return false;
+    }
+    let Some(required) = (height as usize)
+        .checked_sub(1)
+        .and_then(|rows| rows.checked_mul(pitch as usize))
+        .and_then(|v| v.checked_add(width as usize * 4))
+    else {
+        return false;
+    };
+    if length < required {
+        return false;
+    }
+    let mut refs = Vec::with_capacity(s.last_layers.len());
+    for raw in &s.last_layers {
+        let blend = match raw.blend {
+            0 => Blend::Straight,
+            1 => Blend::Premultiplied,
+            2 => Blend::OpaqueRgb,
+            3 => Blend::KeyedRgb,
+            _ => return false,
+        };
+        refs.push(LayerRef {
+            resource: raw.resource,
+            rect: raw.rect,
+            blend,
+        });
+    }
+    let Some(bytes) = p.renderer.capture_layers(width, height, &refs) else {
+        return false;
+    };
+
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst, length) };
+    for y in 0..height as usize {
+        let src = y * width as usize * 4;
+        let out = y * pitch as usize;
+        dst[out..out + width as usize * 4]
+            .copy_from_slice(&bytes[src..src + width as usize * 4]);
+    }
+    true
 }

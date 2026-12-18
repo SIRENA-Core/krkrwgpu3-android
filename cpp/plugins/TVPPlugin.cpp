@@ -194,7 +194,8 @@ void TVPDoTryBlock(tTVPTryBlockFunction tryblock,
 #include <android/log.h>
 #define PLUGIN_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-plugin", __VA_ARGS__)
 #else
-#define PLUGIN_LOGI(...) TVPAddLog(ttstr(TJS_N(__VA_ARGS__)))
+#include "Platform.h"
+#define PLUGIN_LOGI(...) TVPConsoleLog(__VA_ARGS__)
 #endif
 
 void TVPLoadInternalPlugins()

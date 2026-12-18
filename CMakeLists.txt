@@ -1,13 +1,21 @@
 cmake_minimum_required(VERSION 3.28)
 
+# S9 second-platform macOS Metal host variant. Kept separate from the Android
+# build path so either platform can be withdrawn independently.
+if(APPLE AND NOT ANDROID)
+    project(krkrsdl3_macos VERSION "0.0.6" LANGUAGES C CXX)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/macos/CMakeLists.txt)
+    return()
+endif()
+
 #
 # 1. 准备阶段
 #
 
-# Android-only build. Other platform entry points have been removed from this
-# fork so Android compatibility work stays isolated and reproducible.
+# Android build. Other platform entry points are intentionally isolated in
+# macos/ (S9) for now.
 if(NOT ANDROID)
-    message(FATAL_ERROR "This fork only supports Android builds.")
+    message(FATAL_ERROR "This fork only supports Android builds (and the macOS host variant).")
 endif()
 
 if (ANDROID_ABI MATCHES "arm64-v8a")

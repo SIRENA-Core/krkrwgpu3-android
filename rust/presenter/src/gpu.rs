@@ -920,6 +920,94 @@ impl Renderer {
         true
     }
 
+    pub fn capture_layers(
+        &mut self,
+        width: u32,
+        height: u32,
+        layers: &[LayerRef],
+    ) -> Option<Vec<u8>> {
+        if width == 0 || height == 0 || width.max(height) > MAX_DIM {
+            return None;
+        }
+        let format = TextureFormat::Rgba8Unorm;
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("TVP capture"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        self.draw_layers(format, &view, layers).ok()?;
+        let aligned = (width * 4).checked_add(READBACK_ALIGN - 1)? / READBACK_ALIGN
+            * READBACK_ALIGN;
+        let size = u64::from(aligned).checked_mul(u64::from(height))?;
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some("TVP capture readback"),
+            size: size.max(1024).next_multiple_of(256),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(aligned),
+                    rows_per_image: Some(height),
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let index = self.queue.submit([encoder.finish()])?;
+        let slice = buffer.slice(0..size);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        if self
+            .device
+            .poll(PollType::Wait {
+                submission_index: Some(index),
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })
+            .is_err()
+        {
+            return None;
+        }
+        if rx.try_recv().map_or(true, |r| r.is_err()) {
+            return None;
+        }
+        let mut out = vec![0u8; width as usize * height as usize * 4];
+        {
+            let Ok(mapped) = slice.get_mapped_range() else {
+                return None;
+            };
+            for y in 0..height as usize {
+                let src = y * aligned as usize;
+                let dst = y * width as usize * 4;
+                out[dst..dst + width as usize * 4]
+                    .copy_from_slice(&mapped[src..src + width as usize * 4]);
+            }
+        }
+        buffer.unmap();
+        Some(out)
+    }
+
     pub fn draw_layers(
         &mut self,
         format: TextureFormat,

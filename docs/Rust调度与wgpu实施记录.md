@@ -1785,3 +1785,107 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
   CMake/JNI/资源/解码/插件条件，再补桌面窗口/输入/时钟/音频/关闭事件，用同一
   Rust 调度/渲染核心完成目录与 XP3 启动、脚本、输入、音频、缩放、后台恢复、
   存读档与退出，并列明插件/授权限制。
+
+- 下阶段准入：S9 第二平台完整游戏（首选 macOS Metal），先审计 Android 专用
+  CMake/JNI/资源/解码/插件条件，再补桌面窗口/输入/时钟/音频/关闭事件，用同一
+  Rust 调度/渲染核心完成目录与 XP3 启动、脚本、输入、音频、缩放、后台恢复、
+  存读档与退出，并列明插件/授权限制。
+
+## 2026-12-19 · S9 macOS Metal 第二平台宿主
+
+结论：新增独立 macOS arm64 宿主 `macos/`，复用同一份 Rust 会话/帧调度 ABI、
+C++ TVP/TJS2/KAG 核心与 wgpu presenter 的 Metal Surface；完成目录与 XP3 启动、
+鼠标/键盘、音频、窗口缩放、后台恢复、隔离存读档与游戏内退出。Apple M1 Pro
+（macOS 27.2.1，1920×1080 副屏 1x；此前也在内建 Retina 2x 屏跑过标题/剧情）
+上跑通 G2《猫娘乐园1》完整路线并正常退出。S9 阶段完成。
+
+- 基线 `0ffae0b`。改动：
+  - `CMakeLists.txt` 在 `APPLE AND NOT ANDROID` 时走 `macos/CMakeLists.txt` 并
+    提前返回；`macos/CMakeLists.txt` 复用 `KRKRSDL_CORE_SRC`/`KRKRSDL_PLUGINS_SRC`/
+    `KRKRSDL_TJS2_SRC` 公共源清单，排除 `krkrlive2d.cpp`、`krkrgles.cpp` 与
+    `live2d/*`，用 cargo 构建 `libkr_presenter.a`（`--locked --release --features
+    scheduler`），链接 Homebrew SDL3/FFmpeg/png/freetype/jpeg/libvorbis/opus/
+    webp/oniguruma/plutovg/z 与 Cocoa/Metal/QuartzCore/OpenGL/AudioToolbox/
+    CoreAudio/CoreVideo/CoreGraphics/ImageIO/Foundation/IOKit。
+  - 公共可移植补丁：`PlatformServices.h`/`PlatformLog.cpp` 在非 Android 用枚举
+    与 stderr `[KRSDL3]` 输出；`PlatformInfo.cpp`/`FileStream.cpp` 为非 Apple
+    `st_*tim` 提供 Apple `st_*timespec` 辅助、`TVPGetPlatformName` macOS、
+    `TVPGetCurrentLanguage` 环境变量回退、资源路径处理；`unix_file.cpp` 的
+    `/proc/meminfo` 打不开时返回 0；`tjsConfig.cpp` 接受 `__APPLE__`；
+    `TVPPlugin.cpp`/`win32dialog.cpp` 在非 Android 使用 `Platform.h` 日志/桩。
+    Android 路径均保留原分支，未改变行为。
+  - `rust/presenter`：`surface.rs` 按平台选择 Android Vulkan / macOS Metal 的
+    raw-window-handle（`AppKitWindowHandle` + `Metal` backend）；`gpu.rs` 新增
+    `capture_layers`，C ABI 新增 `krwg_surface_capture`（测试/诊断用，把
+    `last_layers` 重建到离屏 Rgba8 纹理后回读，不影响正常上屏）；`krwg.h` 同步
+    声明。
+  - `macos/macos_output.cpp/.h`：用 `SDL_MetalView` 实现 `krkrsdl3::wg` 的
+    Prepare/Close/Queue/Present/Texture/Target/Mesh/Read 与 `CaptureFrame`。
+  - `macos/macos_platform.mm`：SDL3 Cocoa 窗口 + `SDL_Metal_CreateView`、鼠标/
+    键盘/文本/缩放/最小化恢复/关闭事件翻译；`KR_MAC_AUTOMATION` 自动化
+    （click/key/shot/quit/resize/minimize/restore，坐标按当前逻辑窗口换算，点击
+    带 motion；shot 通过 presenter 回读保存 PNG）；平台窗口/资源/版本函数；
+    同步 HostUi 后端；SDL3 音频后端重写为每缓冲区 `SDL_OpenAudioDeviceStream`
+    + `SDL_GetAudioStreamQueued` 消费进度统计（队列块/processedBlocks/播放位置），
+    修复旧实现 queued 永不递减导致 WaveSoundBuffer 状态卡在 play、`end.ks`
+    等待 sysse 结束而退出挂起的问题。
+  - `macos/macos_entry.cpp`：wgpu-only 引擎入口，沿用 `EngineEvent`/
+    `EngineSession`/Rust 调度回调与错误重试，`TVPGetWindowSize` 提供逻辑/像素
+    尺寸；`macos/macos_main.cpp` 用 `kr_session_*` 回调启动并循环
+    `PumpSdlEvents → tick → WaitSdlEvent`，退出请求走会话停止/销毁。
+  - `macos/README.md` 记录构建、运行、自动化与插件/授权限制。
+  - Android 回归：公共补丁重编 A/B/C/D 四组构建均通过；用新 C 库重新打包
+    `NativeHost-debug.apk` 并在真机执行 `tests/nativehost/check.py --isolated`
+    全部 11 项通过（其他组设备回归因 Android 分支未变未重复）。
+- 产物身份（`Release`，构建目录 `krsdl3-build/S9/macos`，Xcode 27.0/SDK 27.0，
+  Rust 1.96.0，SDL 3.4.16，wgpu 31.0.1）：
+
+| 产物 | 字节 | UUID / SHA-256 |
+| --- | ---: | --- |
+| `krkrsdl3_macos` | 17,217,472 | UUID `2CCDC7F1-29E0-356D-A0D1-26050A7B754F`；SHA-256 `057522a9a7bd532133f5799dec0a3b41ed0d69adc9a3184c8d467ca0bcb65b72` |
+| `cargo-presenter/release/libkr_presenter.a` | 30,514,808 | SHA-256 `91763ac88525fef8407c74e36d535b31d054d387e935a6df62eed8e4d78fcc67` |
+
+- 验证（真机 macOS 27.2.1 / Apple M1 Pro / 1920×1080 副屏；游戏用已有隔离副本
+  `/tmp/g2_mac`，不读取原存档，每轮前清空其 `savedata`）：
+  - 完整游戏 G2《猫娘乐园1》：语言页 OK → 标题（GAME START/DATA LOAD/CONFIG/
+    EXTRA/EXIT）→ GAME START → 序章天空 → Pâtisserie La Soleil 剧情对话
+    “I turned my head to look at the empty bakery which didn't even have any
+    signage yet.”；点击 Q.S 后隔离 savedata 写入 `data100.bmp`(138,122 B) 与
+    `datasc.ksd`/`datasu.ksd`，Q.S 按钮高亮并显示 QUICK SAVE；Q.L 日志出现
+    `停止:se:1000`/`停止:bgm:1000` 并恢复同一台词与对话 UI，随后两次点击推进到
+    “There was also a large window which let lots of sunlight in.”，证明读档可继续
+    推进；发送 SDL_QUIT 弹出 AskExit，点击 YES 后 `end.ks` 置黑并等待系统 SE
+    结束，最终进程退出码 0，无 ShowException/Script exception/audio open failed。
+    截图（presenter 回读）`final_title/pre/qs/restored/after/ask` 均正常上屏，
+    尺寸 1920×1080；存档文件最终为 `data100.bmp` 138,122 B、
+    `datasc.ksd` 5,656 B、`datasu.ksd` 4,256 B、`data_anchor.ksd` 80,492 B。
+  - 启动形态：自制单文件 XP3（`startup.tjs` UTF-16LE BOM，窗口+图块动画）直接以
+    文件参数启动，日志 `Done. (contains 1 file(s), 1 segment(s))`、
+    `Loading startup script ...>startup.tjs`、`Startup script ended.`、
+    `KR wgpu submitted generation 1/2`，640×360 截图正常；真实
+    `/tmp/g2_mac/data.xp3` 直接启动也进入其内嵌语音页脚本流程。
+  - 输入：G2 全路线鼠标点击（含 hover motion、Q.S/Q.L、AskExit YES）有效；自制
+    窗口 `onKeyDown` + `KR_MAC_AUTOMATION` `key,return` 收到 scancode 40/VK_RETURN
+    后正常退出（rc=0）。
+  - 音频：自制 44.1 kHz 16-bit 立体声 WAV（1 秒 440 Hz）经 WaveSoundBuffer 播放，
+    0.5 s 状态为 `play`，3.5 s 状态转为 `stop` 后 `System.exit(0)`，进程 rc=0；
+    G2 `end.ks` 的 sysse 等待也随状态变为 stop 而正常结束。
+  - 窗口缩放与后台恢复：自制 16:9 动画场景先由脚本设为 640×360，自动化
+    `resize,960,540` 后重新打开 surface（`KR wgpu submitted generation 3`），
+    截图尺寸 640×360→960×540；`minimize` 后调度连续打印 `reason=Background
+    wait_ms=8`，`restore` 后恢复 `RequestedPresent` 与约 31 次/秒 SWRender
+    upload，恢复截图颜色方向正确且动画继续。G2 启动时游戏自行全屏到 1920×1080，
+    点击坐标与 `OutputSnapshot` 映射随逻辑尺寸变化保持正确。
+- 未执行与风险：macOS 未编入 Live2D/Cubism（缺少已授权 arm64 Cubism Core，且
+  不允许空注册冒充）与 `krkrgles`；仅支持 wgpu Metal，无 GL 回退；音频 pan 不
+  施加声像、延迟查询为 0；宿主 UI 为 SDL 基础消息框/文本输入，未做原生 IME 候选
+  窗；未做签名、公证、app bundle 打包；未覆盖 macOS 上其他游戏、长稳/性能、
+  14 代以上运行库组合与真机外接/内建屏全部缩放组合；未在 S9 重新做 A/B/D 组的
+  设备端全量回归（仅重编通过且 Android 分支未改，S8 结果保持）。失败回退：回
+  `0ffae0b` 并配对重建 S8 的 A/B/C/D 库/宿主与 dist，不混装不同阶段产物；macOS
+  变体独立位于 `macos/` 与根 CMake Apple 分支，可单独撤回。
+- 下阶段准入：S10 交付与 TYN 后续接入——先在本仓库提交交接清单，列出加载顺序、
+  库名和哈希、JNI 与混淆规则、资源、参数、代际、首帧、输入、宿主销毁、独立进程、
+  存档路径与错误上报，并明确 GLES Stage V1 与 wgpu 滤镜边界；TYN 宿主、版本锁、
+  打包、图形桥校验与 APK 检查工具须另行授权后再改，混淆包验收/更新/整包回滚/
+  旧资产验证未完成时标记待交接，不宣称 TYN 已可用。

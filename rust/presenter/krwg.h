@@ -96,6 +96,9 @@ struct KrLayerV2
 // 1 submitted, 0 retry, -1 failed. Queued mesh commands execute before layers.
 int32_t krwg_present_layers(struct KrPresenter* presenter, struct KrSurface* surface,
                             const struct KrLayerV2* layers, size_t count);
+// Test/diagnostic capture of the last presented layers as top-down RGBA8 rows.
+bool krwg_surface_capture(struct KrPresenter* presenter, struct KrSurface* surface,
+                          uint8_t* dst, size_t length, uint32_t pitch);
 
 #ifdef __cplusplus
 }

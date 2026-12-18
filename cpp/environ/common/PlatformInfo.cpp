@@ -5,9 +5,38 @@
 #include "PlatformServices.h"
 
 #include <sys/stat.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 
+#include <cstdlib>
 #include <string>
+
+static inline uint64_t st_atime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_atimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_atim.tv_sec);
+#endif
+}
+static inline uint64_t st_mtime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_mtimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_mtim.tv_sec);
+#endif
+}
+static inline uint64_t st_ctime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_ctimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_ctim.tv_sec);
+#endif
+}
+
 #include <vector>
 
 bool TVP_stat(const char* name, tTVP_stat& s)
@@ -21,28 +50,52 @@ bool TVP_stat(const char* name, tTVP_stat& s)
 
     s.tvp_isdir = S_ISDIR(st.st_mode);
     s.tvp_size = static_cast<uint64_t>(st.st_size);
-    s.tvp_atime = static_cast<uint64_t>(st.st_atim.tv_sec);
-    s.tvp_mtime = static_cast<uint64_t>(st.st_mtim.tv_sec);
-    s.tvp_ctime = static_cast<uint64_t>(st.st_ctim.tv_sec);
+    s.tvp_atime = static_cast<uint64_t>(st_atime_sec(st));
+    s.tvp_mtime = static_cast<uint64_t>(st_mtime_sec(st));
+    s.tvp_ctime = static_cast<uint64_t>(st_ctime_sec(st));
 
     return true;
 }
 
 ttstr TVPGetPlatformName()
 {
+#ifdef __ANDROID__
     return ttstr(TJS_N("Android"));
+#elif defined(__APPLE__)
+    return ttstr(TJS_N("macOS"));
+#else
+    return ttstr(TJS_N("Unix"));
+#endif
 }
 
 std::string TVPGetCurrentLanguage()
 {
+    std::string locale;
+#ifdef __ANDROID__
     char value[PROP_VALUE_MAX] = {};
     int length = __system_property_get("persist.sys.locale", value);
     if (length <= 0)
         length = __system_property_get("ro.product.locale", value);
-    if (length <= 0)
+    if (length > 0)
+        locale.assign(value, static_cast<size_t>(length));
+#else
+    const char* env = std::getenv("LC_ALL");
+    if (!env || !*env)
+        env = std::getenv("LC_MESSAGES");
+    if (!env || !*env)
+        env = std::getenv("LANG");
+    if (env)
+        locale = env;
+    const size_t dot = locale.find('.');
+    if (dot != std::string::npos)
+        locale.resize(dot);
+    const size_t at = locale.find('@');
+    if (at != std::string::npos)
+        locale.resize(at);
+#endif
+    if (locale.empty())
         return "en_US";
 
-    std::string locale(value, static_cast<size_t>(length));
     while (!locale.empty() &&
            (locale.back() == ' ' || locale.back() == '\t' || locale.back() == '\r' ||
             locale.back() == '\n'))

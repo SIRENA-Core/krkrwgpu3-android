@@ -23,6 +23,32 @@
 #include <functional>
 #include <sstream>
 #include <string>
+
+static inline uint64_t st_atime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_atimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_atim.tv_sec);
+#endif
+}
+static inline uint64_t st_mtime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_mtimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_mtim.tv_sec);
+#endif
+}
+static inline uint64_t st_ctime_sec(const struct stat& st)
+{
+#ifdef __APPLE__
+    return static_cast<uint64_t>(st.st_ctimespec.tv_sec);
+#else
+    return static_cast<uint64_t>(st.st_ctim.tv_sec);
+#endif
+}
+
 #include <vector>
 
 namespace
@@ -687,9 +713,9 @@ void TVPGetLocalFileListAt(const ttstr& name,
             fileinfo.NativeName = fname;
             fileinfo.Mode = S_ISDIR(st.st_mode) ? S_IFDIR : S_IFREG;
             fileinfo.Size = static_cast<tjs_uint64>(st.st_size);
-            fileinfo.AccessTime = static_cast<time_t>(st.st_atim.tv_sec);
-            fileinfo.ModifyTime = static_cast<time_t>(st.st_mtim.tv_sec);
-            fileinfo.CreationTime = static_cast<time_t>(st.st_ctim.tv_sec);
+            fileinfo.AccessTime = static_cast<time_t>(st_atime_sec(st));
+            fileinfo.ModifyTime = static_cast<time_t>(st_mtime_sec(st));
+            fileinfo.CreationTime = static_cast<time_t>(st_ctime_sec(st));
 
             ttstr lowerFilename(fname);
             // Lowercase the filename for case-insensitive auto-path lookup.

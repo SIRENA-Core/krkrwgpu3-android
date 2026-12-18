@@ -18,13 +18,20 @@
 //---------------------------------------------------------------------------
 
 #include "ncbind/ncbind.hpp"
+#ifdef __ANDROID__
 #include <android/log.h>
+#endif
 #include <algorithm>
 #include <vector>
 
 #define NCB_MODULE_NAME TJS_N("win32dialog.dll")
+#ifdef __ANDROID__
 #define WIN32DIALOG_LOGI(...) \
     __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-win32dialog", __VA_ARGS__)
+#else
+#include "Platform.h"
+#define WIN32DIALOG_LOGI(...) TVPConsoleLog(__VA_ARGS__)
+#endif
 
 //===========================================================================
 // 共享对象：allBitmaps / itemMap / DefaultStyles
