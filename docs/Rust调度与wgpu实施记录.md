@@ -2445,6 +2445,11 @@ CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、G
 | --- | ---: | --- |
 | `krkrsdl3_macos` | 17,283,648 | UUID `6D935384-6955-371E-96E4-050F79B3E3A0`；SHA-256 `70b0f2b91685768e2af0a61ac21926cd74aebb97cae66b526369b49190aae8a8` |
 
+  另在全新目录 `S12/macos-clean` 重新 configure/build（Release，`-j 4`）成功：
+  `krkrsdl3_macos` 17,283,712 B / SHA-256
+  `0d869018e1e1daccb5a7d114445d469977f2235a1bca3e822301656a0b29cde7`，
+  `otool -L` 无 SDL，`/tmp/mac_scene` 启动/截图 640×360/quit rc0。
+
   Android 回归产物：C `libkrkrsdl3.so` 32,568,616 B Build ID
   `e2800ae937e45ad307f4e1c9fd231205149f9b88` SHA-256
   `5a46fc3325f559453734285ea754a5acfc611215beac109560276666587c820e`；
