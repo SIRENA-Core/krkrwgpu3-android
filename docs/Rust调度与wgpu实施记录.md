@@ -2372,3 +2372,34 @@ underlay 直连/GPU 网格与 bottomUpReadback 契约。
   多缓冲/纹理直用；未测其它 Live2D 场景与长稳（06 混合长稳覆盖部分时间）；未在
   非 TB375FC 设备/GPU 对照。回退：撤回本项 krkrlive2d.cpp/README 改动并重建库与
   测试宿主；运行期可临时 `debug.kr.l2d.legacy=1` 切回旧标量路径。
+
+## 2026-12-19 · 收尾 06 事件队列压力与长稳验证（二）混合长稳脚本与短跑
+
+结论：新增可复现的隔离混合长稳脚本 `tests/nativehost/soak.py`，真机 240 s 短跑
+（C 组）四阶段全部通过，覆盖 G2 新游戏/Q.S/Q.L/菜单、G2 Emote、Live2D 读档动画、
+视频样本、生命周期动作与指标采样；20 分钟 C/D 正式长稳与多设备记录在后续小节。
+
+- 基线 `06293a8`。改动：新增 `tests/nativehost/soak.py`（仅写测试包私有 fixture、
+  只读 `/sdcard/galgame` 的准备包，不安装/卸载 APK、不改原存档；阶段按 --minutes
+  分配 G2 新游戏 30%、G2 Emote 10%、Live2D 40%、Video 20%，通过 move 根 fixture
+  条目切换游戏、默认启动参数避免 rawargs 嵌套路径问题；穿插前后台/旋转/音量/
+  冷启动优雅或强制重启；每 5s 采样 PSS/RSS/线程/FD/GPU 层/输出代际/AAudio 欠载/
+  错误计数/tap 延迟；Live2D 阶段用 SurfaceFlinger latency 采样帧间隔；校验黑屏、
+  存档大小、Emote/Live2D/Video 标记、FATAL/ShowException/TJS/Unhandled/ANR/AAudio
+  错误；结束打印趋势与 PASS/FAIL）；`tests/nativehost/README.md` 补 soak.py 说明。
+- 短跑修正（真机适配）：`parse_wm_size` 优先 `dumpsys window displays` 的
+  `cur=2944x1840`（`wm size` 物理为 1840x2944 竖屏尺寸而当前锁定 90° 横屏）；
+  `cold_restart_graceful` 按 Android 16 行为在 quit 日志出现且离开前台后接受成功
+  （进程可能被缓存不消失），不再误报 25 s 超时；ANR 全局标记移除会误匹配
+  `targetProcess: org.tvp.nativehost,` 的 `Process:` 子串；Live2D 进入等待
+  `Startup script ended.` 后 8s，补充选中槽位 `(500,500)` 再点ロード与 YES。
+- 短跑结果（C 组，240 s，metrics `/tmp/soak_dry_c4.csv` 未入库）：PASS
+  `phases=g2_new=ok,g2_emote=ok,l2d=ok,video=ok`；lifecycle `home_resume=2 rotate=2
+  audio=2 cold=2 graceful=1 launches=7 errors=0`；G2 Q.S 存档
+  `data100.bmp=136916 datasc.ksd=5576-5582 datasu.ksd=3990-4260`、Q.L 截图非黑、
+  菜单开/关正常；Emote 日志 685 条、菜单/截图 ok；Live2D 读档
+  `live2d_markers=ok`、frame_probe 12 s frames=286（P50=49.83 ms，>100 ms=1）；
+  Video `VID-START/AAudio open/VID-TICK` `pos=1829..55836 frame=54..1673`；无
+  黑屏/错误；趋势：PSS mid≈1114 MB（跨游戏峰值），tap 57–110 ms，under-run
+  来自视频/切场景瞬态（errors=0）。
+- 未覆盖：20 分钟正式 C/D 混合运行、第二设备/低版本软件路径在本项后续小节记录。

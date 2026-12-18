@@ -306,6 +306,55 @@ BACK 后 `KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误。显式�
 无 `KR wgpu ready:`，且回退日志出现在 `SoftwareOutput attach` 之前（交换链先关闭，
 再交付独立软件 Surface）。
 
+### 真机长稳混合脚本 soak.py（06）
+
+`soak.py` 只使用已安装的 `org.tvp.nativehost`（不安装/卸载 APK，结束时
+force-stop 且不清除 fixture），需要通过 `run-as` 移动隔离夹具：
+`files/fixture/other/g2`（《猫娘乐园1》XP3/patch.tjs/plugin/voice 等）、
+`files/fixture/other/l2d`（《炎孕6》data/live2d/scn/video/voice 等与 plugin）、
+`files/fixture/other/video`（自建 `startup.tjs` 与 `sample.mp4`）。主会话需预先准备
+这些目录；脚本按阶段把固定条目在 `other/<phase>` 与 fixture 根之间 `mv`，
+默认启动参数（不使用 rawargs）读取根目录，根 `other` 目录保留。存档只从设备上的
+只读 zip 副本流式提取到内存/临时文件并写入隔离 `files/fixture/savedata`：
+`/sdcard/galgame/猫娘乐园1_saves.zip`（Emote 样本
+`datasc.ksd datasu.ksd data_anchor.ksd data0.bmp data.cfu savecheck`）与
+`/sdcard/galgame/炎孕6_saves.zip`（Live2D 样本 `savecheck datasc.ksd
+datasu.ksd data.cfu data_anchor.ksd data_0001_01*`），不读写 `/sdcard/galgame`
+原 `savedata`/`全cg存档`，不向仓库写入日志/截图/存档。
+
+```sh
+ANDROID_SERIAL=... python3 -B tests/nativehost/soak.py --isolated --group c --minutes 20
+ANDROID_SERIAL=... python3 -B tests/nativehost/soak.py --isolated --group d --minutes 20 \
+  --metrics-out /tmp/soak_d_metrics.csv
+# 短跑调优（小数分钟或直接指定总秒数）
+ANDROID_SERIAL=... python3 -B tests/nativehost/soak.py --isolated --group c --dry-seconds 120
+```
+
+脚本先检查设备 ABI/API、`wm size`（默认 2944×1840 实测坐标，其他分辨率按比例缩放）
+与包已安装，再启动一次 G2 日志验证当前安装与 `--group` 一致（C 要求
+`Render selection: ... effective=wgpu` 与 `KR wgpu ready: Vulkan`，D 要求
+`effective=software` 与 `KR software ready: native`；从日志判断而不检查 APK 文件）。
+阶段按总时长分配：G2 新游戏/真实存读档/菜单 30%、G2 Emote 与菜单 10%、Live2D 40%、
+Video 20%；G2 清空隔离 savedata 走语言页 OK→GAME START→剧情推进/Q.S/Q.L
+（检查 `data100.bmp`/`datasc.ksd`/`datasu.ksd` 存在且大小合理、读档后仍可推进且
+截图非黑）与齿轮 CONFIG 开关；Emote 走标题→DATA LOAD→槽位 01 LOAD（等待 8 s，
+检查 `krkrsdl3-emote:` 日志与非黑截图）；Live2D 走标题「つづきから」→「ロード」→YES
+并等待 `Live2D hooks registered`/`Live2DModel.draw masks`/`Live2D underlay hook`
+（默认缺失即失败，`--allow-missing-l2d` 仅告警跳过该阶段）；Video 等待
+`VID-START`/`AAudio open` 并确认 `VID-TICK` 的 e/pos/frame 递增与非黑截图。
+各阶段按比例穿插 Home/同进程恢复、旋转（不支持时记录 skip，崩溃或黑屏失败）、
+音量键切换与冷启动/退出重开，其中 G2 至少一次以 `--ez destroy true` 自动 finish
+并断言 `KRKRSDL3 quit successfully!` 一次，其余为 force-stop 冷重启并验证新 pid、
+`Startup script ended.` 与 generation 1 各一次。每阶段至少 5 次 `input tap` 延迟探针；
+Live2D 阶段在 20 分钟运行中做 3 轮 60 秒 SurfaceFlinger 帧间隔采样（短跑按可用时间
+缩短或跳过，采样失败仅告警）。每约 5 秒写入 CSV（阶段/pid/PSS/RSS/线程数/FD 数/
+`TVP wgpu` 层数/输出 generation 计数、AAudio open/close 与欠载、错误计数、tap 延迟、
+帧间隔）并打印趋势摘要；任一 FATAL/ShowException/TJS script error/Unhandled
+exception/ANR/AAudio error/非预期进程死亡/重复启动或退出/黑屏/存档异常即非零退出并
+汇总原因；全部通过输出 `soak: PASS group=<g> minutes=... phases=... home_resume=...
+rotate=... audio=... cold=... errors=0`。验收记录保存原始日志与设备 CSV 摘要，
+不提交游戏资源、截图或存档。
+
 ## 无 SDL 完整构建与单库打包（S8）
 
 - 平台与 vcpkg：`CMakeLists.txt` 在 `project()` 及 vcpkg 清单解析前完成
