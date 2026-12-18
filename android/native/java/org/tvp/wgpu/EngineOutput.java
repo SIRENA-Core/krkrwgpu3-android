@@ -1,5 +1,6 @@
 package org.tvp.wgpu;
 
+import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceView;
 
@@ -19,6 +20,8 @@ public final class EngineOutput implements OutputLayer.Consumer {
         } catch (UnsatisfiedLinkError ignored) {
             // Non-wgpu kernels keep the parent SurfaceView; the engine falls back to software.
         }
+        Log.i("KRWgpu", "EngineOutput attach generation=" + id + " " + width + "x" + height
+                + " accepted=" + accepted);
         if (!accepted) surface.release();
     }
 
@@ -27,5 +30,6 @@ public final class EngineOutput implements OutputLayer.Consumer {
             withdraw(id);
         } catch (UnsatisfiedLinkError ignored) {
         }
+        Log.i("KRWgpu", "EngineOutput revoke generation=" + id);
     }
 }

@@ -858,3 +858,40 @@ S0 只冻结基线，不作调度加速或退化结论。
   与 Java 解析单测）；A 组冷启动、参数矩阵、触摸、启动失败、模态与退出等价，回归
   `wgpu.py`、`renderer_contract`/`session_contract` 与基线指标不显著退化；失败时恢复
   旧入口与匹配 SDK。
+
+## S1 · 2026-12-18 · 平台无关会话与输入协议
+
+### S1a 渲染器判定统一与绑定日志（提交 1）
+
+结论：Java 宿主与原生 `TVPSettings` 的渲染器选择规则统一，S0 记录的 9 个参数分歧
+与隐藏绑定问题闭环；新增选择/绑定/回退原因日志。首次提交时尚未改变默认渲染行为
+（有效选择结果与既有契约一致），只修正分歧参数与增加可观测性。
+
+- 基线 `9b39a84`。新增 `android/sdk/java/org/tvp/krkrsdl3/RendererArgs.java`（纯 Java，
+  复刻 `TVPInitProgramArguments`/`TVPGetCommandLine`：`--` 终止、pending 折叠或补
+  `yes`、`--x` 只去一横、首个 `=` 拆分、首个 `-render` 首匹配、大小写敏感、
+  `software/sw` 与 `wgpu` 映射），`KRKRActivity` 改用其判定并记录一次
+  `renderer requested=<v|(none)> effective=<e> bind=<bool>`（API<29 或 surface 为空仍
+  不绑定）；`EngineOutput` 增 `KRWgpu` attach/revoke 日志；`Output.cpp/.h` 增
+  `LastError()`（`no output surface`、`presenter create failed`、`surface open failed`）；
+  `sdl3_entry.cpp` 回退日志追加原因并保留原前缀子串；`TVPSettings.cpp` 增
+  `Render selection: requested=<v|(none)> effective=<e>`；更新 `renderer_args.py`
+  （30 例，含空值、大小写、裸 `-render` 后接选项/`--` 等 5 例，断言原生/Java 选择、
+  bind、attach/revoke、警告与回退）与 `tests/session/README.md`；新增
+  `tests/session/RendererArgsTest.java`（54 组主机 JVM 断言）。
+- 构建与静态检查：主机 `javac`+`java RendererArgsTest` 输出 `RendererArgsTest passed`；
+  `python3 -m py_compile tests/session/renderer_args.py`、`git diff --check` 通过。
+  A/B 独立目录增量重建并重新打包，新身份：A `libkrkrsdl3.so` 32,487,656 B Build ID
+  `e90bdd713ccc3dbf553ee0ef57eb08044b4a2818` SHA-256
+  `41501016029d4cf53f41b397b32dfeab8bd2791552a3de4829c03e75c42c345e`；B 32,489,688 B
+  Build ID `c8f6323983ff97f6b86f1ad15ebc29c346752e62` SHA-256
+  `f7f8e383d457564931805638d0f1286e6fe9856387dc4319f24dfc28eac1409c`；SDL3 同 S0。
+- 设备（TB375FC，Android 16，arm64，wgpu）：`renderer_args.py --isolated` A、B 均
+  30/30 通过（S0 的 9 例失败与隐藏绑定改为按统一判定绑定/不绑定，Java 与原生 requested
+  一致）；`wgpu.py --isolated` A、B 全过（含 `wgpu-no-output` 回退 software 与新的回退
+  原因日志）；`renderer_contract`、`session_contract` A/B 退出 0，B `rust_contract`
+  退出 0。未做完整基线指标重采（S1b 后统一回归）。
+
+### S1b 公共会话/输入协议与 `sdl3_entry` 拆分（提交 2）
+
+（待实施，待补记录）

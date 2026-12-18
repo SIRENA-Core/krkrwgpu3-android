@@ -161,7 +161,7 @@ F 组将 KR_ENABLE_RUST 改为 ON，另构建并在设备执行 rust_contract。
 和 `Render backend initialized: wgpu`。仅调度时不启用 KR_ENABLE_WGPU，
 Cargo 根目录用 rust，组合时用 rust/presenter 的 scheduler feature。
 
-## S0 参数绑定矩阵
+## S1 参数绑定矩阵
 
 使用已安装的独立会话测试包（`SESSION_LIBS` 为含 wgpu 内核的构建）、API 29+ 设备，
 设置 `ANDROID_SERIAL` 后从仓库根目录执行
@@ -170,12 +170,26 @@ Cargo 根目录用 rust，组合时用 rust/presenter 的 scheduler feature。
 python3 -B tests/session/renderer_args.py --isolated
 ```
 
-脚本覆盖 25 个用例：两种参数容器（ArrayList/String[]）、无参、wgpu、software、sw、
-旧 GL 别名与未知值（opengl/gl/gpu/vulkan/unknown）、重复、分离式参数、`--render`
-归一和 `--` 终止。S0 预期 9 例失败：opengl、gl、gpu、vulkan、unknown、
-dup-wgpu-opengl、dup-wgpu-software、sep-bare、stop-software，原因是 Java 取末个
-`-render` 而原生取首匹配，分歧导致未绑定 EngineOutput 并回退 software；S1 统一后
-应全部通过。脚本逐例只输出摘要、不保存原始日志，结束后停止测试包。
+脚本覆盖 30 个用例：原有 25 例（两种参数容器、无参、wgpu、software、sw、旧 GL 别名
+与未知值、重复、分离式参数、`--render` 归一和 `--` 终止）加上空值 `-render=`、
+大小写 `-render=WGPU`、裸 `-render` 后接选项、裸 `-render` 后接 `--` 和
+`-render=software -render` 五例。S0 记录的 9 例失败（opengl/gl/gpu/vulkan/unknown、
+dup-wgpu-opengl、dup-wgpu-software、sep-bare、stop-software）已由 S1 统一判定修复：
+Java `KRKRActivity` 改用 `RendererArgs`，与原生 `TVPInitProgramArguments`、
+`TVPGetCommandLine` 按相同的归一、折叠、`--` 终止和首匹配规则得到请求值与有效值。
+从 S1 起 30 例全部预期通过。脚本读取 `SDL/APP`、`KRKRActivity`、`KRWgpu` 日志并逐例
+断言原生 `Render selection: requested=... effective=...`、`Selected Render`、
+`Render backend initialized`，Java `renderer requested=... effective=... bind=...`，
+`EngineOutput attach ... accepted=...`/`revoke`，`KR wgpu ready: Vulkan`，
+启动回退行缺失，以及 `Unsupported renderer` 与各例期望一致；只输出摘要、不保存原始
+日志，结束后停止测试包。
+
+主机 JVM 单测直接校验 `RendererArgs` 的解析矩阵（复用 DialogResultTest 的目录约定）：
+
+```sh
+javac -d "$TEST_BUILD/java-test" android/sdk/java/org/tvp/krkrsdl3/RendererArgs.java tests/session/RendererArgsTest.java
+java -cp "$TEST_BUILD/java-test" RendererArgsTest
+```
 
 ## S0 基线指标
 

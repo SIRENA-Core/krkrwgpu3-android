@@ -7,6 +7,9 @@ namespace krkrsdl3::wg
 {
 // Only the engine thread may use the presenter. Zero means no usable surface.
 uint64_t Prepare(bool startup);
+// Reason string for the last failed startup Prepare, or null when it succeeded or was not
+// a startup call.
+const char* LastError();
 bool HasDisplayedSurface();
 void Close();
 uint64_t Generation();

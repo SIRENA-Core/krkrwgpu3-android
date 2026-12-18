@@ -50,6 +50,7 @@ KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
+const char* lastError = nullptr;
 
 bool Active()
 {
@@ -117,9 +118,15 @@ uint64_t Prepare(bool startup)
 {
     commands.clear();
     if (startup)
+    {
         error = false;
+        lastError = nullptr;
+    }
     if (surface && Active())
+    {
+        lastError = nullptr;
         return current->id;
+    }
     CloseSurface();
     {
         std::unique_lock<std::mutex> lock(mutex);
@@ -128,17 +135,32 @@ uint64_t Prepare(bool startup)
         current = pending;
     }
     if (!current)
+    {
+        lastError = startup ? "no output surface" : nullptr;
         return 0;
+    }
     if (!presenter)
     {
         presenter = krwg_presenter_create();
         if (!presenter)
+        {
+            lastError = startup ? "presenter create failed" : nullptr;
             return 0;
+        }
     }
     surface = krwg_surface_open(presenter, current->window, current->width, current->height);
     if (!surface)
+    {
+        lastError = startup ? "surface open failed" : nullptr;
         return 0;
+    }
+    lastError = nullptr;
     return current->id;
+}
+
+const char* LastError()
+{
+    return lastError;
 }
 
 uint64_t Generation()

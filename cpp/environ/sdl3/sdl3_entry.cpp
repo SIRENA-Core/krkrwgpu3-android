@@ -168,7 +168,10 @@ SDL_AppResult krkrsdl3::StartEngine(int argc, char* argv[])
         tvp_window = SDL_CreateWindowWithProperties(props);
         if (!tvp_window || !wg::Prepare(true))
         {
-            SDL_Log("wgpu unavailable before startup, falling back to software");
+            const char* reason = !tvp_window ? "window create failed" : wg::LastError();
+            if (!reason)
+                reason = "unknown";
+            SDL_Log("wgpu unavailable before startup, falling back to software: %s", reason);
             wg::Close();
             if (tvp_window)
                 SDL_DestroyWindow(tvp_window);

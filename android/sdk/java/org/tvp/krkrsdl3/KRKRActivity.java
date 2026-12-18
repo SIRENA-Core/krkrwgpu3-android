@@ -49,7 +49,12 @@ public class KRKRActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         setNativeAssetManager(getAssets());
         this.fullscreen();
-        if (shouldBindEngineOutput() && requestsWgpuOutput()) {
+        RendererArgs.Selection selection = RendererArgs.select(m_gameargs, "wgpu");
+        boolean bind = shouldBindEngineOutput() && requestsWgpuOutput();
+        Log.i("KRKRActivity", "renderer requested="
+                + (selection.requested == null ? "(none)" : selection.requested)
+                + " effective=" + selection.effective + " bind=" + bind);
+        if (bind) {
             try {
                 EngineOutput.bind(mSurface);
             } catch (Throwable t) {
@@ -66,19 +71,7 @@ public class KRKRActivity extends SDLActivity {
     private boolean requestsWgpuOutput() {
         if (Build.VERSION.SDK_INT < 29 || mSurface == null)
             return false;
-        if (m_gameargs == null)
-            return true; // No -render option: the arm64 wgpu kernel defaults to wgpu.
-        String renderer = null;
-        for (int i = 0; i < m_gameargs.size(); i++) {
-            String arg = m_gameargs.get(i);
-            if (arg == null)
-                continue;
-            if (arg.equals("-render") && i + 1 < m_gameargs.size())
-                renderer = m_gameargs.get(i + 1);
-            else if (arg.startsWith("-render="))
-                renderer = arg.substring("-render=".length());
-        }
-        return renderer == null || "wgpu".equals(renderer);
+        return "wgpu".equals(RendererArgs.select(m_gameargs, "wgpu").effective);
     }
 
     private ArrayList<String> readGameArgs(Intent intent) {

@@ -195,12 +195,14 @@ bool TVPParseArguments(int argc, char* argv[])
 
 void TVPSelectRenderer()
 {
+    tTJSVariant opt;
+    bool has_render = false;
 #ifdef KR_ENABLE_VULKAN
     // Experimental SDL_GPU build keeps its comparison contract.
     std::vector<std::string> backends = TVPListAllRenderBackend();
-    tTJSVariant opt;
     TVPSettings.renderer = "software"; // 软渲染保底
-    if (TVPGetCommandLine(TJS_N("-render"), &opt))
+    has_render = TVPGetCommandLine(TJS_N("-render"), &opt);
+    if (has_render)
     {
         ttstr str(opt);
         if (str == TJS_N("opengl") || str == TJS_N("gl") || str == TJS_N("gpu"))
@@ -234,8 +236,8 @@ void TVPSelectRenderer()
     static const char* const default_renderer = "software";
 #endif
     TVPSettings.renderer = default_renderer;
-    tTJSVariant opt;
-    if (TVPGetCommandLine(TJS_N("-render"), &opt))
+    has_render = TVPGetCommandLine(TJS_N("-render"), &opt);
+    if (has_render)
     {
         ttstr str(opt);
         if (str == TJS_N("software") || str == TJS_N("sw"))
@@ -250,6 +252,11 @@ void TVPSelectRenderer()
                                TJS_N("'"));
     }
 #endif
+    ttstr requested_text(TJS_N("(none)"));
+    if (has_render)
+        requested_text = ttstr(opt);
+    TVPAddImportantLog(ttstr(TJS_N("Render selection: requested=")) + requested_text +
+                       TJS_N(" effective=") + TVPSettings.renderer);
     TVPAddImportantLog(ttstr("Selected Render: ") + TVPSettings.renderer);
 }
 bool TVPGetCommandLine(const tjs_char* name, tTJSVariant* value)
