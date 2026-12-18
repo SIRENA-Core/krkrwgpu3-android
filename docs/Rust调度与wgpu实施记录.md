@@ -2220,7 +2220,7 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 本地验证（S8 C/D 构建目录 + 04 测试宿主 APK，非干净目录）：
   - `bash script/package-native.sh C /tmp/kr05-dist-c`（Build ID `18ee7c4f...`）、D
     `/tmp/kr05-dist-d`（`d95b75fe...`）成功；`check-native.py --build C --dist
-    /tmp/kr05-dist-c --apk NativeHost-debug.apk --map C/libkrkrsdl3.so.map
+    /tmp/kr05-dist-c --apk NativeHost-debug.apk --map C/libkrkrsdl3.map
     --expect-wgpu on` 全 PASS（cmake/config、vcpkg 24 包无 SDL、compile_commands
     318 项、build/link、link map 32,728,551 B、dist、apk 4 dex/2 assets、无 SDL）；
     D `--expect-wgpu off` 全 PASS（compile_commands 317 项、map 24,242,881 B）；
@@ -2230,11 +2230,28 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     passed`；Ruby YAML 解析 `yaml ok`；`.github/workflows/native-runtime.yml` 无
     `package-tyn`/`libSDL3.so`/`tyn-runtime`/旧实验输入引用。
   - `git diff --check` 通过。
-- 远端首轮运行与 artifact 身份：待下一提交记录（本轮先提交工作流/脚本，随后
-  push 并触发 `publish=false` 的 verify-only 运行，记录 run id、结论与下载复核实）。
-- 未测/风险：远端工作流首次执行依赖 runner 预接受 Android SDK 许可、JDK17
-  `/usr/lib/jvm/java-17-openjdk-amd64`、Gradle 下载与 Rust 1.96.0/vcpkg 拉取；
-  D 组仅构建与静态校验（未在 CI 运行设备测试）；正式 publish 未授权未触发。
+- 远端首轮运行与 artifact 身份：`git push origin main` 后在 `main`（提交
+  `58efa911f46f17708f08c62b2859ab8c81d12e87`）以 `gh workflow run
+  native-runtime.yml --ref main -f publish=false` 触发 verify-only 运行
+  **50364445286**（<https://github.com/SIRENA-Core/krsdl3-android/actions/runs/50364445286>）：
+  `verify-c` success、`verify-d` success、`redownload-verify` success、`publish`
+  skipped（publish=false，未授权未触发）。`gh run download 50364445286 -n
+  native-arm64-single` 实际 artifact 恰好三文件：`libkrkrsdl3.so` 32,562,176 B /
+  Build ID `411f324afbdf9f64231963d5874ace413581a54b` / SHA-256
+  `142267f2269c4b3728d558558dd5ac2cbb4e052e38de975623ce3c27825178d3`、
+  `SHA256SUMS` 81 B（单行仅 `libkrkrsdl3.so`）、`runtime.md` 1,577 B（`Source:
+  58efa911...`、`Platform:`/`Minimum:`/`Host constraints:`/`Fallback:` 等字段）；
+  下载到本地后用 `check-native.py --dist-only --expect-wgpu on` 再次 PASS
+  （Build ID/NEEDED 8/白名单/SHA/runtime 标记）。`gh release list` 无新 Release
+  （历史 `tyn-arm64-*` 保持不动），`gh workflow list --all` 仅新
+  `Native single-library runtime` active（旧双库工作流无入口）。C 组干净构建
+  可复现、D 组未上传/未进发布目录、负向自测与 publish 门禁（needs 全部验证 +
+  下载后再次校验）均在 CI 生效。
+- 未测/风险：正式 `publish=true` 未授权未执行（`environment: release` 审批与
+  新标签创建路径仅静态审查，未实际触发）；CI 未在 runner 运行设备契约/真机测试
+  （仅构建 `rust_contract/pump_contract/audio_contract` 与 CD 静态/APK 检查）；
+  runner 首次执行已证明 SDK 许可/JDK17/Gradle/Rust/vcpkg 可用，但缓存的首次冷
+  启动耗时未单独统计；D 组仅静态/链接验证，设备验证见 06。
 
 ## 2026-12-19 · 收尾 07 校准项目说明
 
