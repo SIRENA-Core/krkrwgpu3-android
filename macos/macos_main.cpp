@@ -1,4 +1,4 @@
-// S9 macOS host entry: SDL3 window/input/audio + Rust session/scheduler +
+// macOS host entry: native AppKit window/input/audio + Rust session/scheduler +
 // wgpu Metal presenter (shared with Android).
 #include "macos_internal.h"
 #include "macos_output.h"
@@ -118,7 +118,7 @@ int main(int argc, char** argv)
     int32_t result = kr_session_start(session, argc, argv);
     while (result == 0)
     {
-        krkrsdl3::mac::PumpSdlEvents();
+        krkrsdl3::mac::PumpEvents();
         if (kr_session_stopping(session))
             break;
         result = kr_session_tick(session);
@@ -129,7 +129,7 @@ int main(int argc, char** argv)
             waitMs = 0;
         if (waitMs > 16)
             waitMs = 16;
-        krkrsdl3::mac::WaitSdlEvent(waitMs);
+        krkrsdl3::mac::WaitEvent(waitMs);
     }
     kr_session_request_stop(session);
     // Owner-thread teardown; a non-owner quit only requests stop.

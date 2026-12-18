@@ -585,7 +585,7 @@ int TVPDrawSceneOnce(int interval)
     const int remain = interval - static_cast<int>(curTick - lastTick);
     if (remain <= 0)
     {
-        krkrsdl3::mac::PumpSdlEvents();
+        krkrsdl3::mac::PumpEvents();
         if (krkrsdl3::HostTick() != krkrsdl3::EngineResult::Continue)
         {
             ::Application->Terminate();

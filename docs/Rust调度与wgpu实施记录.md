@@ -2403,3 +2403,87 @@ underlay 直连/GPU 网格与 bottomUpReadback 契约。
   黑屏/错误；趋势：PSS mid≈1114 MB（跨游戏峰值），tap 57–110 ms，under-run
   来自视频/切场景瞬态（errors=0）。
 - 未覆盖：20 分钟正式 C/D 混合运行、第二设备/低版本软件路径在本项后续小节记录。
+
+## 2026-12-19 · 收尾 09 macOS 平台服务替换
+
+结论：macOS 宿主已移除 SDL3 窗口/音频依赖，改为 AppKit + CAMetalLayer +
+CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、GPU 层的
+`LayerDrawRect/LayerSetBlend` 与资源延迟销毁，完整游戏路线、缩放/后台恢复、
+音频、存读档和退出均已验证。干净构建与运行均无 SDL。
+
+- 基线 `9ffd543`（macOS S9 SDL 宿主实现 `08cc865`）。改动：
+  - `macos/macos_platform.mm` 重写为 AppKit 原生平台层：`NSApplication`/
+    `NSWindow`/自定义 `KRContentView`（NSTextInputClient、first responder、
+    tracking area、CAMetalLayer）、键鼠映射与 `KR_MAC_AUTOMATION` 自动化
+    （click/key/shot/resize/minimize/restore/quit 直接投递事件或调用原生窗口
+    操作）；`TVPSetWindowFullscreen` 保持原 styleMask/level，将现有窗口 frame
+    扩展到当前屏幕并恢复原 frame（切换 styleMask/level 会导致 CAMetalLayer
+    重建后 wgpu acquire 失败；将全屏改成不调整窗口的实验会让《猫娘乐园1》
+    停在 1280×720 黑屏、无法进入标题）；CoreAudio `kAudioUnitSubType_
+    DefaultOutput` AudioUnit 每缓冲区输出、PCM 转换、队列/播放位置/暂停/
+    代际与销毁等待；NSAlert/NSOpenPanel/NSSavePanel 宿主 UI；原生 IME 文本
+    提交与 first responder。
+  - `macos/CMakeLists.txt` 移除 SDL3 头文件/链接，`macos_platform.mm` 以 ARC
+    编译；`macos_internal.h`/`macos_entry.cpp`/`macos_main.cpp`/
+    `macos_output.cpp` 适配原生视图/输出；`macos/README.md` 更新构建、运行、
+    宿主行为、自动化与限制。
+  - 共享渲染修复（`cpp/core/render/wgpu/Backend.inc`）：`DrawWindowTexture`/
+    `DrawWindowTextureScreen` 支持 GPU target/texture 句柄（此前 macOS 无
+    Live2D/GLES 钩子时 D3D 合成目标绑定到主 sprite 后落入 `Failed()`，表现为
+    持续 `wgpu acquire` 重试/黑屏）；补齐 `LayerSetBlend`/`LayerDrawRect` 的
+    GPU 网格路径（D3D `ComposeLayerManager`、`DrawEmoteTarget`、转场快照依赖
+    该接口，此前继承的软件实现使用 CPU `CurrentTarget` 为空而空操作）；
+    `rust/presenter/src/gpu.rs` 对已进入当前帧命令/网格的资源延迟到
+    `draw_layers` 记录并提交后释放，避免同帧销毁的贴图让 `record_frame` 报
+    `missing texture`。Android C/D 库与契约目标重新构建通过；C 组更新库在
+    TB375FC 上启动《猫娘乐园1》标题页（`/tmp/android_c09_title.png`）显示正常。
+- 构建与产物身份（macOS `Release`，Xcode 27.0/SDK 27.0，Rust 1.96.0，
+  构建目录 `krsdl3-build/S9/macos`，`cmake --build ... --target krkrsdl3_macos`
+  无待办；`cargo test --locked --release` 3 项通过）：
+
+| 产物 | 字节 | UUID/哈希 |
+| --- | ---: | --- |
+| `krkrsdl3_macos` | 17,283,648 | UUID `6D935384-6955-371E-96E4-050F79B3E3A0`；SHA-256 `70b0f2b91685768e2af0a61ac21926cd74aebb97cae66b526369b49190aae8a8` |
+
+  Android 回归产物：C `libkrkrsdl3.so` 32,568,616 B Build ID
+  `e2800ae937e45ad307f4e1c9fd231205149f9b88` SHA-256
+  `5a46fc3325f559453734285ea754a5acfc611215beac109560276666587c820e`；
+  D `libkrkrsdl3.so` 28,767,304 B Build ID
+  `7065413a0c592ee6271402a52eb60163da58b8db`（未受软件路径改动影响，与 08 相同）；
+  测试宿主 `/tmp/NativeHost-C-09.apk` 18,319,134 B SHA-256
+  `6ee399044b3db933c89158d980807019d792adac95b52d174b1d146bb07fd127`。
+- 动态依赖与进程映射：`otool -L krkrsdl3_macos` 仅列 ffmpeg/libpng/freetype/
+  jpeg-turbo/libvorbis/opusfile/webp/oniguruma/plutovg/libz 与 Cocoa、Metal、
+  QuartzCore、OpenGL、AudioToolbox、CoreAudio、CoreGraphics、ImageIO、
+  CoreVideo、Foundation、IOKit、libobjc/libSystem 等系统库，无 SDL；运行
+  `/tmp/mac_scene` 时 `lsof -p` 未发现 SDL 动态库映射。
+- 验证（macOS 27.2.1 / Apple M1 Pro，`/tmp/g2_mac` 为只读源复制出的隔离
+  副本，不读取原存档）：
+  - 完整游戏《猫娘乐园1》：标题（GAME START/DATA LOAD/CONFIG/EXTRA/EXIT）
+    → 点击 GAME START 加载进入序章天空与对话（“Thank you very much! I'm
+    heading out now!”、角色名 Mover 与底部 UI）→ Q.S 写入隔离 `savedata`
+    `data100.bmp` 133,950 B、`datasc.ksd` 5,574 B、`datasu.ksd` 4,044 B、
+    `data_anchor.ksd` 78,394 B 并高亮 Q.S 按钮 → Q.L 恢复同一台词与 UI
+    （截图 `/tmp/mac_g2_l3.png`）→ 自动化 quit 投递关闭事件显示 AskExit
+    对话框（`/tmp/mac_g2_r_ask.png`）→ 点击 YES 后退出码 0、无 ShowException/
+    `Render present failed`/`Render output unavailable`/audio open failed。
+  - 缩放/后台恢复：G2 剧情中 `resize,1280,720` 后输出提交 generation 3，
+    截图 1920×1048→1280×720（`/tmp/mac_g2_resize.png`），`minimize` 期间
+    调度 `reason=Background`，`restore` 后 presents 51→52→... 继续推进
+    （`/tmp/mac_g2_resumed.png`），随后退出码 0。自建 640×360 动画场景
+    `tests/render/startup.tjs` 复跑：`resize,960,540` 提交 generation 3、
+    截图 640×360→960×540，minimize/restore 后动画截图与恢复前不同且 presents
+    继续增长，quit 退出码 0。
+  - 音频：`/tmp/mac_audio` 自制 1 秒 44.1 kHz 16-bit 立体声 WAV 经
+    `WaveSoundBuffer` 播放，0.5 s 状态 `play`、3.5 s 状态 `stop` 后
+    `System.exit(0)`，进程退出码 0、无 audio open failed；G2 运行中 BGM/语音
+    路径未出现错误日志。
+  - 构建清理：清理临时调试输出后重跑 `cmake --build` 无待办；临时日志与
+    `/tmp` 产物不入库，`git diff --check` 通过。
+- 未覆盖与限制：macOS 不编入 Live2D/Cubism 与 `krkrgles`（缺少已授权 arm64
+  Cubism Core，含 Live2D 场景按缺失插件处理）；仅 wgpu Metal，无 GL/软件
+  回退；未签名、未公证、未做 app bundle/发布打包；未覆盖外部显示器切换、
+  休眠唤醒、全键盘快捷键与 IME 候选窗定位细节；Android A/B 组与 TYN 未在本项
+  重跑/改动。回退：撤回本项 macOS 文件与共享 wgpu 修复（`Backend.inc`/
+  `rust/presenter/src/gpu.rs`）并重建对应产物；macOS 变体与 Android 分支相互
+  独立，可整体撤回 `macos/` 与根 CMake Apple 分支。

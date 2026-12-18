@@ -5,6 +5,8 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 17)
+set(CMAKE_OBJCXX_STANDARD 17)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 enable_language(OBJCXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/CMakeLists.txt)
@@ -46,6 +48,12 @@ add_executable(krkrsdl3_macos
     ${KRKRSDL_TJS2_SRC}
     ${MACOS_ENVIRON_SRC})
 
+# The native AppKit/CoreAudio platform layer owns Objective-C objects; compile
+# it with ARC so window/delegate/view lifetimes are managed without manual
+# retain/release.
+set_source_files_properties(${MACOS_SOURCE_DIR}/macos_platform.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+
 target_include_directories(krkrsdl3_macos PRIVATE
     ${MACOS_SOURCE_DIR}
     ${MACOS_SOURCE_DIR}/include
@@ -65,7 +73,6 @@ target_include_directories(krkrsdl3_macos PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tjs2
     ${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter
     /opt/homebrew/include
-    /opt/homebrew/include/SDL3
     /opt/homebrew/include/freetype2
     /opt/homebrew/include/opus
     /opt/homebrew/include/webp
@@ -123,7 +130,6 @@ find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
 
 target_link_libraries(krkrsdl3_macos PRIVATE
     ${MAC_PRESENTER_LIB}
-    SDL3
     avformat avcodec avutil swresample swscale
     png freetype jpeg turbojpeg
     vorbis vorbisfile vorbisenc ogg

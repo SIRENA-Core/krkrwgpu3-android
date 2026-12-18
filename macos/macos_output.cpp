@@ -1,6 +1,6 @@
 // Desktop replacement for cpp/core/render/wgpu/Output.cpp (Android JNI bridge).
-// Presents the Rust wgpu presenter (Metal on macOS) directly into the SDL
-// window's NSView.
+// Presents the Rust wgpu presenter (Metal on macOS) directly into the native
+// NSWindow content view (CAMetalLayer attached by wgpu).
 #include "wgpu/Output.h"
 #include "macos_output.h"
 #include "krwg.h"

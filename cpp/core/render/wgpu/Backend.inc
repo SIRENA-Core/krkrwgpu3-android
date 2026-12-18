@@ -35,6 +35,9 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
     bool enableUniformColor = false;
     float uniformColor[4] = {0, 0, 0, 0};
     bool skipDraw = false;
+    int layerBlendMethod = 1;
+    float layerOpacity = 1.0f;
+    float layerColor[4] = {0, 0, 0, 0};
 
     GpuTexture* FindGpuTexture(void* handle)
     {
@@ -205,31 +208,47 @@ public:
         m.bottom = std::max(m.bottom, y + dh);
     }
 
+    bool QueueGpuWindowTexture(void* handle, float x, float y, float w, float h,
+                               uint32_t blend)
+    {
+#if defined(KR_WGPU_GPU_MESH)
+        uint64_t resource = 0;
+        if (auto* target = FindGpuTarget(handle))
+            resource = target->id;
+        else if (auto* texture = FindGpuTexture(handle))
+            resource = texture->id;
+        if (resource)
+        {
+            const float rect[4] = {x / width, y / height, w / width, h / height};
+            wg::Queue(resource, rect, blend);
+            return true;
+        }
+#else
+        (void)handle, (void)x, (void)y, (void)w, (void)h, (void)blend;
+#endif
+        return false;
+    }
+
     void DrawWindowTexture(void* handle, float x, float y, float w, float h) override
     {
+        if (QueueGpuWindowTexture(handle, x, y, w, h, 0))
+            return;
         Draw(handle, x, y, w, h, 0);
     }
 
     void DrawWindowTextureScreen(void* handle, float x, float y, float w, float h) override
     {
-        Draw(handle, x, y, w, h, TVPUnderlayPresented ? 3 : 2);
+        const uint32_t blend = TVPUnderlayPresented ? 3 : 2;
+        if (QueueGpuWindowTexture(handle, x, y, w, h, blend))
+            return;
+        Draw(handle, x, y, w, h, blend);
     }
 
     void DrawWindowTexturePremultiplied(void* handle, float x, float y, float w, float h) override
     {
+        if (QueueGpuWindowTexture(handle, x, y, w, h, 1))
+            return;
         const float rect[4] = {x / width, y / height, w / width, h / height};
-#if defined(KR_WGPU_GPU_MESH)
-        if (auto* target = FindGpuTarget(handle))
-        {
-            wg::Queue(target->id, rect, 1);
-            return;
-        }
-        if (auto* texture = FindGpuTexture(handle))
-        {
-            wg::Queue(texture->id, rect, 1);
-            return;
-        }
-#endif
         auto* image = FindTexture(handle);
         if (!image || !UploadOverlay(image->pixels.data(), image->width, image->height,
                                      image->width * 4))
@@ -381,6 +400,67 @@ public:
         if (!wg::TargetUpload(target->id, (uint32_t)w, (uint32_t)h, (uint32_t)pitch, pixels,
                               span))
             wg::Failed();
+    }
+
+    void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override
+    {
+        layerBlendMethod = method;
+        layerOpacity = opacity;
+        if (uniformColor)
+            std::memcpy(layerColor, uniformColor, sizeof(layerColor));
+        TVPSoftwareRenderBackend::LayerSetBlend(method, opacity, uniformColor);
+    }
+
+    void LayerDrawRect(void* handle,
+                       float x,
+                       float y,
+                       float w,
+                       float h,
+                       float u0 = 0.0f,
+                       float v0 = 0.0f,
+                       float u1 = 1.0f,
+                       float v1 = 1.0f) override
+    {
+#if defined(KR_WGPU_GPU_MESH)
+        if (targetIsGpu && currentTarget && w > 0.0f && h > 0.0f)
+        {
+            auto* target = FindGpuTarget(currentTarget);
+            const uint64_t resource = ResourceId(handle);
+            if (target && resource)
+            {
+                const float tw = (float)target->width;
+                const float th = (float)target->height;
+                const float x0 = x / tw * 2.0f - 1.0f;
+                const float x1 = (x + w) / tw * 2.0f - 1.0f;
+                const float y0 = 1.0f - y / th * 2.0f;
+                const float y1 = 1.0f - (y + h) / th * 2.0f;
+                const float vertices[16] = {
+                    x0, y0, u0, v0, x1, y0, u1, v0,
+                    x0, y1, u0, v1, x1, y1, u1, v1,
+                };
+                const uint16_t indices[6] = {0, 1, 2, 1, 3, 2};
+                uint32_t code = 0;
+                if (layerBlendMethod == 3)
+                    code = 3;
+                else if (layerBlendMethod == 5 || layerBlendMethod == 6)
+                    code = 1;
+                KrMeshCmd cmd{};
+                cmd.target = target->id;
+                cmd.texture = resource;
+                cmd.mask = 0;
+                cmd.flags = 0;
+                cmd.blend = code;
+                cmd.opacity = layerOpacity;
+                const float white[4] = {1, 1, 1, 1};
+                std::memcpy(cmd.modulation, white, sizeof(cmd.modulation));
+                std::memcpy(cmd.uniform_color, layerColor, sizeof(cmd.uniform_color));
+                if (!wg::DrawMesh(cmd, vertices, 4, indices, 6))
+                    wg::Failed();
+                return;
+            }
+        }
+#endif
+        TVPSoftwareRenderBackend::LayerDrawRect(handle, x, y, w, h, u0, v0, u1, v1);
     }
 
     void SetMask(void* handle) override

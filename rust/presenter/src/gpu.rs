@@ -152,6 +152,7 @@ pub struct Renderer {
     dummy_mask: Image,
     compositors: Vec<(TextureFormat, Compositor)>,
     resources: HashMap<u64, Resource>,
+    retired: Vec<u64>,
     next_id: u64,
     frame: FrameState,
     vertex_buf: Option<Buffer>,
@@ -293,6 +294,7 @@ impl Renderer {
             dummy_mask,
             compositors: Vec::new(),
             resources: HashMap::new(),
+            retired: Vec::new(),
             next_id: 1,
             frame: FrameState::default(),
             vertex_buf: None,
@@ -374,10 +376,39 @@ impl Renderer {
         id
     }
 
-    pub fn destroy_resource(&mut self, id: u64) {
+    fn resource_in_frame(&self, id: u64) -> bool {
+        self.frame
+            .cmds
+            .iter()
+            .any(|cmd| matches!(cmd, FrameCmd::Clear { target, .. } if *target == id))
+            || self.frame.draws.iter().any(|draw| {
+                draw.target == id || draw.texture == id || draw.mask == id
+            })
+    }
+
+    fn forget_resource(&mut self, id: u64) {
         if self.resources.remove(&id).is_some() {
             self.bind_cache
                 .retain(|(texture, mask), _| *texture != id && *mask != id);
+        }
+    }
+
+    pub fn destroy_resource(&mut self, id: u64) {
+        if !self.resources.contains_key(&id) {
+            return;
+        }
+        if self.resource_in_frame(id) {
+            if !self.retired.contains(&id) {
+                self.retired.push(id);
+            }
+        } else {
+            self.forget_resource(id);
+        }
+    }
+
+    fn release_retired(&mut self) {
+        for id in std::mem::take(&mut self.retired) {
+            self.forget_resource(id);
         }
     }
 
@@ -1036,29 +1067,34 @@ impl Renderer {
             self.compositors.push((format, compositor));
         }
         let frame = std::mem::take(&mut self.frame);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.record_frame(&mut encoder, frame)?;
-        {
-            let compositor = &self
-                .compositors
-                .iter()
-                .find(|(f, _)| *f == format)
-                .ok_or("missing compositor")?
-                .1;
-            let mut draw_layers = Vec::with_capacity(layers.len());
-            for layer in layers {
-                let resource = self.resources.get(&layer.resource).ok_or("missing layer")?;
-                draw_layers.push(Layer {
-                    image: &resource.image,
-                    rect: layer.rect,
-                    blend: layer.blend,
-                });
+        let result = (|| -> Result<(), &'static str> {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.record_frame(&mut encoder, frame)?;
+            {
+                let compositor = &self
+                    .compositors
+                    .iter()
+                    .find(|(f, _)| *f == format)
+                    .ok_or("missing compositor")?
+                    .1;
+                let mut draw_layers = Vec::with_capacity(layers.len());
+                for layer in layers {
+                    let resource =
+                        self.resources.get(&layer.resource).ok_or("missing layer")?;
+                    draw_layers.push(Layer {
+                        image: &resource.image,
+                        rect: layer.rect,
+                        blend: layer.blend,
+                    });
+                }
+                compositor.record(&mut encoder, target, &draw_layers)?;
             }
-            compositor.record(&mut encoder, target, &draw_layers)?;
-        }
-        self.queue
-            .submit([encoder.finish()])
-            .ok_or("submission failed")?;
-        Ok(())
+            self.queue
+                .submit([encoder.finish()])
+                .ok_or("submission failed")?;
+            Ok(())
+        })();
+        self.release_retired();
+        result
     }
 }

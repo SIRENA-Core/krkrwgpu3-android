@@ -1,18 +1,18 @@
 #pragma once
 
 #include "common/EngineEvent.h"
-#include <SDL3/SDL.h>
+#include <cstdint>
 
 namespace krkrsdl3::mac
 {
 void SetSession(uint64_t session);
 uint64_t SessionId();
 void PostEvent(const EngineEvent& event);
-void PumpSdlEvents();
-bool WaitSdlEvent(int timeoutMs);
+void PumpEvents();
+bool WaitEvent(int timeoutMs);
 bool InitHost();
 void ShutdownHost();
-SDL_Window* Window();
+void* Window();
 void* MetalView();
 uint64_t OutputGeneration();
 void BumpOutputGeneration();
