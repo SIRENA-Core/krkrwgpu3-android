@@ -166,3 +166,58 @@ cmake --build "$TEST_BUILD" --target krkrsdl3
 运行。使用软件后端和固定随机种子，比对 512 组完整目标。第二次绘制使用略低于
 1 的红色调制量，保证所有字节仍舍入为原值，同时禁止进入优化路径。
 预期退出 0，打印 512 software mesh comparisons passed。删除本轮设备临时目录。
+
+## S2 Rust 会话 FFI 契约
+
+B 组（`KR_ENABLE_RUST=ON`）的会话所有权已迁入 `rust/src/`：
+
+- `clock.rs`：可替换时钟 `Clock`，生产用 `SystemClock`（`Instant` 锚点单调纳秒），
+  测试用 `ManualClock`（`AtomicU64`，`advance`/`set`）验证停止时间戳与状态变化。
+- `event.rs`：内部 `EngineEvent` 与 `KrEngineEvent`（C ABI v2）互转。判别值、阶段和
+  坐标空间与 `cpp/environ/common/EngineEvent.h` 一致；文本为自有字节副本（不假定
+  UTF-8/NUL 结尾），`from_raw` 校验结构大小、枚举范围、空指针长度与 1 MiB 上限。
+- `session.rs`：单会话状态机，持有会话代际 id、owner 线程、停止/失败标志、嵌套
+  `depth`、跨线程事件队列、Close 计数、唤醒序号及延迟销毁。回调一律不持锁调用，
+  允许同步重入 `post`/`request_stop`/`quit` 与查询；回调返回码仅接受 0/1/2。
+  `quit` 在 `depth > 0` 时延迟到最外层调用返回，`finish` 先注销 callbacks、清空
+  队列再调用 `destroy` 恰好一次。
+- `ffi.rs`：全局注册表（每进程仅允许一次成功 `create`，失败不占名额；已占用后
+  再次 `create` 返回 0）与 `kr_session_*` 导出。注册表锁只覆盖查找/插入/移除，
+  调用会话方法或回调前克隆 `Arc<Session>` 并释放锁，销毁回调中重入 FFI 不会死锁。
+  旧 id 在销毁后视为 stale：`post` 返回 `KR_SESSION_ERR_STALE`，`owner_event`/`tick`
+  返回 `KR_SESSION_FAILURE`，`stopping` 返回 1（fail-closed），`pending_quit` 返回 0。
+- 常量与错误码：`KR_SESSION_ABI_VERSION=2`，`CONTINUE/SUCCESS/FAILURE=0/1/2`，
+  `OK=0, ERR_VERSION=-1, ERR_INVALID=-2, ERR_STALE=-3, ERR_STOPPING=-4, ERR_OWNER=-5`。
+  `start`/`owner_event`/`tick` 非 owner 或 stale 返回失败（2）；`post` 跨线程安全，
+  返回前复制事件文本，空指针/非法事件返回 `ERR_INVALID`。布局由
+  `cpp/environ/RustBridge.h` 的 `static_assert`/`offsetof` 与 Rust 测试共同校验。
+
+B 组 `cpp/environ/sdl3/EngineSession.cpp` 的 SDL 回调只做 `SDL_Event` 翻译与转发：
+非 owner 的输入/关闭事件经 `kr_session_post` 入 Rust 队列，owner 事件经
+`kr_session_owner_event`（先 drain 再处理当前事件），`SDL_AppIterate` 经
+`kr_session_tick`（先 drain 再 tick），`SDL_AppQuit` 经 `kr_session_quit`。
+旧 `kr_rust_dispatch` 仍导出并保留在 `rust_contract` 旧 R3 断言中作对照，B 组运行
+路径不再调用它，C++/Rust 双重排队已取消。A 组（`KR_ENABLE_RUST=OFF`）继续走原
+C++ `Session` 实现不变。
+
+主机单元测试（在 `rust/` 下，不依赖设备）：
+
+```sh
+cargo test --features scheduler --locked --target-dir /tmp/s2-cargo-test
+```
+
+覆盖时钟推进/替换、事件 raw↔internal 校验与字节副本、FIFO/Close 计数、同步重入
+post/stop/quit、延迟销毁、销毁期间消息与回调注销、并发生产者与停止、唤醒序号与
+条件变量等待、Registry 过期会话与全局 FFI 序列。设备契约与 R0 一样在 B 组独立
+arm64 构建中执行：
+
+```sh
+cmake --build "$BUILD_B" --target krkrsdl3 rust_contract
+```
+
+将 `rust_contract`、`libkrkrsdl3.so` 与配套 `libSDL3.so` 放入设备独立临时目录，
+以 `LD_LIBRARY_PATH=. ./rust_contract` 运行。测试先断言旧 R3 版本/probe/dispatch
+与七轮纳秒开销输出，再校验 S2 结构布局、create 校验与单进程单次创建、非 owner
+拒绝与跨线程 post 文本副本、队列先于当前事件、Close 计数与 tick 顺序、回调内
+重入 post/stop/quit 及失败后 stale 语义；进程退出码应为 0。由于单会话约束，
+每个进程只运行一次该契约程序。

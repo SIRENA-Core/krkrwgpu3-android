@@ -1,4 +1,15 @@
-//! Internal scheduler. C++ retains session ownership.
+//! Scheduler and session runtime for krkrsdl3.
+#[cfg(feature = "scheduler")]
+mod clock;
+#[cfg(feature = "scheduler")]
+mod event;
+#[cfg(feature = "scheduler")]
+mod session;
+#[cfg(feature = "scheduler")]
+mod ffi;
+
+// Scheduler ABI. Session ownership lives in `session`/`ffi`; the older R3
+// probe and dispatch exports remain for A/B contract comparison.
 #[cfg(feature = "scheduler")]
 mod scheduler {
     const ABI_VERSION: u32 = 1;

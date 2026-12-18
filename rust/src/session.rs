@@ -1,0 +1,1025 @@
+//! Session ownership, event queue, stop state and deferred destruction.
+//!
+//! All callbacks are invoked without holding the session state lock so C++
+//! code may synchronously re-enter the FFI (post, request_stop, quit, queries).
+
+use std::collections::VecDeque;
+use std::ffi::{c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
+
+use crate::clock::Clock;
+use crate::event::{EngineEvent, EventType, KrEngineEvent};
+
+pub const CONTINUE: i32 = 0;
+pub const SUCCESS: i32 = 1;
+pub const FAILURE: i32 = 2;
+
+pub const POST_OK: i32 = 0;
+pub const ERR_INVALID: i32 = -2;
+pub const ERR_STALE: i32 = -3;
+pub const ERR_STOPPING: i32 = -4;
+#[cfg_attr(not(test), allow(dead_code))]
+pub const ERR_OWNER: i32 = -5;
+
+pub type StartEngineFn = unsafe extern "C" fn(*mut c_void, i32, *const *mut c_char) -> i32;
+pub type HandleEventFn = unsafe extern "C" fn(*mut c_void, *const KrEngineEvent) -> i32;
+pub type TickFn = unsafe extern "C" fn(*mut c_void) -> i32;
+pub type DestroyFn = unsafe extern "C" fn(*mut c_void);
+
+#[derive(Clone, Copy)]
+pub struct EngineCallbacks {
+    pub context: *mut c_void,
+    pub start_engine: StartEngineFn,
+    pub handle_event: HandleEventFn,
+    pub tick: TickFn,
+    pub destroy: DestroyFn,
+}
+
+// The callbacks carry a raw context pointer whose validity is part of the
+// session lifetime contract; the session itself is shared across threads.
+unsafe impl Send for EngineCallbacks {}
+unsafe impl Sync for EngineCallbacks {}
+
+struct State {
+    stopping: bool,
+    failed: bool,
+    depth: u32,
+    destroy_requested: bool,
+    destroyed: bool,
+    callbacks: Option<EngineCallbacks>,
+    queue: VecDeque<EngineEvent>,
+    queued_quits: u32,
+    wake_seq: u64,
+    stopped_at_ns: u64,
+}
+
+pub struct Session {
+    id: u64,
+    owner: ThreadId,
+    clock: Arc<dyn Clock>,
+    state: Mutex<State>,
+    changed: Condvar,
+    destroyed: AtomicBool,
+}
+
+impl Session {
+    pub fn new(
+        id: u64,
+        owner: ThreadId,
+        clock: Arc<dyn Clock>,
+        callbacks: EngineCallbacks,
+    ) -> Self {
+        Self {
+            id,
+            owner,
+            clock,
+            state: Mutex::new(State {
+                stopping: false,
+                failed: false,
+                depth: 0,
+                destroy_requested: false,
+                destroyed: false,
+                callbacks: Some(callbacks),
+                queue: VecDeque::new(),
+                queued_quits: 0,
+                wake_seq: 0,
+                stopped_at_ns: 0,
+            }),
+            changed: Condvar::new(),
+            destroyed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn is_owner(&self) -> bool {
+        thread::current().id() == self.owner
+    }
+
+    pub fn is_destroyed(&self) -> bool {
+        self.destroyed.load(Ordering::Acquire)
+    }
+
+    pub fn stopping(&self) -> bool {
+        if self.is_destroyed() {
+            return true;
+        }
+        let state = self.lock_state();
+        state.stopping || state.destroyed
+    }
+
+    pub fn pending_quit(&self) -> u32 {
+        if self.is_destroyed() {
+            return 0;
+        }
+        let state = self.lock_state();
+        if state.destroyed {
+            0
+        } else {
+            state.queued_quits
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn wake_seq(&self) -> u64 {
+        self.lock_state().wake_seq
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn stopped_at_ns(&self) -> u64 {
+        self.lock_state().stopped_at_ns
+    }
+
+    /// Wait until `wake_seq` differs from `seen`, or the timeout expires.
+    /// Returns the latest wake sequence. A change that happened before the
+    /// wait is observed immediately (no lost wakeups).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn wait_change(&self, seen: u64, timeout_ms: u64) -> u64 {
+        let mut state = self.lock_state();
+        if state.wake_seq != seen || timeout_ms == 0 {
+            return state.wake_seq;
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while state.wake_seq == seen {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (guard, _) = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|poison| poison.into_inner());
+            state = guard;
+        }
+        state.wake_seq
+    }
+
+    pub fn start(&self, argc: i32, argv: *const *mut c_char) -> i32 {
+        if self.is_destroyed() {
+            return FAILURE;
+        }
+        let callbacks = {
+            let mut state = self.lock_state();
+            if state.destroyed {
+                return FAILURE;
+            }
+            if state.stopping {
+                return if state.failed { FAILURE } else { SUCCESS };
+            }
+            state.depth += 1;
+            state.callbacks
+        };
+        let result = match callbacks {
+            Some(cb) => normalize_result(unsafe { (cb.start_engine)(cb.context, argc, argv) }),
+            None => FAILURE,
+        };
+        self.complete_invoke(result)
+    }
+
+    pub fn owner_event(&self, raw: &KrEngineEvent) -> i32 {
+        let event = match unsafe { EngineEvent::from_raw(raw) } {
+            Ok(event) => event,
+            Err(_) => return FAILURE,
+        };
+        if self.is_destroyed() {
+            return FAILURE;
+        }
+        {
+            let mut state = self.lock_state();
+            if state.destroyed {
+                return FAILURE;
+            }
+            if state.stopping {
+                return if state.failed { FAILURE } else { SUCCESS };
+            }
+            state.depth += 1;
+        }
+        let mut result = self.drain();
+        if result == CONTINUE {
+            result = match self.callbacks() {
+                Some(cb) => normalize_result(
+                    event.with_raw(|raw| unsafe { (cb.handle_event)(cb.context, raw) }),
+                ),
+                None => FAILURE,
+            };
+        }
+        self.complete_invoke(result)
+    }
+
+    pub fn tick(&self) -> i32 {
+        if self.is_destroyed() {
+            return FAILURE;
+        }
+        {
+            let mut state = self.lock_state();
+            if state.destroyed {
+                return FAILURE;
+            }
+            if state.stopping {
+                return if state.failed { FAILURE } else { SUCCESS };
+            }
+            state.depth += 1;
+        }
+        let mut result = self.drain();
+        if result == CONTINUE {
+            result = match self.callbacks() {
+                Some(cb) => normalize_result(unsafe { (cb.tick)(cb.context) }),
+                None => FAILURE,
+            };
+        }
+        self.complete_invoke(result)
+    }
+
+    pub fn post(&self, raw: &KrEngineEvent) -> i32 {
+        let event = match unsafe { EngineEvent::from_raw(raw) } {
+            Ok(event) => event,
+            Err(_) => return ERR_INVALID,
+        };
+        let mut state = self.lock_state();
+        if state.destroyed || self.is_destroyed() {
+            return ERR_STALE;
+        }
+        if state.stopping {
+            return ERR_STOPPING;
+        }
+        if event.r#type == EventType::Close {
+            state.queued_quits = state.queued_quits.saturating_add(1);
+        }
+        state.queue.push_back(event);
+        state.wake_seq = state.wake_seq.wrapping_add(1);
+        self.changed.notify_all();
+        POST_OK
+    }
+
+    pub fn request_stop(&self) {
+        let mut state = self.lock_state();
+        if state.destroyed || state.stopping {
+            return;
+        }
+        state.stopping = true;
+        state.stopped_at_ns = self.clock.now_ns();
+        state.wake_seq = state.wake_seq.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    pub fn quit(&self) {
+        self.request_stop();
+        {
+            let mut state = self.lock_state();
+            if state.destroyed {
+                return;
+            }
+            state.queue.clear();
+            state.queued_quits = 0;
+            state.destroy_requested = true;
+            state.wake_seq = state.wake_seq.wrapping_add(1);
+            self.changed.notify_all();
+        }
+        self.finish();
+    }
+
+    /// Complete deferred destruction once the outermost callback unwinds.
+    pub fn finish(&self) {
+        let callbacks = {
+            let mut state = self.lock_state();
+            if !(state.destroy_requested && state.depth == 0 && !state.destroyed) {
+                return;
+            }
+            state.destroyed = true;
+            self.destroyed.store(true, Ordering::SeqCst);
+            let callbacks = state.callbacks.take();
+            state.queue.clear();
+            state.queued_quits = 0;
+            state.stopping = true;
+            state.wake_seq = state.wake_seq.wrapping_add(1);
+            self.changed.notify_all();
+            callbacks
+        };
+        if let Some(cb) = callbacks {
+            unsafe { (cb.destroy)(cb.context) };
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn callbacks(&self) -> Option<EngineCallbacks> {
+        let state = self.lock_state();
+        if state.destroyed {
+            None
+        } else {
+            state.callbacks
+        }
+    }
+
+    fn drain(&self) -> i32 {
+        loop {
+            let (event, callbacks) = {
+                let mut state = self.lock_state();
+                let Some(event) = state.queue.pop_front() else {
+                    return CONTINUE;
+                };
+                if event.r#type == EventType::Close {
+                    state.queued_quits = state.queued_quits.saturating_sub(1);
+                }
+                (event, state.callbacks)
+            };
+            let Some(cb) = callbacks else {
+                return FAILURE;
+            };
+            let result = normalize_result(
+                event.with_raw(|raw| unsafe { (cb.handle_event)(cb.context, raw) }),
+            );
+            let stopping = {
+                let state = self.lock_state();
+                state.stopping || state.destroyed
+            };
+            if result != CONTINUE || stopping {
+                return if result == FAILURE { FAILURE } else { SUCCESS };
+            }
+        }
+    }
+
+    fn complete_invoke(&self, result: i32) -> i32 {
+        {
+            let mut state = self.lock_state();
+            state.depth = state.depth.saturating_sub(1);
+            if result == FAILURE {
+                state.failed = true;
+            }
+        }
+        if result != CONTINUE {
+            self.request_stop();
+        }
+        self.finish();
+        let state = self.lock_state();
+        if state.failed {
+            FAILURE
+        } else if state.stopping || state.destroyed {
+            SUCCESS
+        } else {
+            result
+        }
+    }
+}
+
+fn normalize_result(code: i32) -> i32 {
+    if (CONTINUE..=FAILURE).contains(&code) {
+        code
+    } else {
+        FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+    use crate::event::{EventType, InputPhase};
+    use std::sync::atomic::{AtomicI32, AtomicU32};
+    use std::thread;
+    use std::time::Duration;
+
+    type HandleBehavior = Arc<dyn Fn(&TestCtx, &Session, &EngineEvent) -> i32 + Send + Sync>;
+    type TickBehavior = Arc<dyn Fn(&TestCtx, &Session) -> i32 + Send + Sync>;
+    type DestroyBehavior = Arc<dyn Fn(&TestCtx, &Session) + Send + Sync>;
+    type StartBehavior =
+        Arc<dyn Fn(&TestCtx, &Session, i32, *const *mut c_char) -> i32 + Send + Sync>;
+
+    struct RecordedEvent {
+        r#type: EventType,
+        x: f32,
+        text: Vec<u8>,
+    }
+
+    struct TestCtx {
+        session: Mutex<Option<std::sync::Weak<Session>>>,
+        start_calls: AtomicU32,
+        tick_calls: AtomicU32,
+        handle_calls: AtomicU32,
+        destroy_calls: AtomicU32,
+        start_code: AtomicI32,
+        tick_code: AtomicI32,
+        handle_code: AtomicI32,
+        events: Mutex<Vec<RecordedEvent>>,
+        log: Mutex<Vec<String>>,
+        on_start: Mutex<Option<StartBehavior>>,
+        on_handle: Mutex<Option<HandleBehavior>>,
+        on_tick: Mutex<Option<TickBehavior>>,
+        on_destroy: Mutex<Option<DestroyBehavior>>,
+    }
+
+    impl TestCtx {
+        fn new() -> Self {
+            Self {
+                session: Mutex::new(None),
+                start_calls: AtomicU32::new(0),
+                tick_calls: AtomicU32::new(0),
+                handle_calls: AtomicU32::new(0),
+                destroy_calls: AtomicU32::new(0),
+                start_code: AtomicI32::new(CONTINUE),
+                tick_code: AtomicI32::new(CONTINUE),
+                handle_code: AtomicI32::new(CONTINUE),
+                events: Mutex::new(Vec::new()),
+                log: Mutex::new(Vec::new()),
+                on_start: Mutex::new(None),
+                on_handle: Mutex::new(None),
+                on_tick: Mutex::new(None),
+                on_destroy: Mutex::new(None),
+            }
+        }
+
+        fn push_log(&self, entry: &str) {
+            self.log.lock().unwrap().push(entry.to_string());
+        }
+
+        fn log_entries(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+
+        fn recorded(&self) -> Vec<(EventType, f32, Vec<u8>)> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|event| (event.r#type, event.x, event.text.clone()))
+                .collect()
+        }
+    }
+
+    unsafe extern "C" fn mock_start(
+        context: *mut c_void,
+        argc: i32,
+        argv: *const *mut c_char,
+    ) -> i32 {
+        let ctx = unsafe { &*(context as *const TestCtx) };
+        ctx.start_calls.fetch_add(1, Ordering::SeqCst);
+        let session = ctx
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap();
+        let behavior = ctx.on_start.lock().unwrap().clone();
+        match behavior.as_ref() {
+            Some(callback) => callback(ctx, &session, argc, argv),
+            None => ctx.start_code.load(Ordering::SeqCst),
+        }
+    }
+
+    unsafe extern "C" fn mock_handle(
+        context: *mut c_void,
+        raw: *const KrEngineEvent,
+    ) -> i32 {
+        let ctx = unsafe { &*(context as *const TestCtx) };
+        ctx.handle_calls.fetch_add(1, Ordering::SeqCst);
+        let event = unsafe { EngineEvent::from_raw(&*raw) }.expect("valid raw event");
+        ctx.events.lock().unwrap().push(RecordedEvent {
+            r#type: event.r#type,
+            x: event.x,
+            text: event.text.clone(),
+        });
+        let session = ctx
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap();
+        let behavior = ctx.on_handle.lock().unwrap().clone();
+        match behavior.as_ref() {
+            Some(callback) => callback(ctx, &session, &event),
+            None => ctx.handle_code.load(Ordering::SeqCst),
+        }
+    }
+
+    unsafe extern "C" fn mock_tick(context: *mut c_void) -> i32 {
+        let ctx = unsafe { &*(context as *const TestCtx) };
+        ctx.tick_calls.fetch_add(1, Ordering::SeqCst);
+        let session = ctx
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap();
+        let behavior = ctx.on_tick.lock().unwrap().clone();
+        match behavior.as_ref() {
+            Some(callback) => callback(ctx, &session),
+            None => ctx.tick_code.load(Ordering::SeqCst),
+        }
+    }
+
+    unsafe extern "C" fn mock_destroy(context: *mut c_void) {
+        let ctx = unsafe { &*(context as *const TestCtx) };
+        ctx.destroy_calls.fetch_add(1, Ordering::SeqCst);
+        let Some(session) = ctx
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            return;
+        };
+        let behavior = ctx.on_destroy.lock().unwrap().clone();
+        if let Some(callback) = behavior.as_ref() {
+            callback(ctx, &session);
+        }
+    }
+
+    fn make_session_with_manual(
+        manual: Arc<ManualClock>,
+    ) -> (Arc<Session>, Arc<TestCtx>, Arc<ManualClock>) {
+        let ctx = Arc::new(TestCtx::new());
+        let callbacks = EngineCallbacks {
+            context: Arc::as_ptr(&ctx) as *mut c_void,
+            start_engine: mock_start,
+            handle_event: mock_handle,
+            tick: mock_tick,
+            destroy: mock_destroy,
+        };
+        let session = Arc::new(Session::new(
+            0x0000_0001_0000_0001,
+            thread::current().id(),
+            manual.clone(),
+            callbacks,
+        ));
+        *ctx.session.lock().unwrap() = Some(Arc::downgrade(&session));
+        (session, ctx, manual)
+    }
+
+    fn make_session() -> (Arc<Session>, Arc<TestCtx>, Arc<ManualClock>) {
+        make_session_with_manual(Arc::new(ManualClock::new(0)))
+    }
+
+    fn event(kind: EventType, x: f32) -> EngineEvent {
+        let mut event = EngineEvent::new(kind);
+        event.x = x;
+        event
+    }
+
+    fn text_event(kind: EventType, text: &[u8]) -> EngineEvent {
+        let mut event = EngineEvent::new(kind);
+        event.text = text.to_vec();
+        event
+    }
+
+    fn post(session: &Session, event: &EngineEvent) -> i32 {
+        event.with_raw(|raw| session.post(raw))
+    }
+
+    fn owner_event(session: &Session, event: &EngineEvent) -> i32 {
+        event.with_raw(|raw| session.owner_event(raw))
+    }
+
+    #[test]
+    fn queue_is_fifo_text_is_owned_close_is_counted_and_tick_drains_first() {
+        let (session, ctx, _) = make_session();
+        assert_eq!(post(&session, &event(EventType::PointerDown, 1.0)), POST_OK);
+        let text = text_event(EventType::TextInput, &[0xff, 0, b'h', b'i']);
+        assert_eq!(post(&session, &text), POST_OK);
+        assert_eq!(post(&session, &event(EventType::Close, 0.0)), POST_OK);
+        assert_eq!(session.pending_quit(), 1);
+        assert!(!session.stopping());
+
+        let close_observed = Arc::new(AtomicU32::new(99));
+        let close_observed_cb = close_observed.clone();
+        *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |_ctx, session, event| {
+            if event.r#type == EventType::Close {
+                close_observed_cb.store(session.pending_quit(), Ordering::SeqCst);
+            }
+            CONTINUE
+        }));
+
+        assert_eq!(session.tick(), CONTINUE);
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(close_observed.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.tick_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 3);
+        let recorded = ctx.recorded();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, EventType::PointerDown);
+        assert_eq!(recorded[0].1, 1.0);
+        assert_eq!(recorded[1].0, EventType::TextInput);
+        assert_eq!(recorded[1].2, vec![0xff, 0, b'h', b'i']);
+        assert_eq!(recorded[2].0, EventType::Close);
+    }
+
+    #[test]
+    fn owner_event_drains_queue_before_current_event() {
+        let (session, ctx, _) = make_session();
+        assert_eq!(post(&session, &event(EventType::PointerDown, 1.0)), POST_OK);
+        assert_eq!(post(&session, &event(EventType::PointerMove, 2.0)), POST_OK);
+        assert_eq!(owner_event(&session, &event(EventType::PointerUp, 3.0)), CONTINUE);
+        let recorded = ctx.recorded();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].1, 1.0);
+        assert_eq!(recorded[1].1, 2.0);
+        assert_eq!(recorded[2].1, 3.0);
+        assert_eq!(recorded[2].0, EventType::PointerUp);
+    }
+
+    #[test]
+    fn handle_callback_can_post_next_event_synchronously() {
+        let (session, ctx, _) = make_session();
+        let post_result = Arc::new(AtomicI32::new(-99));
+        let owner_ok = Arc::new(AtomicU32::new(0));
+        let post_result_cb = post_result.clone();
+        let owner_ok_cb = owner_ok.clone();
+        *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |_ctx, session, incoming| {
+            if incoming.r#type == EventType::KeyDown {
+                if session.is_owner() {
+                    owner_ok_cb.store(1, Ordering::SeqCst);
+                }
+                let extra = event(EventType::KeyUp, 42.0);
+                post_result_cb.store(post(session, &extra), Ordering::SeqCst);
+            }
+            CONTINUE
+        }));
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), CONTINUE);
+        assert_eq!(post_result.load(Ordering::SeqCst), POST_OK);
+        assert_eq!(owner_ok.load(Ordering::SeqCst), 1);
+        let recorded = ctx.recorded();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, EventType::KeyDown);
+        assert_eq!(recorded[1].0, EventType::KeyUp);
+        assert_eq!(recorded[1].1, 42.0);
+    }
+
+    #[test]
+    fn request_stop_from_callback_is_idempotent_and_rejects_post() {
+        let manual = Arc::new(ManualClock::new(1000));
+        let (session, ctx, manual) = make_session_with_manual(manual);
+        let post_after_stop = Arc::new(AtomicI32::new(-99));
+        let stop_seq = Arc::new(AtomicU32::new(0));
+        let stop_after = Arc::new(AtomicU32::new(0));
+        let wake_before_second = Arc::new(AtomicU32::new(0));
+        let wake_after_second = Arc::new(AtomicU32::new(0));
+        {
+            let post_after_stop = post_after_stop.clone();
+            let stop_seq = stop_seq.clone();
+            let stop_after = stop_after.clone();
+            let wake_before_second = wake_before_second.clone();
+            let wake_after_second = wake_after_second.clone();
+            let clock = manual.clone();
+            *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |_ctx, session, _incoming| {
+                session.request_stop();
+                let first = session.stopped_at_ns();
+                let before = session.wake_seq();
+                clock.advance(500);
+                session.request_stop();
+                let second = session.stopped_at_ns();
+                let after = session.wake_seq();
+                stop_seq.store(first as u32, Ordering::SeqCst);
+                stop_after.store(second as u32, Ordering::SeqCst);
+                wake_before_second.store(before as u32, Ordering::SeqCst);
+                wake_after_second.store(after as u32, Ordering::SeqCst);
+                let rejected = post(session, &event(EventType::PointerMove, 5.0));
+                post_after_stop.store(rejected, Ordering::SeqCst);
+                CONTINUE
+            }));
+        }
+
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), SUCCESS);
+        assert!(session.stopping());
+        assert_eq!(stop_seq.load(Ordering::SeqCst), 1000);
+        assert_eq!(stop_after.load(Ordering::SeqCst), 1000);
+        assert_eq!(
+            wake_before_second.load(Ordering::SeqCst),
+            wake_after_second.load(Ordering::SeqCst)
+        );
+        assert_eq!(post_after_stop.load(Ordering::SeqCst), ERR_STOPPING);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(post(&session, &event(EventType::PointerMove, 2.0)), ERR_STOPPING);
+        assert_eq!(
+            owner_event(&session, &event(EventType::PointerMove, 3.0)),
+            SUCCESS
+        );
+        assert_eq!(session.tick(), SUCCESS);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn callback_failure_sets_failed_and_stops_persistently() {
+        let (session, ctx, _) = make_session();
+        ctx.handle_code.store(FAILURE, Ordering::SeqCst);
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), FAILURE);
+        assert!(session.stopping());
+        assert_eq!(post(&session, &event(EventType::KeyDown, 2.0)), ERR_STOPPING);
+        assert_eq!(session.tick(), FAILURE);
+        assert_eq!(owner_event(&session, &event(EventType::KeyUp, 3.0)), FAILURE);
+    }
+
+    #[test]
+    fn invalid_callback_code_is_treated_as_failure() {
+        let (session, ctx, _) = make_session();
+        ctx.handle_code.store(7, Ordering::SeqCst);
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), FAILURE);
+        assert!(session.stopping());
+        assert_eq!(session.tick(), FAILURE);
+    }
+
+    #[test]
+    fn start_callback_code_and_no_drain() {
+        let (session, ctx, _) = make_session();
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        ctx.start_code.store(CONTINUE, Ordering::SeqCst);
+        assert_eq!(session.start(0, std::ptr::null()), CONTINUE);
+        assert_eq!(ctx.start_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 0);
+        assert!(!session.stopping());
+
+        let (session, ctx, _) = make_session();
+        ctx.start_code.store(9, Ordering::SeqCst);
+        assert_eq!(session.start(0, std::ptr::null()), FAILURE);
+        assert_eq!(ctx.start_calls.load(Ordering::SeqCst), 1);
+        assert!(session.stopping());
+        assert_eq!(session.start(0, std::ptr::null()), FAILURE);
+        assert_eq!(ctx.start_calls.load(Ordering::SeqCst), 1);
+
+        let (session, ctx, _) = make_session();
+        ctx.start_code.store(SUCCESS, Ordering::SeqCst);
+        assert_eq!(session.start(0, std::ptr::null()), SUCCESS);
+        assert!(session.stopping());
+        assert_eq!(session.start(0, std::ptr::null()), SUCCESS);
+    }
+
+    #[test]
+    fn external_stop_returns_success_when_not_failed() {
+        let (session, _, _) = make_session();
+        session.request_stop();
+        assert!(session.stopping());
+        assert_eq!(session.tick(), SUCCESS);
+        assert_eq!(owner_event(&session, &event(EventType::KeyDown, 1.0)), SUCCESS);
+        assert_eq!(session.start(0, std::ptr::null()), SUCCESS);
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), ERR_STOPPING);
+    }
+
+    #[test]
+    fn quit_is_deferred_while_callback_depth_is_positive() {
+        let (session, ctx, _) = make_session();
+        let destroy_seen_during_callback = Arc::new(AtomicU32::new(99));
+        let destroyed_during_callback = Arc::new(AtomicU32::new(99));
+        let pending_during_destroy = Arc::new(AtomicU32::new(99));
+        let post_during_destroy = Arc::new(AtomicI32::new(99));
+        let tick_during_destroy = Arc::new(AtomicI32::new(99));
+        let stopping_during_destroy = Arc::new(AtomicU32::new(0));
+        let destroyed_flag_during_destroy = Arc::new(AtomicU32::new(0));
+
+        {
+            let destroy_seen = destroy_seen_during_callback.clone();
+            let destroyed_flag = destroyed_during_callback.clone();
+            *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |ctx, session, _event| {
+                ctx.push_log("handle-start");
+                let queued_close = event(EventType::Close, 0.0);
+                assert_eq!(post(session, &queued_close), POST_OK);
+                session.quit();
+                destroy_seen.store(ctx.destroy_calls.load(Ordering::SeqCst), Ordering::SeqCst);
+                destroyed_flag.store(u32::from(session.is_destroyed()), Ordering::SeqCst);
+                ctx.push_log("handle-end");
+                CONTINUE
+            }));
+        }
+        {
+            let pending = pending_during_destroy.clone();
+            let post_result = post_during_destroy.clone();
+            let tick_result = tick_during_destroy.clone();
+            let stopping = stopping_during_destroy.clone();
+            let destroyed_flag = destroyed_flag_during_destroy.clone();
+            *ctx.on_destroy.lock().unwrap() = Some(Arc::new(move |ctx, session| {
+                ctx.push_log("destroy");
+                pending.store(session.pending_quit(), Ordering::SeqCst);
+                let extra = event(EventType::PointerMove, 7.0);
+                post_result.store(post(session, &extra), Ordering::SeqCst);
+                tick_result.store(session.tick(), Ordering::SeqCst);
+                stopping.store(u32::from(session.stopping()), Ordering::SeqCst);
+                destroyed_flag.store(u32::from(session.is_destroyed()), Ordering::SeqCst);
+            }));
+        }
+
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), SUCCESS);
+        assert_eq!(destroy_seen_during_callback.load(Ordering::SeqCst), 0);
+        assert_eq!(destroyed_during_callback.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pending_during_destroy.load(Ordering::SeqCst), 0);
+        assert_eq!(post_during_destroy.load(Ordering::SeqCst), ERR_STALE);
+        assert_eq!(tick_during_destroy.load(Ordering::SeqCst), FAILURE);
+        assert_eq!(stopping_during_destroy.load(Ordering::SeqCst), 1);
+        assert_eq!(destroyed_flag_during_destroy.load(Ordering::SeqCst), 1);
+        assert!(session.is_destroyed());
+        assert_eq!(
+            ctx.log_entries(),
+            vec!["handle-start", "handle-end", "destroy"]
+        );
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(post(&session, &event(EventType::PointerDown, 0.0)), ERR_STALE);
+        assert_eq!(owner_event(&session, &event(EventType::KeyDown, 0.0)), FAILURE);
+        assert_eq!(session.tick(), FAILURE);
+        session.quit();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn nested_quit_waits_for_outermost_depth() {
+        let (session, ctx, _) = make_session();
+        {
+            let session_for_a = session.clone();
+            *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |ctx, session, incoming| {
+                if incoming.r#type == EventType::KeyDown {
+                    ctx.push_log("outer-start");
+                    let inner = event(EventType::KeyUp, 2.0);
+                    let inner_result = owner_event(&session_for_a, &inner);
+                    ctx.push_log(&format!("outer-after-inner:{inner_result}"));
+                    ctx.push_log(if session.is_destroyed() {
+                        "outer-destroyed"
+                    } else {
+                        "outer-alive"
+                    });
+                } else if incoming.r#type == EventType::KeyUp {
+                    ctx.push_log("inner-start");
+                    session.quit();
+                    ctx.push_log(if ctx.destroy_calls.load(Ordering::SeqCst) == 0 {
+                        "inner-not-destroyed"
+                    } else {
+                        "inner-destroyed"
+                    });
+                }
+                CONTINUE
+            }));
+        }
+        *ctx.on_destroy.lock().unwrap() = Some(Arc::new(move |ctx, _session| {
+            ctx.push_log("destroy");
+        }));
+
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), SUCCESS);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_seen_order(
+            &ctx.log_entries(),
+            &[
+                "outer-start",
+                "inner-start",
+                "inner-not-destroyed",
+                "outer-after-inner:1",
+                "outer-alive",
+                "destroy",
+            ],
+        );
+    }
+
+    fn assert_seen_order(actual: &[String], expected: &[&str]) {
+        assert_eq!(
+            actual,
+            expected
+                .iter()
+                .map(|entry| entry.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn external_quit_clears_queue_and_invokes_destroy_once() {
+        let (session, ctx, _) = make_session();
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(post(&session, &event(EventType::Close, 0.0)), POST_OK);
+        assert_eq!(session.pending_quit(), 1);
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.handle_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.pending_quit(), 0);
+        session.quit();
+        session.finish();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn producers_and_stop_are_safe_under_concurrency() {
+        let (session, ctx, _) = make_session();
+        let threads = 4;
+        let iterations = 300;
+        let mut workers = Vec::new();
+        for _ in 0..threads {
+            let session = session.clone();
+            workers.push(thread::spawn(move || {
+                let mut ok = 0u32;
+                let mut stopping = 0u32;
+                let mut other = 0u32;
+                for i in 0..iterations {
+                    let mut raw = EngineEvent::new(EventType::PointerMove);
+                    raw.x = i as f32;
+                    let result = raw.with_raw(|raw| session.post(raw));
+                    match result {
+                        POST_OK => ok += 1,
+                        ERR_STOPPING => stopping += 1,
+                        _ => other += 1,
+                    }
+                }
+                (ok, stopping, other)
+            }));
+        }
+        thread::sleep(Duration::from_millis(1));
+        session.request_stop();
+        for worker in workers {
+            let (ok, stopping, other) = worker.join().unwrap();
+            assert_eq!(other, 0);
+            assert_eq!(ok + stopping, iterations);
+        }
+        assert!(session.stopping());
+        assert_eq!(post(&session, &event(EventType::PointerMove, 0.0)), ERR_STOPPING);
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(post(&session, &event(EventType::PointerMove, 0.0)), ERR_STALE);
+    }
+
+    #[test]
+    fn wait_change_notifications_are_not_lost() {
+        let (session, _, _) = make_session();
+        let seen = session.wake_seq();
+        let waiter_session = session.clone();
+        let waiter = thread::spawn(move || waiter_session.wait_change(seen, 2000));
+        assert_eq!(post(&session, &event(EventType::PointerDown, 1.0)), POST_OK);
+        let after_post = session.wake_seq();
+        assert_eq!(after_post, seen + 1);
+        let observed = waiter.join().unwrap();
+        assert!(observed >= after_post);
+
+        // Notification that happened before the wait is still observed.
+        assert_eq!(session.wait_change(seen, 0), after_post);
+        assert_eq!(session.wait_change(after_post, 1), after_post);
+
+        // Two waiters both observe the next change.
+        let seen = session.wake_seq();
+        let w1 = {
+            let session = session.clone();
+            thread::spawn(move || session.wait_change(seen, 2000))
+        };
+        let w2 = {
+            let session = session.clone();
+            thread::spawn(move || session.wait_change(seen, 2000))
+        };
+        thread::sleep(Duration::from_millis(5));
+        session.request_stop();
+        let after_stop = session.wake_seq();
+        assert_eq!(after_stop, seen + 1);
+        assert!(w1.join().unwrap() >= after_stop);
+        assert!(w2.join().unwrap() >= after_stop);
+
+        // Idempotent stop does not bump the sequence; quit does.
+        session.request_stop();
+        assert_eq!(session.wake_seq(), after_stop);
+        session.quit();
+        let after_quit = session.wake_seq();
+        assert_eq!(after_quit, after_stop + 2);
+    }
+
+    #[test]
+    fn stopped_at_uses_injected_clock() {
+        let manual = Arc::new(ManualClock::new(123));
+        let (session, _, _) = make_session_with_manual(manual.clone());
+        manual.advance(77);
+        session.request_stop();
+        assert_eq!(session.stopped_at_ns(), 200);
+        manual.set(999);
+        session.request_stop();
+        assert_eq!(session.stopped_at_ns(), 200);
+    }
+
+    #[test]
+    fn owner_check_matches_creating_thread() {
+        let (session, _, _) = make_session();
+        assert!(session.is_owner());
+        let worker_session = session.clone();
+        let owner = thread::spawn(move || worker_session.is_owner()).join().unwrap();
+        assert!(!owner);
+    }
+
+    #[test]
+    fn queue_preserves_pointer_fields() {
+        let (session, ctx, _) = make_session();
+        let mut event = event(EventType::PointerDown, 4.0);
+        event.phase = InputPhase::Down;
+        assert_eq!(post(&session, &event), POST_OK);
+        assert_eq!(session.tick(), CONTINUE);
+        let recorded = ctx.recorded();
+        assert_eq!(recorded[0].0, EventType::PointerDown);
+        assert_eq!(recorded[0].1, 4.0);
+    }
+}

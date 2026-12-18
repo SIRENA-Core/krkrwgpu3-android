@@ -127,6 +127,7 @@ krkrsdl3::EngineEvent TranslateEvent(const SDL_Event& event)
     return out;
 }
 
+#ifndef KR_ENABLE_RUST
 struct Session
 {
     // A single session per process, including failed initialization. SDL may
@@ -247,8 +248,107 @@ struct Session
     }
 };
 Session session;
+#else
+uint64_t g_session = 0;
+int g_stateTag = 0;
+
+template <typename Callback>
+krkrsdl3::EngineResult Guard(Callback callback) noexcept
+{
+    auto result = krkrsdl3::EngineResult::Failure;
+    try
+    {
+        result = callback();
+    }
+    catch (const EAbort&)
+    {
+        result = krkrsdl3::EngineResult::Success;
+    }
+    catch (const TJS::eTJSSilent&)
+    {
+        result = krkrsdl3::EngineResult::Success;
+    }
+    catch (...)
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Unhandled exception in engine callback");
+    }
+    return result;
+}
+
+extern "C" int32_t SessionStartEngine(void*, int argc, char* const* argv) noexcept
+{
+    return static_cast<int32_t>(
+        Guard([&] { return krkrsdl3::StartEngine(argc, const_cast<char**>(argv)); }));
+}
+
+extern "C" int32_t SessionHandleEvent(void*, const KrEngineEvent* raw) noexcept
+{
+    return static_cast<int32_t>(Guard([&] {
+        if (!raw || (raw->text_len && !raw->text))
+            return krkrsdl3::EngineResult::Failure;
+        krkrsdl3::EngineEvent event;
+        event.type = static_cast<krkrsdl3::EventType>(raw->type);
+        event.timestampNs = raw->timestamp_ns;
+        event.deviceId = raw->device_id;
+        event.pointerId = raw->pointer_id;
+        event.phase = static_cast<krkrsdl3::InputPhase>(raw->phase);
+        event.space = static_cast<krkrsdl3::CoordinateSpace>(raw->space);
+        event.x = raw->x;
+        event.y = raw->y;
+        event.logicalW = raw->logical_w;
+        event.logicalH = raw->logical_h;
+        event.pixelsW = raw->pixels_w;
+        event.pixelsH = raw->pixels_h;
+        event.keycode = raw->keycode;
+        event.scancode = raw->scancode;
+        event.mod = raw->mod;
+        if (raw->text && raw->text_len)
+            event.text.assign(raw->text, raw->text_len);
+        return krkrsdl3::HandleEngineEvent(event);
+    }));
+}
+
+extern "C" int32_t SessionTick(void*) noexcept
+{
+    return static_cast<int32_t>(Guard([] { return krkrsdl3::TickEngine(); }));
+}
+
+extern "C" void SessionDestroy(void*) noexcept
+{
+    Guard([] {
+        krkrsdl3::DestroyEngine();
+        return krkrsdl3::EngineResult::Success;
+    });
+}
+
+KrEngineEvent ToRawEvent(const krkrsdl3::EngineEvent& event)
+{
+    KrEngineEvent raw{};
+    raw.size = static_cast<uint32_t>(sizeof(KrEngineEvent));
+    raw.type = static_cast<uint32_t>(event.type);
+    raw.timestamp_ns = event.timestampNs;
+    raw.device_id = event.deviceId;
+    raw.pointer_id = event.pointerId;
+    raw.phase = static_cast<uint32_t>(event.phase);
+    raw.space = static_cast<uint32_t>(event.space);
+    raw.x = event.x;
+    raw.y = event.y;
+    raw.logical_w = event.logicalW;
+    raw.logical_h = event.logicalH;
+    raw.pixels_w = event.pixelsW;
+    raw.pixels_h = event.pixelsH;
+    raw.keycode = event.keycode;
+    raw.scancode = event.scancode;
+    raw.mod = event.mod;
+    raw.text = event.text.empty() ? nullptr : event.text.data();
+    raw.text_len = static_cast<uint32_t>(event.text.size());
+    raw.reserved = 0;
+    return raw;
+}
+#endif
 } // namespace
 
+#ifndef KR_ENABLE_RUST
 void krkrsdl3::RequestSessionStop()
 {
     session.stopping.store(true);
@@ -349,3 +449,127 @@ void SDL_AppQuit(void* state, SDL_AppResult)
     session.destroyRequested = true;
     session.Finish();
 }
+#else
+void krkrsdl3::RequestSessionStop()
+{
+    if (g_session)
+        kr_session_request_stop(g_session);
+    StopMenuWait();
+    StopFileWait();
+}
+
+bool krkrsdl3::SessionStopping()
+{
+    return g_session != 0 && kr_session_stopping(g_session) != 0;
+}
+
+bool krkrsdl3::CancelDialogWait()
+{
+    if (SessionStopping() || kr_session_pending_quit(g_session))
+        return true;
+    SDL_PumpEvents();
+    return SessionStopping() || kr_session_pending_quit(g_session) ||
+           SDL_HasEvent(SDL_EVENT_QUIT);
+}
+
+SDL_AppResult SDL_AppInit(void** state, int argc, char** argv)
+{
+    if (!state)
+        return SDL_APP_FAILURE;
+    KrSessionCallbacks callbacks{};
+    callbacks.size = static_cast<uint32_t>(sizeof(KrSessionCallbacks));
+    callbacks.version = KR_SESSION_ABI_VERSION;
+    callbacks.context = &g_stateTag;
+    callbacks.start_engine = SessionStartEngine;
+    callbacks.handle_event = SessionHandleEvent;
+    callbacks.tick = SessionTick;
+    callbacks.destroy = SessionDestroy;
+    const uint64_t id = kr_session_create(KR_SESSION_ABI_VERSION, &callbacks);
+    if (!id)
+        return SDL_APP_FAILURE;
+    g_session = id;
+    *state = &g_stateTag;
+    return ToSdl(static_cast<krkrsdl3::EngineResult>(
+        kr_session_start(g_session, argc, static_cast<char* const*>(argv))));
+}
+
+SDL_AppResult SDL_AppEvent(void*, SDL_Event* event)
+{
+    if (krkrsdl3::SessionStopping())
+        return SDL_APP_SUCCESS;
+    if (event->type == SDL_EVENT_TERMINATING)
+    {
+        krkrsdl3::RequestSessionStop();
+        return SDL_APP_SUCCESS;
+    }
+    if (!kr_session_is_owner(g_session))
+    {
+        switch (event->type)
+        {
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            case SDL_EVENT_WILL_ENTER_BACKGROUND:
+            case SDL_EVENT_DID_ENTER_FOREGROUND:
+            case SDL_EVENT_RENDER_DEVICE_LOST:
+            case SDL_EVENT_RENDER_DEVICE_RESET:
+                return ToSdl(krkrsdl3::HandleEngineEvent(TranslateEvent(*event)));
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_KEY_UP:
+            case SDL_EVENT_TEXT_INPUT:
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_CANCELED:
+                try
+                {
+                    krkrsdl3::EngineEvent next = TranslateEvent(*event);
+                    KrEngineEvent raw = ToRawEvent(next);
+                    const int32_t posted = kr_session_post(g_session, &raw);
+                    if (posted == KR_SESSION_ERR_STOPPING)
+                        return SDL_APP_SUCCESS;
+                    if (posted != KR_SESSION_OK)
+                    {
+                        krkrsdl3::RequestSessionStop();
+                        return SDL_APP_FAILURE;
+                    }
+                }
+                catch (...)
+                {
+                    krkrsdl3::RequestSessionStop();
+                    return SDL_APP_FAILURE;
+                }
+                break;
+        }
+        krkrsdl3::TVPRequestPresent();
+        return SDL_APP_CONTINUE;
+    }
+    try
+    {
+        krkrsdl3::EngineEvent next = TranslateEvent(*event);
+        KrEngineEvent raw = ToRawEvent(next);
+        return ToSdl(static_cast<krkrsdl3::EngineResult>(
+            kr_session_owner_event(g_session, &raw)));
+    }
+    catch (...)
+    {
+        krkrsdl3::RequestSessionStop();
+        return SDL_APP_FAILURE;
+    }
+}
+
+SDL_AppResult SDL_AppIterate(void*)
+{
+    if (!g_session)
+        return SDL_APP_FAILURE;
+    return ToSdl(static_cast<krkrsdl3::EngineResult>(kr_session_tick(g_session)));
+}
+
+void SDL_AppQuit(void* state, SDL_AppResult)
+{
+    if (state != &g_stateTag)
+        return;
+    krkrsdl3::RequestSessionStop();
+    kr_session_quit(g_session);
+}
+#endif

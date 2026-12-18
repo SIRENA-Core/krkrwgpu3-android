@@ -943,3 +943,72 @@ S0 只冻结基线，不作调度加速或退化结论。
   嵌套深度/延迟销毁）、可替换时钟与模拟回调、乱序通知/重入/过期会话/回调失败/重复
   停止/停止中生产者/销毁期间消息测试；B 组取消 C++/Rust 双重排队，A 组保留原 C++ 会话；
   A/B 同输入序列脚本结果、事件相对顺序、退出码一致且清理恰好一次，失败切回 A。
+
+## S2 · 2026-12-18 · Rust 会话所有权与事件队列
+
+结论：B 组（`KR_ENABLE_RUST=ON`）的会话所有权、代际、停止、嵌套深度、事件队列与
+延迟销毁迁入 Rust，C++ 不再维护第二份队列；A 组（`KR_ENABLE_RUST=OFF`）保留原
+C++ 会话。主机单测、设备契约与 A/B 会话脚本结果一致，清理恰好一次，S2 出口满足。
+
+- 基线 `d858c79`。新增 `rust/src/clock.rs`（`Clock` trait、`SystemClock` 单调纳秒、
+  `ManualClock` 测试时钟）、`event.rs`（Rust 内部事件与 `KrEngineEvent` 判别值/字段
+  对齐，非 UTF-8 自有字节文本副本、1 MiB 上限与指针/长度校验）、`session.rs`
+  （`Session`：owner、depth、stopping/failed、`VecDeque<Event>`、queued_quits、
+  wake_seq + Condvar 等待、回调不持锁调用、`finish` 先注销回调并清队列再调用
+  destroy 一次、depth>0 延迟销毁、stale 拒绝）、`ffi.rs`（进程单次 claim 注册表、
+  递增代际会话 id、lookup 不持锁调用、错误码与 `kr_session_*` 导出）；`lib.rs`
+  保留旧 `kr_rust_version/probe/dispatch` 供 R3 对照，B 组运行路径不再调用
+  `kr_rust_dispatch`。`cpp/environ/RustBridge.h` 增加独立编号的 Session ABI v2
+  （`KR_SESSION_ABI_VERSION=2`、`KrEngineEvent` 88 B、`KrSessionCallbacks` 48 B，
+  C++ `offsetof/sizeof` static_assert 与 Rust 测试一致）；`cpp/wgpu.cmake`/
+  `cpp/rust.cmake` DEPENDS 加入新源。
+- C ABI/语义：`kr_session_abi_version/create/is_owner/start/post/owner_event/tick/
+  request_stop/stopping/pending_quit/quit`；结果码 0/1/2，错误码 0/-1/-2/-3/-4/-5。
+  `start/owner_event/tick` 仅 owner 线程；`post/request_stop` 跨线程，`post` 返回前
+  复制文本，stopping 时返回 `ERR_STOPPING`，销毁后旧 id `post→ERR_STALE`、
+  `owner_event/tick→Failure`、`stopping→1`、`pending_quit→0`；create 校验版本、
+  size、回调/context 非空，单进程一次 claim（失败/销毁后仍拒绝）；回调返回非 0..2
+  视为 Failure；回调异常边界保持在 C++ `Guard`（EAbort/eTJSSilent 静默 Success，
+  其他记录日志 Failure），不跨 FFI 展开。`cpp/environ/sdl3/EngineSession.cpp` 用
+  `#ifdef KR_ENABLE_RUST` 分流：Rust 分支仅做 SDL_Event→KrEngineEvent 转换、线程归属
+  查询/转发、stop/quit/pending_quit 查询；非 owner 生命周期事件仍直通
+  `HandleEngineEvent`，其余入 Rust 队列；A 分支保留原 C++ `Session` 逐项行为。
+- 测试与静态检查：`rust/` 下 `cargo test --features scheduler --locked` 31 项全过
+  （FIFO/文本副本/Close 计数、owner_event 先排空、回调内同步 post/stop/quit 重入、
+  重复 stop 幂等、停止后 post 拒绝、Failure 持久停止、非法回调码、start 早退/失败、
+  depth>0 延迟销毁、销毁期间新消息 stale/无死锁、并发生产者与停止、Condvar 无丢失
+  唤醒、ManualClock 注入、owner 线程判定、raw 布局/判别值）；`cargo +stable clippy
+  --features scheduler --locked -- -D warnings` 通过（锁定的 1.96.0 工具链未安装
+  clippy 组件，改用主机 stable 工具链检查；构建仍用 `--locked` 1.96.0）。
+  `tests/render/rust_contract.cpp` 扩展设备 FFI 契约（ABI/布局、create 校验与重复
+  创建、非 owner 拒绝、post 文本副本、队列先于当前事件、Close 计数递减、tick 先
+  drain、回调重入 post/stop/quit 延迟销毁、失败后 stale、destroy 重入），保留旧 R3
+  断言；`tests/render/README.md` 增 S2 小节。
+- 构建与身份（A/B 独立目录增量重建，B 重新编译 `kr_runtime`/`kr_presenter`）：
+  A `libkrkrsdl3.so` 32,491,976 B Build ID `41a84f2451597955bbeb148a9986b11ef82f4c8e`
+  SHA-256 `81cd927f385f5c8571103709ee3342a5c379c442a3dedd4a3575f051441ec7c9`；B
+  32,503,736 B Build ID `39dd2bd88848b98c12c77b333c723dfb975bc3f0` SHA-256
+  `4ac0741cf7ac17d492813c919ebbbdf56cc740c7f51d26c11cb0871ea0b66c20`；SDL3 同 S0。
+  B 的 `.sym` 含本地 `kr_session_*`，动态符号表不导出 `kr_session_`/`kr_rust_`；
+  `package-tyn.sh` 两库校验通过。
+- 设备（TB375FC，Android 16，arm64，wgpu）：A/B `renderer_contract`、
+  `session_contract` 退出 0；B `rust_contract` 退出 0（新会话 FFI 断言与旧 R3 纳秒
+  输出正常）；A/B `wgpu.py --isolated`、`renderer_args.py --isolated`（30/30）、
+  `dialogs.py`（输入/消息/子菜单）、`startup.py`（无窗口/模态退出）与
+  `baseline_metrics.py --isolated` 全过。对比 A/B：
+  - 冷启动 `am start -W` TotalTime / 启动→首次呈现中位数：A 298/1471 ms，
+    B 304/1479 ms；静态 CPU A 2.67% / B 2.87%，PSS 242.35/242.23 MB，线程 37/37；
+  - 输入→新呈现 164.7/154.8 ms；60 s 动画 1819/1820 帧、>100 ms 0/0、P50 33.32/
+    33.32、P95 49.95/49.94 ms；
+  - Home 恢复 10 次 `am` 41/41 ms、generation 日志 121/112.5 ms、dark 0/0；
+  - 退出 onPause→quit 53/52 ms、quit→main 返回 2/2 ms、onPause→onDestroy 607/608 ms。
+  脚本可见输出（触摸命中、输入框确认/取消、消息框按钮索引、子菜单一次点击、
+  首次呈现日志、退出码）两组一致；A 组未改运行逻辑，数值与 S1 基线一致。
+- 未执行与风险：未跑 G2 游戏与混淆宿主；v7a/API<29 未测；destroy 回调在请求 quit
+  的调用线程执行（当前 SDL_AppQuit 在 owner 线程）；Condvar 等待接口尚未被主循环
+  使用；未做后台停止与丢唤醒压力脚本（S3 出口）。
+- S3 准入：Rust 单步决策与主循环调度（先 `SDL_AppIterate` 单步决策再独立 SDL
+  变体切到 Rust 驱动循环，旧回调与主动泵互斥）；平台 poll/wait/wake 接口与 SDL
+  过渡期唤醒；`TVPDrawSceneOnce`/`CancelDialogWait`/首次迭代共用决策，记录每轮
+  原因/延迟/耗时/呈现/下一期限，保持两次短间隔后 500 ms 最多 9 次重试并区分无窗口
+  与提交失败；通过 §3 重入、后台停止、丢唤醒压力测试，失败切回 S2 单步模式。
