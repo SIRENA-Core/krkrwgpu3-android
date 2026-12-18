@@ -1276,3 +1276,40 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   无宿主失败日志检查，未真实打开外部浏览器；显示信息等价原为 SDL primary display
   尺寸，现取窗口逻辑尺寸（A/B 启动后均 2944×1840）；未重采基线与长稳；S5b 线程与
   同步、S5c 文件与资源、S5d UI 与 JNI 待实施。
+
+### S5b 线程与同步（提交 2）
+
+结论：无 SDL 线程/同步实现提升为 A/B/C 共用 `cpp/environ/common/Threads.cpp`，移除
+`native_thread.cpp` 与 `sdl3/sdl3_thread.cpp`；A/B SDL 导入符号 106 → 90，C 组仍 0；
+主机契约与三组真机回归通过。
+
+- 基线 `9e09585`。迁移实现并修正并发边界：`Sleep` 通知早到丢失（循环+谓词/原子
+  标记）、析构未 Resume 线程的唤醒/安全 join、StopThread 并发 join 串行化与自 join
+  防护/幂等、条件等待期间临界区 owner 清除与恢复/异常安全、解锁 owner 校验、
+  `tTJSUniqueLock::owns` 状态、退出回调查询列表加锁后复制调用、spinlock 初始化。
+  头文件接口不变；C 组 `native_thread.cpp` 与 A/B `sdl3_thread.cpp` 删除，CMake 两
+  分支统一引用 `common/Threads.cpp`。
+- 主机测试：新增 `tests/session/thread_contract.cpp`（主机自包含桩；覆盖临界区同线程
+  重入返回 false/跨线程互斥/UniqueLock 转移、Condition 超时/notify/等待期间释放
+  临界区/owner 恢复/虚假唤醒、ThreadEvent、`tTVPThread` Resume/OnExit/WaitFor/
+  StopThread/Sleep 跨线程唤醒/IsCurrentThread/析构安全、线程 ID 唯一稳定、自旋锁、
+  `TVPExecThreadTask`、退出回调一次）；命令写入 `tests/session/README.md` S5b 小节。
+  `clang++ -std=c++17 -pthread -fsanitize=address,undefined ... thread_contract.cpp
+  common/Threads.cpp` 通过（普通构建与 `_KRKRSDL3_ANDROID` 宏下亦过）；`protocol_contract`、
+  `output_contract` 回归通过；`git diff --check` 通过。
+- 构建与身份（Release arm64 重建；B `SDL_` 未定义符号 90，C 0）：
+
+| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A | 32,502,400 | `d6fa4727de2d8c74b2743fca3fbca5972b29c252` | `d78bc350b0bea4ad386e3fc695369f975773164745f690986bd9c4f144c49091` |
+| B | 32,524,496 | `57b06dc9341511f973f3416c713d5756ee43bc74` | `4eb320991e7d2b8266c18832b2a677461802431dcac9c1c8658fc4eb8b570bf9` |
+| C | 32,518,256 | `f03183d04aad733b7c576b569e5c587d7dbddea8` | `6154ab6897991da72c13d8e9adfd4f4dfbe1322b8387c8bad1be052603366b0b` |
+
+- 真机（TB375FC，Android 16，arm64）：A `renderer_contract`/`session_contract` 退出 0，
+  `platform.py`、`wgpu.py`、`dialogs.py`（含 submenu）、`startup.py` 通过；B
+  `renderer_contract`/`session_contract`/`rust_contract` 退出 0，`platform.py`、
+  `wgpu.py`、`scheduler.py`（loop/resume/background/modal）、`dialogs.py`、
+  `startup.py` 通过；C `tests/nativehost/check.py` 11 项与
+  `platform.py --native-host` 通过。
+- 未执行与风险：未做高并发长稳/线程泄漏观测；未测 v7a/低 API；S5c 文件与资源、
+  S5d UI 与 JNI 待实施。

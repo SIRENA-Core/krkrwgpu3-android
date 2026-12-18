@@ -23,9 +23,11 @@ struct TVPThreadImpl
 {
     std::thread thread;
     std::mutex mutex;
+    std::mutex joinMutex;
     std::condition_variable cond;
     std::atomic<uint64_t> tid{0};
     std::atomic<bool> aborting{false};
+    uint64_t wakeGeneration{0};
 };
 
 static std::atomic<uint64_t> TVPNextThreadId{1};
@@ -35,6 +37,23 @@ uint64_t TVPGetCurrentThreadID()
     static thread_local const uint64_t id =
         TVPNextThreadId.fetch_add(1, std::memory_order_relaxed);
     return id;
+}
+
+// Serialize joiners, and treat self-join as a no-op so a worker may call
+// WaitFor()/StopThread() on itself without deadlocking. The unique per-thread
+// id is set before the worker can run user code, so it is safe to inspect
+// without touching the std::thread object from the worker itself.
+static void TVPJoinThreadImpl(TVPThreadImpl* impl, bool detachSelf)
+{
+    if (impl->tid.load(std::memory_order_acquire) == TVPGetCurrentThreadID())
+    {
+        if (detachSelf && impl->thread.joinable())
+            impl->thread.detach();
+        return;
+    }
+    std::lock_guard<std::mutex> lock(impl->joinMutex);
+    if (impl->thread.joinable())
+        impl->thread.join();
 }
 
 tTVPThread::tTVPThread(const char* name)
@@ -77,15 +96,10 @@ tTVPThread::~tTVPThread()
             std::lock_guard<std::mutex> lock(impl->mutex);
             Terminated = true;
             impl->aborting.store(true, std::memory_order_release);
+            ++impl->wakeGeneration;
         }
         impl->cond.notify_all();
-        if (impl->thread.joinable())
-        {
-            if (impl->thread.get_id() == std::this_thread::get_id())
-                impl->thread.detach();
-            else
-                impl->thread.join();
-        }
+        TVPJoinThreadImpl(impl, true);
         delete impl;
     }
     _impl = nullptr;
@@ -115,29 +129,31 @@ void tTVPThread::StopThread()
     {
         std::lock_guard<std::mutex> lock(impl->mutex);
         Terminated = true;
+        ++impl->wakeGeneration;
     }
     impl->cond.notify_all();
-    if (impl->thread.joinable() && impl->thread.get_id() != std::this_thread::get_id())
-        impl->thread.join();
+    TVPJoinThreadImpl(impl, false);
 }
 //---------------------------------------------------------------------------
 void tTVPThread::Sleep(unsigned int milliseconds)
 {
-    if (IsCurrentThread())
-    {
-        TVPThreadImpl* impl = THR_IMPL;
-        if (!impl)
-        {
-            TVPSleepFor(milliseconds);
-            return;
-        }
-        std::unique_lock<std::mutex> lock(impl->mutex);
-        impl->cond.wait_for(lock, std::chrono::milliseconds(milliseconds));
-    }
-    else
+    if (!IsCurrentThread())
     {
         TVPSleepFor(milliseconds);
+        return;
     }
+    TVPThreadImpl* impl = THR_IMPL;
+    if (!impl)
+    {
+        TVPSleepFor(milliseconds);
+        return;
+    }
+    std::unique_lock<std::mutex> lock(impl->mutex);
+    const uint64_t generation = impl->wakeGeneration;
+    impl->cond.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] {
+        return Terminated || impl->wakeGeneration != generation ||
+               impl->aborting.load(std::memory_order_acquire);
+    });
 }
 //---------------------------------------------------------------------------
 bool tTVPThread::IsCurrentThread()
@@ -157,16 +173,26 @@ int tTVPThread::StartProc(void* arg)
 
     impl->tid.store(TVPGetCurrentThreadID(), std::memory_order_release);
 
-    // 等待恢复
+    // 等待恢复；若启动前已被终止或对象正在析构，直接退出，
+    // 不调用 Execute/OnExit，避免访问尚未准备或已销毁的状态。
+    bool run = false;
     {
         std::unique_lock<std::mutex> lock(impl->mutex);
-        impl->cond.wait(lock, [&] { return !_this->Suspended || _this->Terminated; });
+        impl->cond.wait(lock, [&] {
+            return !_this->Suspended || _this->Terminated ||
+                   impl->aborting.load(std::memory_order_acquire);
+        });
+        run = !_this->Suspended && !_this->Terminated &&
+              !impl->aborting.load(std::memory_order_acquire);
     }
-    if (impl->aborting.load(std::memory_order_acquire))
+    if (!run)
         return 0;
     _this->Execute();
     _this->OnExit();
-    _this->Terminated = false;
+    {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        _this->Terminated = false;
+    }
     TVPOnThreadExited();
 
     return 0;
@@ -177,8 +203,7 @@ void tTVPThread::WaitFor()
     TVPThreadImpl* impl = THR_IMPL;
     if (!impl)
         return;
-    if (impl->thread.joinable() && impl->thread.get_id() != std::this_thread::get_id())
-        impl->thread.join();
+    TVPJoinThreadImpl(impl, false);
 }
 //---------------------------------------------------------------------------
 tTVPThreadPriority tTVPThread::GetPriority()
@@ -204,6 +229,7 @@ void tTVPThread::Resume()
     {
         std::lock_guard<std::mutex> lock(impl->mutex);
         Suspended = false;
+        ++impl->wakeGeneration;
     }
     impl->cond.notify_all();
 }
@@ -297,16 +323,29 @@ void TVPExecThreadTask(int numThreads, TVP_THREAD_TASK_FUNC func)
 // xp3filter cleaner
 std::vector<std::function<void()>> _OnThreadExitedEvents;
 
+static std::mutex& TVPThreadExitEventMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
 void TVPOnThreadExited()
 {
-    for (const auto& ev : _OnThreadExitedEvents)
+    std::vector<std::function<void()>> events;
     {
-        ev();
+        std::lock_guard<std::mutex> lock(TVPThreadExitEventMutex());
+        events = _OnThreadExitedEvents;
+    }
+    for (const auto& ev : events)
+    {
+        if (ev)
+            ev();
     }
 }
 
 void TVPAddOnThreadExitEvent(const std::function<void()>& ev)
 {
+    std::lock_guard<std::mutex> lock(TVPThreadExitEventMutex());
     _OnThreadExitedEvents.emplace_back(ev);
 }
 
@@ -346,6 +385,8 @@ struct tTJSCriticalSectionImpl
     }
     void unlock()
     {
+        if (owner.load(std::memory_order_acquire) != TVPGetCurrentThreadID())
+            return;
         owner.store(0, std::memory_order_release);
         mutex.unlock();
     }
@@ -392,11 +433,12 @@ tTJSCriticalSectionHolder::~tTJSCriticalSectionHolder()
 //---------------------------------------------------------------------------
 // tTJSUniqueLock
 //---------------------------------------------------------------------------
-tTJSUniqueLock::tTJSUniqueLock(tTJSCriticalSection& cs) : owns(true)
+tTJSUniqueLock::tTJSUniqueLock(tTJSCriticalSection& cs) : owns(false)
 {
     if (cs.lock())
     {
         _cs = &cs;
+        owns = true;
     }
     else
     {
@@ -410,21 +452,18 @@ tTJSUniqueLock::~tTJSUniqueLock()
 }
 void tTJSUniqueLock::unlock()
 {
-    if (owns)
-    {
-        owns = false;
-        if (_cs)
-            _cs->unlock();
-    }
+    if (!owns)
+        return;
+    owns = false;
+    if (_cs)
+        _cs->unlock();
 }
 void tTJSUniqueLock::lock()
 {
-    if (!owns)
-    {
+    if (owns)
+        return;
+    if (_cs && _cs->lock())
         owns = true;
-        if (_cs)
-            _cs->lock();
-    }
 }
 
 //---------------------------------------------------------------------------
@@ -445,22 +484,42 @@ tTVPCondition::~tTVPCondition()
 }
 void tTVPCondition::notify_one()
 {
-    static_cast<TVPConditionImpl*>(_impl)->cond.notify_one();
+    TVPConditionImpl* impl = static_cast<TVPConditionImpl*>(_impl);
+    if (impl)
+        impl->cond.notify_one();
 }
 void tTVPCondition::notify_all()
 {
-    static_cast<TVPConditionImpl*>(_impl)->cond.notify_all();
+    TVPConditionImpl* impl = static_cast<TVPConditionImpl*>(_impl);
+    if (impl)
+        impl->cond.notify_all();
 }
 void tTVPCondition::Wait(tTJSCriticalSection& cs)
 {
     TVPConditionImpl* impl = static_cast<TVPConditionImpl*>(_impl);
     tTJSCriticalSectionImpl* csImpl = cs._impl;
+    if (!impl || !csImpl)
+        return;
     const uint64_t id = TVPGetCurrentThreadID();
+    if (csImpl->owner.load(std::memory_order_acquire) != id)
+        return; // 调用方必须持有 cs，避免误清其他线程的 owner
     // 调用方持有 cs 锁；等待期间释放底层 mutex 并清除 owner，
     // 被唤醒并重新持有 mutex 后恢复 owner，保持与 tTJSCriticalSection 一致。
     csImpl->owner.store(0, std::memory_order_release);
     std::unique_lock<std::mutex> lock(csImpl->mutex, std::adopt_lock);
-    impl->cond.wait(lock);
+    try
+    {
+        impl->cond.wait(lock);
+    }
+    catch (...)
+    {
+        if (lock.owns_lock())
+        {
+            csImpl->owner.store(id, std::memory_order_release);
+            lock.release();
+        }
+        throw;
+    }
     csImpl->owner.store(id, std::memory_order_release);
     lock.release();
 }
@@ -468,11 +527,27 @@ bool tTVPCondition::WaitFor(tTJSCriticalSection& cs, unsigned int ms)
 {
     TVPConditionImpl* impl = static_cast<TVPConditionImpl*>(_impl);
     tTJSCriticalSectionImpl* csImpl = cs._impl;
+    if (!impl || !csImpl)
+        return false;
     const uint64_t id = TVPGetCurrentThreadID();
+    if (csImpl->owner.load(std::memory_order_acquire) != id)
+        return false; // 调用方必须持有 cs
     csImpl->owner.store(0, std::memory_order_release);
     std::unique_lock<std::mutex> lock(csImpl->mutex, std::adopt_lock);
-    const std::cv_status status =
-        impl->cond.wait_for(lock, std::chrono::milliseconds(ms));
+    std::cv_status status = std::cv_status::timeout;
+    try
+    {
+        status = impl->cond.wait_for(lock, std::chrono::milliseconds(ms));
+    }
+    catch (...)
+    {
+        if (lock.owns_lock())
+        {
+            csImpl->owner.store(id, std::memory_order_release);
+            lock.release();
+        }
+        throw;
+    }
     csImpl->owner.store(id, std::memory_order_release);
     lock.release();
     return status == std::cv_status::no_timeout;

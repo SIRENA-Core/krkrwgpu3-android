@@ -328,3 +328,37 @@ python3 -B tests/session/platform.py --isolated
 `System.language` 未在 TJS 暴露，语言与 `TVPOpenPatchLibUrl` 无 Activity 路径以
 静态代码检查为准；`TVPGetCurrentLanguage` 读取
 `persist.sys.locale`/`ro.product.locale`，缺省 `en_US`。
+
+## S5b 线程与同步（公共实现）
+
+S5b 将线程/同步服务迁入 `cpp/environ/common/Threads.cpp`，A/B/C 三组构建共用该
+无 SDL 实现（源清单统一引用 `common/Threads.cpp`，原 `sdl3/sdl3_thread.cpp` 与
+`native/native_thread.cpp` 已删除）。实现基于 `std::thread`、`std::mutex`、
+`std::condition_variable` 与原子操作，保持 `PlatformThread.h`/`PlatformMutex.h`
+接口：`tTVPThread` 默认 Suspended，Resume 后执行 Execute/OnExit，析构会唤醒未
+Resume 的等待线程并安全 join，`WaitFor`/`StopThread` 串行 join 且自等待直接返回；
+`tTVPThreadEvent` 的 timeout=0 为无限等待；`tTJSCriticalSection` 同线程重入返回
+false，`tTJSUniqueLock` 正确维护 lock/unlock 状态；`tTVPCondition` 在等待期间清除
+owner 并在重新持有锁后恢复（异常路径同样保持锁状态）；退出回调在互斥保护下复制
+列表后调用。Sleep 以唤醒代际与 Terminated 谓词等待，避免通知早于进入等待而丢失；
+条件等待由调用方按谓词循环容忍虚假唤醒/早醒。
+
+主机契约测试自包含，在测试文件内提供 `TVPInternalError`、`TVPGetProcessorNum`、
+`TVPThrowExceptionMessage`、`TJSAllocVariantString`、`tTJSVariantString::Release`
+的最小链接桩，覆盖递归锁与跨线程互斥、`tTJSUniqueLock` lock/unlock 转移、
+`tTVPCondition` 超时/notify_one/notify_all/等待期间释放临界区/owner 保持/早醒循环、
+`tTVPThreadEvent` 超时/Set 唤醒/连续 Set、`tTVPThread` 默认 Suspended/Resume/
+OnExit/WaitFor/StopThread/Sleep 跨线程唤醒/自等待/未 Resume 析构、线程标识唯一
+稳定、自旋锁互斥、`TVPExecThreadTask` 调用计数与 `TVPGetThreadNum` 合理范围，以及
+退出回调恰好执行一次。预期输出 `ThreadContract passed`：
+
+```sh
+clang++ -std=c++17 -pthread -fsanitize=address,undefined \
+  -Icpp/environ -Icpp/core/main -Icpp/core/utils -Icpp/tjs2 -Icpp/tjs2/native \
+  -Icpp/core/render -Icpp/core/msg \
+  tests/session/thread_contract.cpp cpp/environ/common/Threads.cpp -o "$TEST_BUILD/thread_contract"
+"$TEST_BUILD/thread_contract"
+```
+
+三组构建须分别重建匹配的库与宿主；设备端回归沿用 `session_contract`、
+`renderer_args.py`、`dialogs.py`、`startup.py` 等现有脚本。
