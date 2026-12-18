@@ -1933,3 +1933,24 @@ S10 阶段在本仓库范围内完成并单独提交。
 按用户决定，后续 CI/CD 停止分发双库，TYN 新宿主由用户单独接入。
 当前只提交计划与索引，旧工作流仍需按清单 01 关闭双库出口。
 本次核对文档链接与差异，未改运行时和工作流，未构建、真机测试或发布。
+
+## 2026-12-19 · 收尾 01 关闭双库 CI 出口
+
+结论：双库 CI 出口已关闭，发布入口保持关闭；未改运行时、本地兼容构建与历史 Release。
+
+- 基线 `2f777ef`。改动：删除 `.github/workflows/tyn-runtime.yml`（原 build 调
+  `script/package-tyn.sh`、上传双库 artifact，release job 用 `gh release create`
+  发布 `libkrkrsdl3.so`+`libSDL3.so`；`workflow_dispatch` 含 vulkan/rust_probe/
+  publish 输入；使用 `cubism-build` 环境与 `.vcpkg-cache` 缓存）。推送前远端同一
+  工作流 id `455312578` 已用 `gh workflow disable` 置为 `disabled_manually`。
+- 排查：仓库仅此一个工作流，`.github/workflows/` 现为空；`.github` 下无
+  `workflow_call`/`workflow_dispatch`/`upload-artifact`/`gh release`/`package-tyn`
+  调用，无复用工作流；未提交缓存/构建目录（无 `.vcpkg-cache`、无
+  `local.properties`）；`script/package-tyn.sh` 保留未改供本地 A/B 回归。
+- 远端历史任务与资产：`gh run list` 无 queued/in_progress/waiting 运行；4 个历史
+  `tyn-arm64-*` Release 与标签未修改，保留校验信息。
+- 验收：可触发 CI 入口为空，无 workflow 可上传 artifact 或创建 Release；新单库
+  工作流尚未上线，发布入口关闭。本次仅工作流删除与文档记录，未构建、未真机、
+  未发布。
+- 未覆盖：单库流水线（属 05）未在本项搭建；本地 A/B 构建与 `package-tyn.sh`
+  回归未在本项重复执行。
