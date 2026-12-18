@@ -1,5 +1,5 @@
 #include "PlatformView.h"
-#include "sdl3/OutputSnapshot.h"
+#include "common/OutputSnapshot.h"
 #include "sdl3/SurfaceGate.h"
 #include <atomic>
 #include <thread>

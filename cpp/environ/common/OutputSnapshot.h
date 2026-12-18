@@ -23,8 +23,8 @@ struct OutputSnapshot
     int gameW = 0, gameH = 0, left = 0, top = 0;
     float scale = 0;
 
-    // SDL finger coordinates are normalized. MainWindowLayer removes the
-    // sprite offset and scale, so pass positions in the compositor's units.
+    // Pointer coordinates are normalized. MainWindowLayer removes the sprite
+    // offset and scale, so pass positions in the compositor's units.
     bool Map(uint64_t current, float x, float y, int& px, int& py) const
     {
         if (current != generation || !size.Valid() || scale <= 0 ||

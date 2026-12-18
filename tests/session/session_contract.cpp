@@ -2,8 +2,10 @@
 #define SDL_MAIN_NOIMPL
 #include <SDL3/SDL_main.h>
 #undef main
-#include "sdl3/EngineSession.h"
-#include "sdl3/SessionWait.h"
+#include "common/EngineEvent.h"
+#include "common/EngineResult.h"
+#include "common/EngineSession.h"
+#include "common/SessionWait.h"
 #include "tjsCommHead.h"
 #include "TVPApplication.h"
 #include "TVPEvent.h"

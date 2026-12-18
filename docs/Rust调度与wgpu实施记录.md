@@ -894,4 +894,52 @@ S0 只冻结基线，不作调度加速或退化结论。
 
 ### S1b 公共会话/输入协议与 `sdl3_entry` 拆分（提交 2）
 
-（待实施，待补记录）
+结论：平台无关会话/输入协议与 SDL 适配层分离完成，A/B 组功能与基线等价；S1 出口项
+满足。
+
+- 基线 `bdb4e54`。新增 `cpp/environ/common/`：`EngineResult.h`（Continue/Success/Failure）、
+  `EngineEvent.h`（指针按下/移动/抬起/取消、键盘、文本、关闭、尺寸、前后台、设备
+  丢失/重建；含纳秒单调时间、deviceId/pointerId、输入阶段、归一化坐标空间与自有
+  文本副本）、`EngineSession.h`（中性 `StartEngine`/`HandleEngineEvent`/`TickEngine`/
+  `DestroyEngine`/`RequestSessionStop`/`SessionStopping`/`CancelDialogWait`）、
+  `EngineInput.h/.cpp`（原触摸状态机、单/多指点击、三指菜单、按键/文本/关闭与生命周期
+  分发，经 `EngineEventHost` 回调映射游戏坐标、窗口逻辑尺寸、菜单与代际/后台状态；
+  新增 PointerCancel 不发点击），并将 `SessionWait.h`、`OutputSnapshot.h` 从
+  `sdl3/` 迁入 `common/`（旧文件删除，全部引用更新）。公共目录无 SDL 头文件或
+  `SDL_AppResult`/`SDL_Event`/`SDL_*` 类型引用（仅诊断日志文字保留）。
+- SDL 适配：`cpp/environ/sdl3/EngineSession.cpp` 只做 `SDL_Event→EngineEvent` 转换
+  与转发，保持既有线程归属/队列/停止/延迟销毁/异常边界与 `KR_ENABLE_RUST` R3
+  分发语义（Transfer 文本入队前已复制、Close 计数、非 owner 生命周期直通、`SDL_PumpEvents`
+  取消检查）；`sdl3_entry.cpp` 拆出 `sdl3_platform.h/.cpp` 承担窗口属性/创建销毁、
+  软件与 GL 初始化/回退、尺寸查询及 `PlatformView.h` 非循环函数，`sdl3_entry.cpp`
+  保留启动核心、单次推进、提交决策、销毁与 `TVPDrawSceneOnce` 模态重入，全部条件
+  编译与 `KR_SCENE_TIME` 计时点保留；`HandleEngineEvent` 改由公共 `DispatchEngineEvent`
+  与宿主回调实现。`cpp/environ/CMakeLists.txt` 加入新源；`android_core.cpp`、
+  `sdl3_dialog.cpp` 改包含公共头。
+- 主机检查：`clang++ -std=c++17 -pthread -Icpp/environ tests/session/protocol_contract.cpp`
+  编译运行通过（结果枚举、事件文本副本/字段、SessionWait 令牌/停止/重复完成、
+  OutputSnapshot 四角/旧代际/非法尺寸/非 drawable 与布局静态断言，无 SDL 搜索路径）；
+  `output_contract.cpp`（ASan/UBSan）通过；`git diff --check` 通过。新增
+  `tests/session/protocol_contract.cpp` 与 `tests/session/README.md` S1b 小节。
+- 构建与设备（TB375FC，Android 16，arm64，wgpu）：A/B 增量重建并重新打包/宿主，
+  新身份 A `libkrkrsdl3.so` 32,491,976 B Build ID
+  `c32811d9df95cf889c3f001c6b5a81d32fa6ff03` SHA-256
+  `f26159416ae8f2805d7490f9ca2ec97351e2a84581234f3c8be5f1e4dbd8b185`；B 32,493,576 B
+  Build ID `c9f9d8ca6b9a6220a4dc647ce08a994e7ccdd401` SHA-256
+  `3e26cf5b1b9443145db1fa0f362fa2d48e6147ec8e209c8d481a1aaac7632e9d`；SDL3 同 S0。
+  A/B `renderer_contract`/`session_contract` 与 B `rust_contract` 均退出 0；
+  `wgpu.py --isolated`、`renderer_args.py --isolated`（30/30）、`dialogs.py`
+  （输入框确认/取消、消息框按钮、F1 子菜单）、`startup.py`（无窗口自动退出、模态中
+  销毁退栈）A/B 全过；`baseline_metrics.py --isolated` A/B 全过：冷启动 am TotalTime
+  281/291 ms、启动→首次呈现 1469/1470 ms；静态 CPU 2.86%/2.67%、线程 36/37、PSS
+  242.99/243.43 MB；输入→新呈现 149/169 ms；60 s 动画 1819/1820 帧、>100 ms 0/0、
+  P50 33.32/33.32、P95 49.94/49.86；Home 恢复 10 次 `am` 41/42.5 ms、generation 日志
+  127.5/125 ms、dark 0；退出 onPause→quit 54/52 ms、quit→main 返回 4/2 ms。与 S0
+  基线一致（在单机单轮波动内），A 组控制/触摸/模态/退出行为等价，未改呈现器。
+- S1 遗留与下一阶段：未重跑独立 60 s 帧间隔脚本（由 metrics 动画段覆盖）、未测 v7a/
+  API<29/游戏路线；`EngineInput` 的菜单/按键仍沿用 SDL 键码数值（S4 映射 Android
+  键码）；公共协议只覆盖会话/输入/生命周期事件，平台 poll/wait/wake 在 S3 抽取，Rust
+  会话状态/队列在 S2 迁入。S2 准入：Rust 会话所有权与事件队列（owner/代际/停止/
+  嵌套深度/延迟销毁）、可替换时钟与模拟回调、乱序通知/重入/过期会话/回调失败/重复
+  停止/停止中生产者/销毁期间消息测试；B 组取消 C++/Rust 双重排队，A 组保留原 C++ 会话；
+  A/B 同输入序列脚本结果、事件相对顺序、退出码一致且清理恰好一次，失败切回 A。

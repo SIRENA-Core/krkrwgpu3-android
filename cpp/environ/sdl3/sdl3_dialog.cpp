@@ -1,8 +1,8 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
-#include "EngineSession.h"
-#include "SessionWait.h"
+#include "common/EngineSession.h"
+#include "common/SessionWait.h"
 #include "TVPDebug.h"
 
 #include <SDL3/SDL_log.h>

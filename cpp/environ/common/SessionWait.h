@@ -9,8 +9,9 @@
 
 namespace krkrsdl3
 {
-// SDLThread owns a single outstanding request of each kind. Callback threads
-// only see a token, never a script object or a pointer to a caller's stack.
+// The engine owner thread owns a single outstanding request of each kind.
+// Callback threads only see a token, never a script object or a pointer to a
+// caller's stack.
 template <typename T>
 class SessionWait
 {

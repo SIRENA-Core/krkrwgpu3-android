@@ -224,3 +224,31 @@ startup.tjs，不接触游戏资源或存档，不保存原始日志，结束时
   onPause→KRKRSDL3 quit successfully!→Finished main function 及 onPause→onDestroy
   的日志差值并取中位数；Android 16 会缓存 finish 的进程，不等 pid 消失，结束后
   force-stop 清理。
+
+## S1b 公共会话/输入协议
+
+`cpp/environ/common` 保存平台无关协议，不包含 SDL 头文件或 SDL 类型：
+`EngineResult.h` 定义继续、正常结束与失败；`EngineEvent.h` 定义指针点击/移动/取消、
+键盘、文本、关闭、尺寸、前后台与设备丢失/重置事件，携带单调时间（纳秒）、设备与
+指针 ID、输入阶段、归一化坐标空间及拥有的文本副本；`EngineSession.h` 声明中性
+`StartEngine`/`HandleEngineEvent`/`TickEngine`/`DestroyEngine` 与停止查询；
+`SessionWait.h` 与 `OutputSnapshot.h` 为原 SDL 目录迁入的可复用等待与坐标快照；
+`EngineInput.h`/`EngineInput.cpp` 保留原触摸状态机与事件翻译，经 `EngineEventHost`
+回调取得游戏像素映射、窗口逻辑尺寸、菜单与生命周期处理，输入状态仅由引擎线程访问。
+SDL 类型转换、线程归属/队列与生命周期直通保留在 `cpp/environ/sdl3/EngineSession.cpp`；
+窗口/平台准备与 `PlatformView.h` 非循环操作在 `cpp/environ/sdl3/sdl3_platform.cpp`；
+`cpp/environ/sdl3/sdl3_entry.cpp` 保留启动核心、单次推进、销毁与模态重入。
+
+公共协议可在不含 SDL 头文件搜索路径的主机直接编译运行契约（覆盖结果枚举、
+事件文本副本与字段、SessionWait 令牌/停止/重复完成、OutputSnapshot 四角与代际/
+尺寸/非 drawable 分支及布局静态断言）：
+
+```sh
+clang++ -std=c++17 -pthread -Icpp/environ tests/session/protocol_contract.cpp -o /tmp/protocol_contract
+/tmp/protocol_contract
+```
+
+`tests/session/output_contract.cpp` 的包含路径改为 `common/OutputSnapshot.h` 与
+`sdl3/SurfaceGate.h`；`tests/session/session_contract.cpp` 改为包含
+`common/EngineSession.h` 与 `common/SessionWait.h`，SDL 适配器的早退、重复启动、
+TVPBreathe 与清理断言保持不变。
