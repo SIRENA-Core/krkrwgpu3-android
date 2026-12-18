@@ -132,6 +132,7 @@ int main(int argc, char** argv)
         krkrsdl3::mac::WaitSdlEvent(waitMs);
     }
     kr_session_request_stop(session);
+    // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(session);
     krkrsdl3::mac::SetSession(0);
     krkrsdl3::mac::SetHostSession(0);

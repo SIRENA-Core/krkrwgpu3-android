@@ -69,13 +69,15 @@ typedef struct KrEngineEvent
 
 // Session callbacks. `size` must equal sizeof(KrSessionCallbacks) and
 // `version` must equal KR_SESSION_ABI_VERSION. `context` and all four function
-// pointers must be non-null. Callbacks run synchronously on the session owner
-// thread except `destroy`, which may run on the thread that requested quit.
+// pointers must be non-null. `start_engine`, `handle_event`, `tick` and
+// `destroy` all run synchronously on the session owner thread. `destroy` runs
+// exactly once on the owner thread after the outermost callback has exited
+// (depth zero). Callbacks are unregistered before `destroy` is invoked and
+// must never be called again after it; the old id then reports stale.
 // `start_engine`, `handle_event` and `tick` return 0/1/2 (continue/success/
 // failure); any other value is treated as failure. Callbacks must not unwind
-// across this boundary. They are unregistered before `destroy` is invoked and
-// must never be called again after it. Callback arguments are borrowed for the
-// duration of the call only.
+// across this boundary. Callback arguments are borrowed for the duration of the
+// call only.
 typedef struct KrSessionCallbacks
 {
     uint32_t size;
@@ -92,10 +94,14 @@ typedef struct KrSessionCallbacks
 // non-zero id carries the session generation. `start`, `owner_event` and `tick`
 // must be called on the owner thread and return 0/1/2 (failure on wrong owner
 // or stale id). `post` and `request_stop` may be called from any thread. `quit`
-// stops the session, clears queued events, unregisters callbacks and invokes
-// `destroy` exactly once after nested callbacks unwind; repeated calls ignore
-// stale ids. After destruction an old id reports stale: post -> ERR_STALE,
-// owner_event/tick -> FAILURE, stopping -> 1, pending_quit -> 0.
+// may be called from any thread: it only requests stop, clears queued events and
+// wakes the owner; a non-owner call does not invoke `destroy` or unregister the
+// session. The owner completes destruction on its next owner call (`start`,
+// `owner_event`, `tick` or `quit`). `destroy` runs exactly once on the owner
+// thread after the outermost callback exits, with callbacks unregistered first.
+// Repeated quit calls and stale ids are ignored. After destruction an old id
+// reports stale: post -> ERR_STALE, owner_event/tick -> FAILURE, stopping -> 1,
+// pending_quit -> 0.
 uint32_t kr_session_abi_version(void);
 uint64_t kr_session_create(uint32_t version, const KrSessionCallbacks* callbacks);
 int32_t kr_session_is_owner(uint64_t session);
@@ -106,6 +112,7 @@ int32_t kr_session_tick(uint64_t session);
 int32_t kr_session_request_stop(uint64_t session);
 int32_t kr_session_stopping(uint64_t session);
 int32_t kr_session_pending_quit(uint64_t session);
+// Any thread may call; requests stop, clears queued events and wakes the owner.
 void kr_session_quit(uint64_t session);
 
 // Scheduler ABI v1. Shares session ids, owner checks and error codes with the

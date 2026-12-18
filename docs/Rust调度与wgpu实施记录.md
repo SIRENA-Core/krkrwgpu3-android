@@ -1954,3 +1954,45 @@ S10 阶段在本仓库范围内完成并单独提交。
   未发布。
 - 未覆盖：单库流水线（属 05）未在本项搭建；本地 A/B 构建与 `package-tyn.sh`
   回归未在本项重复执行。
+
+## 2026-12-19 · 收尾 02 最终销毁在引擎线程执行
+
+结论：完成。任意线程调用 `quit` 只请求停止并唤醒 owner；`destroy` 仅在 owner 线程、
+最外层回调退出（depth 0）后恰好执行一次，非 owner 不再提前销毁或注销会话。
+
+- 基线 `78ef3ad`。改动：`rust/src/session.rs` 的 `finish` 在非 owner 线程直接返回，
+  `start`/`owner_event`/`tick` 在 `stopping` 早退路径释放锁后调用 `finish` 完成延迟
+  销毁，`quit` 任意线程请求停止、清空队列并 `wake_seq`+`notify_all` 唤醒 owner；
+  `rust/src/ffi.rs` 的 `kr_session_quit` 保持任意线程可调用，非 owner 不提前
+  `cleanup_session`；`cpp/environ/RustBridge.h` 更新回调/`destroy`/`quit` 契约
+  （ABI 版本、布局、错误码不变）；SDL `EngineSession.cpp`、Android
+  `native_session.cpp`、macOS `macos_main.cpp` 的收尾调用处补 owner 线程说明（调用
+  位置本就在 owner，无行为变更）。测试：Rust 新增 6 项（worker 空闲 quit 后 owner
+  tick/quit 收尾、owner start/owner_event 早退收尾、嵌套回调内 worker quit 等最外层
+  退出、4 并发 worker quit/stop/post 不销毁、worker quit 唤醒 `wait_change`），
+  `TestCtx`/`FfiCtx` 记录创建线程与 destroy 线程并断言匹配、与 worker 不同；全局 FFI
+  测试补 worker 重复 quit、post 拒绝与 owner 销毁；`tests/render/rust_contract.cpp`
+  断言创建/destroy/worker 线程并用 `fork` 独立子进程覆盖 worker 空闲期重复/并发
+  quit 与 owner `tick`/`quit` 两种收尾及 stale；`tests/render/README.md` 同步。
+- 静态检查：`cargo test --features scheduler --locked` 52 项通过（`/tmp/s02-cargo-test`）；
+  `cargo +stable clippy --features scheduler --locked -- -D warnings` 通过；
+  `cargo +stable fmt --check` 仅报告既有未改文件（clock.rs/event.rs 等）的基线差异，
+  本项未改无关格式；`git diff --check` 通过。
+- 构建与身份（增量）：C 组 `libkrkrsdl3.so` 32,557,192 B / Build ID
+  `bfd1ae45299f3a777581ceb9a01d8f47e35fc856` / SHA-256
+  `21ca90c6d74da5428fcde9ed36a25fd7675a2329e4aa0e5f1d195ae2eeecc7b8`；C
+  `rust_contract` 7,481,280 B；B 组 `libkrkrsdl3.so` 32,558,232 B / Build ID
+  `508a230cbfa902a7c9b1408089d4da2700b73f22` / SHA-256
+  `9b9c0e0687d060114a99a9d6614965cc0bb883d8a5e69b4cad73a5bf4117f15c`（验证 SDL
+  调用方编译）。新 C 库重建测试宿主 `NativeHost-debug.apk` 18,315,622 B / SHA-256
+  `e39eddc74588e44dfa9989deb953815f562230af341c55be9aafef40ea4937cd`（仅测试
+  宿主，非交付 SDK）。
+- 真机（TB375FC，Android 16，arm64，C 组）：`rust_contract` 退出码 0（含 fork
+  子进程；创建/destroy 线程匹配、worker 非 owner、stale 拒绝）；`tests/nativehost/check.py
+  --isolated` 11 项全部通过（cold-start/touch-corners/touch-multi-cancel/dialogs/
+  submenu/ime/hardware-f1/home-resume/modal-destroy/dialog-destroy/delayed-surface）；
+  `tests/session/audio.py --isolated --native-host` 通过（3 路 open/close、reset
+  代际与无错误）。模态与后台销毁路径通过说明等待可退出且清理一次。
+- 未覆盖与风险：进程强制结束不走会话清理；未在 A/B 真机宿主重跑全部用例（仅 B 组
+  编译通过；Android A/B 分支未改行为）；macOS 仅调用处注释变化，未重跑完整 G2
+  回归。回退：撤回本项会话/契约/测试改动，恢复旧库与旧测试宿主 APK，不混装。

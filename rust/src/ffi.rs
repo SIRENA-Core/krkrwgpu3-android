@@ -378,6 +378,9 @@ pub extern "C" fn kr_session_pending_quit(session: u64) -> i32 {
     }
 }
 
+/// Any thread may request termination. `destroy` only runs on the owner
+/// thread, so a non-owner call leaves the session registered until the owner
+/// completes destruction through a later owner call or its own quit.
 #[unsafe(no_mangle)]
 pub extern "C" fn kr_session_quit(session: u64) {
     let Some(state) = lookup_session(session) else {
@@ -610,6 +613,8 @@ mod tests {
 
     struct FfiCtx {
         session: Mutex<Option<Weak<Session>>>,
+        create_thread: Mutex<Option<thread::ThreadId>>,
+        destroy_thread: Mutex<Option<thread::ThreadId>>,
         handle_calls: AtomicU32,
         tick_calls: AtomicU32,
         destroy_calls: AtomicU32,
@@ -625,6 +630,8 @@ mod tests {
         fn new() -> Self {
             Self {
                 session: Mutex::new(None),
+                create_thread: Mutex::new(None),
+                destroy_thread: Mutex::new(None),
                 handle_calls: AtomicU32::new(0),
                 tick_calls: AtomicU32::new(0),
                 destroy_calls: AtomicU32::new(0),
@@ -643,6 +650,14 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .and_then(Weak::upgrade)
+        }
+
+        fn create_thread(&self) -> Option<thread::ThreadId> {
+            *self.create_thread.lock().unwrap()
+        }
+
+        fn destroy_thread(&self) -> Option<thread::ThreadId> {
+            *self.destroy_thread.lock().unwrap()
         }
     }
 
@@ -672,6 +687,7 @@ mod tests {
     unsafe extern "C" fn test_destroy(context: *mut c_void) {
         let ctx = unsafe { &*(context as *const FfiCtx) };
         ctx.destroy_calls.fetch_add(1, Ordering::SeqCst);
+        *ctx.destroy_thread.lock().unwrap() = Some(thread::current().id());
         if let Some(session) = ctx.session() {
             let mut raw = EngineEvent::new(EventType::PointerMove);
             raw.x = 9.0;
@@ -932,6 +948,7 @@ mod tests {
     #[test]
     fn global_ffi_lifecycle_and_stale_semantics() {
         let ctx = Arc::new(FfiCtx::new());
+        *ctx.create_thread.lock().unwrap() = Some(thread::current().id());
         let raw = raw_callbacks(&ctx);
 
         // Invalid create attempts do not claim the process slot.
@@ -1318,15 +1335,48 @@ mod tests {
         assert_eq!(kr_session_post(id, &valid), SESSION_ERR_STOPPING);
         assert_eq!(kr_session_owner_event(id, &valid), SUCCESS);
         assert_eq!(kr_session_tick(id), SUCCESS);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
 
-        // Quit destroys once; the destroy callback may re-enter safely.
+        // A worker may quit repeatedly, but it only requests stop; destroy stays
+        // on the owner thread and the session remains registered.
+        let owner = thread::current().id();
+        let (worker_id, worker_post, worker_request_stop, worker_owner_event) =
+            thread::spawn(move || {
+                kr_session_quit(id);
+                kr_session_quit(id);
+                let probe = EngineEvent::new(EventType::PointerMove).to_raw();
+                let post = kr_session_post(id, &probe);
+                let request_stop = kr_session_request_stop(id);
+                let owner_event = kr_session_owner_event(id, &probe);
+                (thread::current().id(), post, request_stop, owner_event)
+            })
+            .join()
+            .unwrap();
+        assert_ne!(worker_id, owner);
+        assert_eq!(worker_post, SESSION_ERR_STOPPING);
+        assert_eq!(worker_request_stop, SESSION_OK);
+        assert_eq!(worker_owner_event, FAILURE);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.destroy_thread(), None);
+        assert_eq!(kr_session_stopping(id), 1);
+        assert_eq!(kr_session_pending_quit(id), 0);
+        assert_eq!(kr_session_post(id, &valid), SESSION_ERR_STOPPING);
+        assert_eq!(kr_session_is_owner(id), 1);
+
+        // Owner-thread quit completes the single destroy; the destroy callback
+        // may re-enter safely.
+        assert_eq!(ctx.create_thread(), Some(owner));
         kr_session_quit(id);
         assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+        assert_eq!(ctx.destroy_thread(), ctx.create_thread());
+        assert_ne!(ctx.destroy_thread(), Some(worker_id));
         assert_eq!(ctx.post_in_destroy.lock().unwrap().unwrap(), ERR_STALE);
         assert_eq!(ctx.tick_in_destroy.lock().unwrap().unwrap(), FAILURE);
         assert_eq!(ctx.stopping_in_destroy.lock().unwrap().unwrap(), 1);
         assert_eq!(ctx.pending_in_destroy.lock().unwrap().unwrap(), 0);
         kr_session_quit(id);
+        kr_session_quit(id.wrapping_add(1));
         assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
         assert_eq!(kr_session_post(id, &valid), SESSION_ERR_STALE);
         assert_eq!(kr_session_post(id, std::ptr::null()), SESSION_ERR_INVALID);

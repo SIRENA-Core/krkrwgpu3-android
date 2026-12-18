@@ -13,6 +13,8 @@ extern "C" uint32_t unchanged(uint32_t value) noexcept
     return value;
 }
 
+#include <sys/wait.h>
+#include <unistd.h>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -108,6 +110,9 @@ struct MockSession
     int stoppingFromDestroy = -1;
     int pendingFromDestroy = -1;
     int schedWaitAtStop = -99;
+    std::thread::id createThread;
+    std::thread::id destroyThread;
+    bool destroyThreadRecorded = false;
 };
 
 MockSession g_mock;
@@ -194,6 +199,8 @@ extern "C" int32_t mock_tick(void*) noexcept
 extern "C" void mock_destroy(void*) noexcept
 {
     ++g_mock.destroyCalls;
+    g_mock.destroyThread = std::this_thread::get_id();
+    g_mock.destroyThreadRecorded = true;
     g_mock.order.push_back("destroy");
     g_mock.handleCallsAtDestroy = g_mock.handleCalls;
     KrEngineEvent raw = MakeEvent(EV_POINTER_MOVE, 7.0f);
@@ -212,10 +219,195 @@ struct WorkerResult
     int32_t ownerEvent = -1;
     int32_t post = -1;
 };
+
+struct ChildCtx
+{
+    int startCalls = 0;
+    int tickCalls = 0;
+    int destroyCalls = 0;
+    std::thread::id createThread;
+    std::thread::id destroyThread;
+    bool destroyThreadRecorded = false;
+};
+
+ChildCtx g_child;
+
+extern "C" int32_t child_start(void*, int, char* const*) noexcept
+{
+    ++g_child.startCalls;
+    return KR_SESSION_CONTINUE;
+}
+
+extern "C" int32_t child_handle(void*, const KrEngineEvent*) noexcept
+{
+    return KR_SESSION_CONTINUE;
+}
+
+extern "C" int32_t child_tick(void*) noexcept
+{
+    ++g_child.tickCalls;
+    return KR_SESSION_CONTINUE;
+}
+
+extern "C" void child_destroy(void*) noexcept
+{
+    ++g_child.destroyCalls;
+    g_child.destroyThread = std::this_thread::get_id();
+    g_child.destroyThreadRecorded = true;
+}
+
+int RunWorkerQuitContract(bool finishWithOwnerQuit)
+{
+    g_child = ChildCtx{};
+    g_child.createThread = std::this_thread::get_id();
+    const std::thread::id ownerThread = g_child.createThread;
+
+    KrSessionCallbacks callbacks{};
+    callbacks.size = static_cast<uint32_t>(sizeof(KrSessionCallbacks));
+    callbacks.version = KR_SESSION_ABI_VERSION;
+    callbacks.context = &g_child;
+    callbacks.start_engine = child_start;
+    callbacks.handle_event = child_handle;
+    callbacks.tick = child_tick;
+    callbacks.destroy = child_destroy;
+    const uint64_t id = kr_session_create(KR_SESSION_ABI_VERSION, &callbacks);
+    if (!id)
+        return 51;
+    if (kr_session_is_owner(id) != 1 || kr_session_start(id, 0, nullptr) != KR_SESSION_CONTINUE)
+        return 52;
+    KrEngineEvent close = MakeEvent(EV_CLOSE, 0.0f);
+    if (kr_session_post(id, &close) != KR_SESSION_OK || kr_session_pending_quit(id) != 1)
+        return 53;
+
+    int32_t workerPost = -99;
+    int32_t workerRequestStop = -99;
+    int32_t workerOwnerEvent = -99;
+    int32_t workerStart = -99;
+    int32_t workerTick = -99;
+    int32_t workerIsOwner = -1;
+    std::thread::id workerId;
+    std::thread worker([&] {
+        workerId = std::this_thread::get_id();
+        kr_session_quit(id);
+        kr_session_quit(id);
+        KrEngineEvent probe = MakeEvent(EV_POINTER_MOVE, 1.0f);
+        workerPost = kr_session_post(id, &probe);
+        workerRequestStop = kr_session_request_stop(id);
+        workerOwnerEvent = kr_session_owner_event(id, &probe);
+        workerStart = kr_session_start(id, 0, nullptr);
+        workerTick = kr_session_tick(id);
+        workerIsOwner = kr_session_is_owner(id);
+    });
+    worker.join();
+    if (workerId == ownerThread)
+        return 54;
+    if (workerPost != KR_SESSION_ERR_STOPPING || workerRequestStop != KR_SESSION_OK ||
+        workerOwnerEvent != KR_SESSION_FAILURE || workerStart != KR_SESSION_FAILURE ||
+        workerTick != KR_SESSION_FAILURE || workerIsOwner != 0)
+        return 55;
+    if (g_child.destroyCalls != 0 || g_child.destroyThreadRecorded ||
+        kr_session_stopping(id) != 1 || kr_session_pending_quit(id) != 0 ||
+        kr_session_is_owner(id) != 1)
+        return 56;
+    KrEngineEvent probe = MakeEvent(EV_POINTER_MOVE, 2.0f);
+    if (kr_session_post(id, &probe) != KR_SESSION_ERR_STOPPING)
+        return 57;
+
+    // Concurrent workers quit and stop without destroying off the owner thread.
+    std::vector<std::thread> workers;
+    std::vector<int32_t> stopResults(4, -1);
+    std::vector<int32_t> postResults(4, -1);
+    std::vector<std::thread::id> workerIds(4);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        workers.emplace_back([&, i] {
+            workerIds[i] = std::this_thread::get_id();
+            bool stopOk = true;
+            bool postOk = true;
+            for (int j = 0; j < 16; ++j)
+            {
+                kr_session_quit(id);
+                if (kr_session_request_stop(id) != KR_SESSION_OK)
+                    stopOk = false;
+                if (kr_session_post(id, &probe) != KR_SESSION_ERR_STOPPING)
+                    postOk = false;
+            }
+            stopResults[i] = stopOk ? KR_SESSION_OK : -1;
+            postResults[i] = postOk ? KR_SESSION_ERR_STOPPING : -1;
+        });
+    }
+    for (std::thread& concurrent : workers)
+        concurrent.join();
+    for (size_t i = 0; i < workerIds.size(); ++i)
+    {
+        if (workerIds[i] == ownerThread || stopResults[i] != KR_SESSION_OK ||
+            postResults[i] != KR_SESSION_ERR_STOPPING)
+            return 58;
+    }
+    if (g_child.destroyCalls != 0 || g_child.destroyThreadRecorded ||
+        kr_session_stopping(id) != 1 || kr_session_pending_quit(id) != 0)
+        return 59;
+
+    if (finishWithOwnerQuit)
+    {
+        kr_session_quit(id);
+    }
+    else if (kr_session_tick(id) != KR_SESSION_SUCCESS)
+    {
+        return 60;
+    }
+    if (g_child.startCalls != 1 || g_child.tickCalls != 0 || g_child.destroyCalls != 1 ||
+        !g_child.destroyThreadRecorded || g_child.destroyThread != g_child.createThread ||
+        g_child.destroyThread != ownerThread || g_child.destroyThread == workerId)
+        return 61;
+    for (const std::thread::id& concurrentId : workerIds)
+        if (concurrentId == g_child.destroyThread)
+            return 62;
+
+    kr_session_quit(id);
+    kr_session_quit(id);
+    kr_session_quit(id + 1);
+    if (g_child.destroyCalls != 1)
+        return 63;
+    if (kr_session_post(id, &probe) != KR_SESSION_ERR_STALE ||
+        kr_session_post(id, nullptr) != KR_SESSION_ERR_INVALID)
+        return 64;
+    if (kr_session_owner_event(id, &probe) != KR_SESSION_FAILURE ||
+        kr_session_tick(id) != KR_SESSION_FAILURE)
+        return 65;
+    if (kr_session_stopping(id) != 1 || kr_session_pending_quit(id) != 0)
+        return 66;
+    if (kr_session_request_stop(id) != KR_SESSION_ERR_STALE || kr_session_is_owner(id) != 0 ||
+        kr_session_start(id, 0, nullptr) != KR_SESSION_FAILURE)
+        return 66;
+    if (kr_session_create(KR_SESSION_ABI_VERSION, &callbacks) != 0)
+        return 67;
+    return 0;
+}
+
+bool RunForkedContract(bool finishWithOwnerQuit)
+{
+    const pid_t pid = fork();
+    if (pid < 0)
+        return false;
+    if (pid == 0)
+        _exit(RunWorkerQuitContract(finishWithOwnerQuit));
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid)
+        return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
 } // namespace
 
 int main()
 {
+    // Run single-session quit/owner contracts in forked children before this
+    // process claims its own session slot or starts any threads.
+    if (!RunForkedContract(false))
+        return 50;
+    if (!RunForkedContract(true))
+        return 51;
+
     if (kr_rust_version() != KR_RUST_ABI_VERSION)
         return 1;
     if (kr_rust_probe(0, 0, increment) != -1 || calls != 0)
@@ -296,6 +488,7 @@ int main()
     if (kr_session_create(KR_SESSION_ABI_VERSION, &bad) != 0)
         return 13;
 
+    g_mock.createThread = std::this_thread::get_id();
     const uint64_t id = kr_session_create(KR_SESSION_ABI_VERSION, &callbacks);
     if (!id)
         return 14;
@@ -310,8 +503,10 @@ int main()
         return 15;
 
     // Non-owner calls reject mutating entry points; post copies text before returning.
+    std::thread::id workerId;
     WorkerResult worker_result;
     std::thread worker([&] {
+        workerId = std::this_thread::get_id();
         worker_result.owner = kr_session_is_owner(id);
         worker_result.start = kr_session_start(id, 0, nullptr);
         worker_result.tick = kr_session_tick(id);
@@ -328,6 +523,8 @@ int main()
         worker_result.tick != KR_SESSION_FAILURE ||
         worker_result.ownerEvent != KR_SESSION_FAILURE || worker_result.post != KR_SESSION_OK)
         return 16;
+    if (workerId == g_mock.createThread)
+        return 52;
     if (g_mock.startCalls != 1)
         return 16;
 
@@ -647,6 +844,9 @@ int main()
     if (kr_sched_get_stats(id, &stats) != KR_SCHED_OK || stats.rounds != 11)
         return 47;
 
+    if (g_mock.destroyCalls != 0 || g_mock.destroyThreadRecorded)
+        return 52;
+
     // Re-entrant stop/quit/failure: nested quit defers destroy until the outer
     // callback returns; destroy callback re-entry observes stale semantics.
     g_mock.events.clear();
@@ -666,6 +866,9 @@ int main()
         return 24;
     if (g_mock.destroyCalls != 1 || g_mock.handleCallsAtDestroy != g_mock.handleCalls)
         return 24;
+    if (!g_mock.destroyThreadRecorded || g_mock.destroyThread != g_mock.createThread ||
+        g_mock.createThread != std::this_thread::get_id() || g_mock.destroyThread == workerId)
+        return 52;
     if (g_mock.postFromDestroy != KR_SESSION_ERR_STALE ||
         g_mock.ownerEventFromDestroy != KR_SESSION_FAILURE ||
         g_mock.tickFromDestroy != KR_SESSION_FAILURE ||

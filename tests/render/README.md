@@ -179,8 +179,9 @@ B 组（`KR_ENABLE_RUST=ON`）的会话所有权已迁入 `rust/src/`：
 - `session.rs`：单会话状态机，持有会话代际 id、owner 线程、停止/失败标志、嵌套
   `depth`、跨线程事件队列、Close 计数、唤醒序号及延迟销毁。回调一律不持锁调用，
   允许同步重入 `post`/`request_stop`/`quit` 与查询；回调返回码仅接受 0/1/2。
-  `quit` 在 `depth > 0` 时延迟到最外层调用返回，`finish` 先注销 callbacks、清空
-  队列再调用 `destroy` 恰好一次。
+  `quit` 任意线程可调用，只请求停止、清空队列并唤醒 owner；`destroy` 仅在 owner
+  线程且最外层回调退出（`depth == 0`）后由 `finish` 先注销 callbacks、清空队列
+  再恰好调用一次，非 owner 的 `quit`/`finish` 不执行销毁或注销会话。
 - `ffi.rs`：全局注册表（每进程仅允许一次成功 `create`，失败不占名额；已占用后
   再次 `create` 返回 0）与 `kr_session_*` 导出。注册表锁只覆盖查找/插入/移除，
   调用会话方法或回调前克隆 `Arc<Session>` 并释放锁，销毁回调中重入 FFI 不会死锁。
@@ -219,8 +220,10 @@ cmake --build "$BUILD_B" --target krkrsdl3 rust_contract
 以 `LD_LIBRARY_PATH=. ./rust_contract` 运行。测试先断言旧 R3 版本/probe/dispatch
 与七轮纳秒开销输出，再校验 S2 结构布局、create 校验与单进程单次创建、非 owner
 拒绝与跨线程 post 文本副本、队列先于当前事件、Close 计数与 tick 顺序、回调内
-重入 post/stop/quit 及失败后 stale 语义；进程退出码应为 0。由于单会话约束，
-每个进程只运行一次该契约程序。
+重入 post/stop/quit 及失败后 stale 语义；记录并断言创建线程、destroy 线程与普通
+工作线程，并在父进程创建会话前以 `fork` 独立子进程覆盖工作线程空闲期 quit、
+重复/并发 quit 与 owner 通过 `tick`/`quit` 收尾，进程退出码应为 0。由于单会话
+约束，主进程只运行一次该契约程序，子进程各自独立运行单会话用例。
 
 ## S3 Rust 帧调度契约
 

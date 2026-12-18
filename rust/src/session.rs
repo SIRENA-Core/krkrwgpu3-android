@@ -2,6 +2,8 @@
 //!
 //! All callbacks are invoked without holding the session state lock so C++
 //! code may synchronously re-enter the FFI (post, request_stop, quit, queries).
+//! `destroy` only runs on the owner thread; `quit` may be called from any
+//! thread and merely requests termination.
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
@@ -191,7 +193,10 @@ impl Session {
                 return FAILURE;
             }
             if state.stopping {
-                return if state.failed { FAILURE } else { SUCCESS };
+                let result = if state.failed { FAILURE } else { SUCCESS };
+                drop(state);
+                self.finish();
+                return result;
             }
             state.depth += 1;
             state.callbacks
@@ -217,7 +222,10 @@ impl Session {
                 return FAILURE;
             }
             if state.stopping {
-                return if state.failed { FAILURE } else { SUCCESS };
+                let result = if state.failed { FAILURE } else { SUCCESS };
+                drop(state);
+                self.finish();
+                return result;
             }
             state.depth += 1;
         }
@@ -243,7 +251,10 @@ impl Session {
                 return FAILURE;
             }
             if state.stopping {
-                return if state.failed { FAILURE } else { SUCCESS };
+                let result = if state.failed { FAILURE } else { SUCCESS };
+                drop(state);
+                self.finish();
+                return result;
             }
             state.depth += 1;
         }
@@ -293,6 +304,9 @@ impl Session {
         self.with_scheduler(|scheduler| scheduler.note_stop(stopped_at_ns));
     }
 
+    /// Request termination from any thread. Clears queued events, records the
+    /// destroy request and wakes the owner; destruction itself only happens on
+    /// the owner thread through `finish`.
     pub fn quit(&self) {
         self.request_stop();
         {
@@ -310,7 +324,11 @@ impl Session {
     }
 
     /// Complete deferred destruction once the outermost callback unwinds.
+    /// Non-owner calls are no-ops so `destroy` always runs on the owner thread.
     pub fn finish(&self) {
+        if !self.is_owner() {
+            return;
+        }
         let callbacks = {
             let mut state = self.lock_state();
             if !(state.destroy_requested && state.depth == 0 && !state.destroyed) {
@@ -414,7 +432,7 @@ mod tests {
     use crate::event::{EventType, InputPhase};
     use std::sync::atomic::{AtomicI32, AtomicU32};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     type HandleBehavior = Arc<dyn Fn(&TestCtx, &Session, &EngineEvent) -> i32 + Send + Sync>;
     type TickBehavior = Arc<dyn Fn(&TestCtx, &Session) -> i32 + Send + Sync>;
@@ -430,6 +448,8 @@ mod tests {
 
     struct TestCtx {
         session: Mutex<Option<std::sync::Weak<Session>>>,
+        create_thread: Mutex<Option<thread::ThreadId>>,
+        destroy_thread: Mutex<Option<thread::ThreadId>>,
         start_calls: AtomicU32,
         tick_calls: AtomicU32,
         handle_calls: AtomicU32,
@@ -449,6 +469,8 @@ mod tests {
         fn new() -> Self {
             Self {
                 session: Mutex::new(None),
+                create_thread: Mutex::new(None),
+                destroy_thread: Mutex::new(None),
                 start_calls: AtomicU32::new(0),
                 tick_calls: AtomicU32::new(0),
                 handle_calls: AtomicU32::new(0),
@@ -480,6 +502,14 @@ mod tests {
                 .iter()
                 .map(|event| (event.r#type, event.x, event.text.clone()))
                 .collect()
+        }
+
+        fn create_thread(&self) -> Option<thread::ThreadId> {
+            *self.create_thread.lock().unwrap()
+        }
+
+        fn destroy_thread(&self) -> Option<thread::ThreadId> {
+            *self.destroy_thread.lock().unwrap()
         }
     }
 
@@ -550,6 +580,7 @@ mod tests {
     unsafe extern "C" fn mock_destroy(context: *mut c_void) {
         let ctx = unsafe { &*(context as *const TestCtx) };
         ctx.destroy_calls.fetch_add(1, Ordering::SeqCst);
+        *ctx.destroy_thread.lock().unwrap() = Some(thread::current().id());
         let Some(session) = ctx
             .session
             .lock()
@@ -569,6 +600,7 @@ mod tests {
         manual: Arc<ManualClock>,
     ) -> (Arc<Session>, Arc<TestCtx>, Arc<ManualClock>) {
         let ctx = Arc::new(TestCtx::new());
+        *ctx.create_thread.lock().unwrap() = Some(thread::current().id());
         let callbacks = EngineCallbacks {
             context: Arc::as_ptr(&ctx) as *mut c_void,
             start_engine: mock_start,
@@ -1049,5 +1081,294 @@ mod tests {
         let recorded = ctx.recorded();
         assert_eq!(recorded[0].0, EventType::PointerDown);
         assert_eq!(recorded[0].1, 4.0);
+    }
+
+    #[test]
+    fn worker_quit_is_deferred_until_owner_tick() {
+        let (session, ctx, _) = make_session();
+        let owner = thread::current().id();
+        assert_eq!(ctx.create_thread(), Some(owner));
+        assert_eq!(post(&session, &event(EventType::Close, 0.0)), POST_OK);
+        assert_eq!(session.pending_quit(), 1);
+
+        let worker_session = session.clone();
+        let worker_id = thread::spawn(move || {
+            worker_session.quit();
+            worker_session.quit();
+            thread::current().id()
+        })
+        .join()
+        .unwrap();
+        assert_ne!(worker_id, owner);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.destroy_thread(), None);
+        assert!(!session.is_destroyed());
+        assert!(session.stopping());
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 1.0)),
+            ERR_STOPPING
+        );
+
+        assert_eq!(session.tick(), SUCCESS);
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+        assert_eq!(ctx.create_thread(), Some(owner));
+        assert_ne!(ctx.destroy_thread(), Some(worker_id));
+        assert_eq!(
+            post(&session, &event(EventType::PointerMove, 2.0)),
+            ERR_STALE
+        );
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 0.0)),
+            FAILURE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert!(session.stopping());
+        assert_eq!(session.pending_quit(), 0);
+        session.quit();
+        session.finish();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(session.start(0, std::ptr::null()), FAILURE);
+    }
+
+    #[test]
+    fn worker_quit_then_owner_quit_destroys_on_owner() {
+        let (session, ctx, _) = make_session();
+        let owner = thread::current().id();
+        let worker_session = session.clone();
+        let worker_id = thread::spawn(move || {
+            worker_session.quit();
+            thread::current().id()
+        })
+        .join()
+        .unwrap();
+        assert_ne!(worker_id, owner);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.destroy_thread(), None);
+        assert!(!session.is_destroyed());
+        assert!(session.stopping());
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(
+            post(&session, &event(EventType::PointerDown, 0.0)),
+            ERR_STOPPING
+        );
+
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+        assert_eq!(ctx.create_thread(), Some(owner));
+        assert_ne!(ctx.destroy_thread(), Some(worker_id));
+        assert_eq!(
+            post(&session, &event(EventType::PointerDown, 1.0)),
+            ERR_STALE
+        );
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 0.0)),
+            FAILURE
+        );
+        assert_eq!(session.tick(), FAILURE);
+        assert!(session.stopping());
+        assert_eq!(session.pending_quit(), 0);
+        session.quit();
+        session.finish();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn owner_start_and_owner_event_complete_deferred_destroy() {
+        let owner = thread::current().id();
+
+        let (session, ctx, _) = make_session();
+        let worker_session = session.clone();
+        thread::spawn(move || worker_session.quit()).join().unwrap();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(session.start(0, std::ptr::null()), SUCCESS);
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+
+        let (session, ctx, _) = make_session();
+        let worker_session = session.clone();
+        thread::spawn(move || worker_session.quit()).join().unwrap();
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            owner_event(&session, &event(EventType::KeyDown, 0.0)),
+            SUCCESS
+        );
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+    }
+
+    #[test]
+    fn worker_quit_in_nested_callback_waits_for_outermost_exit() {
+        let (session, ctx, _) = make_session();
+        let owner = thread::current().id();
+        let worker_id_slot = Arc::new(Mutex::new(None));
+        let worker_session = session.clone();
+        {
+            let worker_session = worker_session.clone();
+            let worker_id_slot = worker_id_slot.clone();
+            *ctx.on_handle.lock().unwrap() = Some(Arc::new(move |ctx, session, incoming| {
+                if incoming.r#type == EventType::KeyDown {
+                    ctx.push_log("outer-start");
+                    let inner = event(EventType::KeyUp, 2.0);
+                    let inner_result = owner_event(session, &inner);
+                    ctx.push_log(&format!("outer-after-inner:{inner_result}"));
+                    ctx.push_log(if session.is_destroyed() {
+                        "outer-destroyed"
+                    } else {
+                        "outer-alive"
+                    });
+                } else if incoming.r#type == EventType::KeyUp {
+                    ctx.push_log("inner-start");
+                    let worker_session = worker_session.clone();
+                    let worker_id_slot = worker_id_slot.clone();
+                    let worker = thread::spawn(move || {
+                        worker_session.quit();
+                        worker_session.quit();
+                        thread::current().id()
+                    });
+                    let worker_id = worker.join().unwrap();
+                    *worker_id_slot.lock().unwrap() = Some(worker_id);
+                    ctx.push_log(if ctx.destroy_calls.load(Ordering::SeqCst) == 0 {
+                        "inner-not-destroyed"
+                    } else {
+                        "inner-destroyed"
+                    });
+                }
+                CONTINUE
+            }));
+        }
+        *ctx.on_destroy.lock().unwrap() = Some(Arc::new(|ctx, _session| {
+            ctx.push_log("destroy");
+        }));
+
+        assert_eq!(post(&session, &event(EventType::KeyDown, 1.0)), POST_OK);
+        assert_eq!(session.tick(), SUCCESS);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        let worker_id = (*worker_id_slot.lock().unwrap())
+            .expect("worker thread id should be recorded");
+        assert_ne!(worker_id, owner);
+        assert_eq!(ctx.create_thread(), Some(owner));
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+        assert_seen_order(
+            &ctx.log_entries(),
+            &[
+                "outer-start",
+                "inner-start",
+                "inner-not-destroyed",
+                "outer-after-inner:1",
+                "outer-alive",
+                "destroy",
+            ],
+        );
+    }
+
+    #[test]
+    fn concurrent_workers_quit_stop_and_post_never_destroy() {
+        let (session, ctx, _) = make_session();
+        let owner = thread::current().id();
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let session = session.clone();
+            workers.push(thread::spawn(move || {
+                let mut unexpected = 0u32;
+                for i in 0..100 {
+                    session.request_stop();
+                    session.quit();
+                    let mut raw = EngineEvent::new(EventType::PointerMove);
+                    raw.x = i as f32;
+                    let result = raw.with_raw(|raw| session.post(raw));
+                    if result != POST_OK && result != ERR_STOPPING {
+                        unexpected += 1;
+                    }
+                }
+                (thread::current().id(), unexpected)
+            }));
+        }
+        for worker in workers {
+            let (worker_id, unexpected) = worker.join().unwrap();
+            assert_ne!(worker_id, owner);
+            assert_eq!(unexpected, 0);
+        }
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ctx.destroy_thread(), None);
+        assert!(!session.is_destroyed());
+        assert!(session.stopping());
+        assert_eq!(session.pending_quit(), 0);
+        assert_eq!(
+            post(&session, &event(EventType::PointerDown, 1.0)),
+            ERR_STOPPING
+        );
+
+        session.quit();
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
+        assert_eq!(ctx.create_thread(), Some(owner));
+        assert_eq!(
+            post(&session, &event(EventType::PointerDown, 2.0)),
+            ERR_STALE
+        );
+
+        let stale = session.clone();
+        let (stale_id, post_after_destroy, destroyed, stopping, pending) =
+            thread::spawn(move || {
+                stale.quit();
+                let mut raw = EngineEvent::new(EventType::PointerMove);
+                let post = raw.with_raw(|raw| stale.post(raw));
+                (
+                    thread::current().id(),
+                    post,
+                    stale.is_destroyed(),
+                    stale.stopping(),
+                    stale.pending_quit(),
+                )
+            })
+            .join()
+            .unwrap();
+        assert_ne!(stale_id, owner);
+        assert_eq!(post_after_destroy, ERR_STALE);
+        assert!(destroyed);
+        assert!(stopping);
+        assert_eq!(pending, 0);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn worker_quit_wakes_waiting_owner() {
+        let (session, ctx, _) = make_session();
+        let owner = thread::current().id();
+        let seen = session.wake_seq();
+        let waiter_session = session.clone();
+        let waiter = thread::spawn(move || waiter_session.wait_change(seen, 2000));
+        thread::sleep(Duration::from_millis(10));
+
+        let worker_session = session.clone();
+        let started = Instant::now();
+        let worker_id = thread::spawn(move || {
+            worker_session.quit();
+            thread::current().id()
+        })
+        .join()
+        .unwrap();
+        let observed = waiter.join().unwrap();
+        let elapsed = started.elapsed();
+        assert_ne!(worker_id, owner);
+        assert!(observed > seen);
+        assert!(session.wake_seq() >= observed);
+        assert!(elapsed < Duration::from_millis(1000));
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 0);
+        assert!(!session.is_destroyed());
+        assert!(session.stopping());
+
+        assert_eq!(session.tick(), SUCCESS);
+        assert!(session.is_destroyed());
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.destroy_thread(), Some(owner));
     }
 }

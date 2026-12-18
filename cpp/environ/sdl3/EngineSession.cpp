@@ -511,6 +511,7 @@ void SDL_AppQuit(void* state, SDL_AppResult)
     if (state != &g_stateTag)
         return;
     krkrsdl3::RequestSessionStop();
+    // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(g_session);
 }
 #else
@@ -573,6 +574,7 @@ int main(int argc, char** argv)
     }
     const int exitCode = result == krkrsdl3::EngineResult::Failure ? 1 : 0;
     krkrsdl3::RequestSessionStop();
+    // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(id);
     g_session = 0;
     return exitCode;

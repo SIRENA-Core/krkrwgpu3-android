@@ -174,6 +174,7 @@ void RunNativeEngine(uint64_t generation, std::vector<std::string> args)
         krkrsdl3::platform::WaitEvent(ignored, waitMs);
     }
     krkrsdl3::RequestSessionStop();
+    // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(id);
     g_session.store(0);
 }
