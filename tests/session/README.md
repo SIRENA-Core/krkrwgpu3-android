@@ -160,3 +160,53 @@ F 组将 KR_ENABLE_RUST 改为 ON，另构建并在设备执行 rust_contract。
 确认同一进程先后报告 `Rust scheduler ABI v1 probe passed`、`KR wgpu ready: Vulkan`
 和 `Render backend initialized: wgpu`。仅调度时不启用 KR_ENABLE_WGPU，
 Cargo 根目录用 rust，组合时用 rust/presenter 的 scheduler feature。
+
+## S0 参数绑定矩阵
+
+使用已安装的独立会话测试包（`SESSION_LIBS` 为含 wgpu 内核的构建）、API 29+ 设备，
+设置 `ANDROID_SERIAL` 后从仓库根目录执行
+
+```sh
+python3 -B tests/session/renderer_args.py --isolated
+```
+
+脚本覆盖 25 个用例：两种参数容器（ArrayList/String[]）、无参、wgpu、software、sw、
+旧 GL 别名与未知值（opengl/gl/gpu/vulkan/unknown）、重复、分离式参数、`--render`
+归一和 `--` 终止。S0 预期 9 例失败：opengl、gl、gpu、vulkan、unknown、
+dup-wgpu-opengl、dup-wgpu-software、sep-bare、stop-software，原因是 Java 取末个
+`-render` 而原生取首匹配，分歧导致未绑定 EngineOutput 并回退 software；S1 统一后
+应全部通过。脚本逐例只输出摘要、不保存原始日志，结束后停止测试包。
+
+## S0 基线指标
+
+同一独立测试包与 API 29+ 横屏设备上独占测试进程并设置 `ANDROID_SERIAL` 后执行
+
+```sh
+python3 -B tests/session/baseline_metrics.py --isolated
+```
+
+可选参数及默认值：`--renderer wgpu`、`--seconds 60`、`--static-seconds 10`、
+`--cycles 10`、`--cold-runs 3`、`--input-runs 5`、`--exit-runs 3`、
+`--only cold,static,input,animation,resume,exit`。脚本只写测试包私有
+startup.tjs，不接触游戏资源或存档，不保存原始日志，结束时 force-stop 测试包。
+输出均为 key=value，失败退出非零；时间单位为 ms，内存为 MB：
+
+- cold：每次停止进程、清日志并采样设备时钟后执行 `am start -W`，报告 am
+  TotalTime、启动到后端初始化/首次呈现的设备时钟日志差值，取中位数。
+- static CPU：关闭定时器的静态场景预热后，按 /proc/pid/stat 的 utime+stime
+  ticks 与 CLK_TCK 计算相对单核的百分比。
+- 内存：dumpsys meminfo App Summary 的 TOTAL PSS/RSS 加 /proc/pid/status 的
+  VmRSS/VmHWM（KiB 换算 MB）。
+- 输入至新呈现：前台静态场景点击屏幕中心，轮询 SurfaceFlinger `[BBQ] TVP wgpu`
+  子层 latency 直到出现更新的呈现时间戳；含 adb 往返，是上限，SF 侧输入对齐未测。
+- 连续动画：复用 frame_intervals.measure 采样指定秒数，报告帧数、>100 ms 间隔和
+  P50/P95/P99/max。
+- Home 恢复：静态场景加 `--ez traceResume true`，Home 后恢复；要求同一 pid、
+  脚本只启动一次、每代一次代次日志。restore_ms 为 am TotalTime，present_ms 为
+  生成日志 epoch 差（含 adb 启动延迟）。wgpu 子图层下旧 ResumeTrace 的
+  first/firstLit 未测（PixelCopy 读父 SurfaceView），原值照常输出，恢复以
+  restore_ms/present_ms 与上述日志为准。
+- 退出：动画场景加 `--ez destroy true`，每轮核对各标记恰好一次，记录
+  onPause→KRKRSDL3 quit successfully!→Finished main function 及 onPause→onDestroy
+  的日志差值并取中位数；Android 16 会缓存 finish 的进程，不等 pid 消失，结束后
+  force-stop 清理。

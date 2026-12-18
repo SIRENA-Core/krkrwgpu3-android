@@ -49,12 +49,24 @@ public final class Probe extends KRKRActivity {
             renderer = "opengl";
         String path = new File(getFilesDir(), "fixture").getAbsolutePath() + "/";
         ArrayList<String> argList = new ArrayList<>();
-        argList.add(path);
-        if (!"default".equals(renderer))
-            argList.add("-render=" + renderer);
-        argList.add("-savedir=" + path + "savedata");
-        if ("vulkan".equals(renderer) && "B-cas".equals(test))
-            argList.add("-vkfilter=cas");
+        // rawargs: String[] of raw game arguments. @fixture expands to the
+        // private fixture directory (with trailing slash), @savedata expands to
+        // fixture/savedata. Nothing is appended; omitted rawargs keeps defaults.
+        String[] rawArgs = getIntent().getStringArrayExtra("rawargs");
+        if (rawArgs != null) {
+            for (String arg : rawArgs) {
+                if (arg == null)
+                    continue;
+                argList.add(arg.replace("@fixture", path).replace("@savedata", path + "savedata"));
+            }
+        } else {
+            argList.add(path);
+            if (!"default".equals(renderer))
+                argList.add("-render=" + renderer);
+            argList.add("-savedir=" + path + "savedata");
+            if ("vulkan".equals(renderer) && "B-cas".equals(test))
+                argList.add("-vkfilter=cas");
+        }
         String[] arguments = argList.toArray(new String[0]);
         if (getIntent().getBooleanExtra("array", false)) {
             getIntent().putExtra(EXTRA_GAME_ARGS, arguments);

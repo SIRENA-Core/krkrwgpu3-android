@@ -692,3 +692,169 @@ ETC2 留后续。基线 `74932f8` 加本项修改。
 将主方案 P1–P4 拆成 S0–S10。先固定 SDL 宿主对照调度，再换平台并清除依赖。
 S0 尚待采集基线。此次只核对文档链接、命令入口和差异，未改执行逻辑，
 未运行构建、脚本或真机测试。TYN 接入与发布另行安排。
+
+## S0 · 2026-12-18 · 依赖盘点与 A/B 基线冻结
+
+结论：S0 出口项完成。新增两份可追溯依赖清单和两个可复跑测试脚本，冻结 A（SDL3 +
+C++ 调度 + wgpu）与 B（SDL3 + Rust 调度 + wgpu）的源码、工具链、GPU 网格、样本和
+测量路线，记录已知差异的复现步骤。仅增加记录与测试，未修改默认运行逻辑、SDK 契约、
+TYN 或发布。基线提交 `454f9e6` 加本阶段文档/测试改动。
+
+### 改动范围与产物身份
+
+- 改动：新增 [原生与构建依赖清单](SDL3解耦依赖清单-原生与构建.md)、
+  [Java 与 JNI 依赖清单](SDL3解耦依赖清单-Java与JNI.md)；测试宿主
+  `tests/session/host/.../Probe.java` 仅新增 `rawargs` extra（`@fixture`/`@savedata`
+  占位符，原 extra 与行为不变）；新增 `tests/session/renderer_args.py`、
+  `tests/session/baseline_metrics.py`，`tests/session/README.md` 补两节说明；
+  方案进度行更新。未改 C++/Java 生产代码、CMake、vcpkg、SDK 或 TYN。
+- 独立构建目录（不入库）：A/B 均为 arm64-v8a、API 28、Release、Ninja、
+  `-DANDROID=true`、`-DCMAKE_PROJECT_krkrsdl3_INCLUDE=$PWD/tests/render/contracts.cmake`、
+  `KR_ENABLE_VULKAN=OFF`、`KR_ENABLE_WGPU=ON`、`KR_WGPU_GPU_MESH=ON`、
+  `KR_TEST_WGPU_RETRY=OFF`；A `KR_ENABLE_RUST=OFF`，B `KR_ENABLE_RUST=ON`。
+  构建目标 A：`krkrsdl3 renderer_contract session_contract`；B 另加 `rust_contract`。
+  用 `script/package-tyn.sh` 分别打包两库，再以同一 `SESSION_LIBS` 组装
+  `tests/session/host` 调试 APK。SDK 默认 `:sdk:assembleRelease`（up-to-date）回归未变。
+- 工具链：JDK 17.0.20、Gradle 8.10（wrapper）、NDK 28.0.13004108、
+  CMake/Ninja 3.31.1、Rust 1.96.0（aarch64-linux-android，wgpu 31.0.1，B 带
+  `--features scheduler`）、vcpkg `a1cae005c3`、仓库 overlay `sdl3 3.4.12`。
+
+| 产物 | 字节 | Build ID | SHA-256 |
+| --- | ---: | --- | --- |
+| A `libkrkrsdl3.so` | 32,486,600 | `17d1040256a0c1469c0c77f1ab97a964819e7f67` | `abd71a75d26f276104736b5d4bc1a839d745c91e388d56d9e301419672aa1a62` |
+| B `libkrkrsdl3.so` | 32,488,504 | `49a00d6801e1e360365b7dd37f62b224e26c7278` | `0dad50d5e41487b620e5da90b8f50e9b38874cb1fbb7b87cbab00a1e2c16aaf7` |
+| A/B `libSDL3.so`（dist 剥离后） | 2,360,592 | `79a1d8180a0b0db480bda250f98675ca70227efb` | `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159` |
+| `SessionTest-A.apk` / `SessionTest-B.apk` | — | — | `359da47d7f257d4f6a43dd9cc96269d3c7aaa8b89651d3efa5d30041b0b6d098` / `5ff3f3baa20782f338a7516fce252483787950a5e96618d845bf9bf07119fc49` |
+| SDK 默认 `sdk-release.aar`（回归） | 29,511,263 | — | `40a3a93e6e0b997c4f88fa495baa759cb76c927a19c080d8aaed7f8bff16dc9d` |
+
+- 固定基线要素：GPU 网格 ON；显示为联想 TB375FC 内置屏 2944×1840 横屏，系统
+  `peak-refresh-rate` 120.0 Hz（支持 144/120/60/30）；固定游戏副本为 G2《猫娘乐园1》
+  只读源 `/sdcard/galgame/猫娘乐园1`（666 MB；未复制、未读取其 `savedata` 与
+  `全cg存档·`），S0 数值基线使用自建 `tests/render/startup.tjs` 640×360 场景与
+  独立会话测试包，游戏路线在后续阶段回归时再复制到隔离 fixture。
+
+### 依赖清单要点
+
+- 原生与构建侧：`cpp/environ` 编入 10 个 TU，其中 9 个涉及 SDL（7 个 `sdl3/*.cpp`
+  与 `Platform.cpp`、`android_core.cpp`；`unix_file.cpp` 无 SDL 调用）；`sdl3_input.cpp`
+  未编译且与 `android_core.cpp` 重名 `TVPShowSimpleInputBox`。两 ABI 均 `NEEDED
+  libSDL3.so`，导入 124 个 SDL 符号（12 类，两 ABI 一致），导出 `SDL_main` 与
+  `SDL_AppInit/Event/Iterate/Quit`；JNI 导出 arm64 7 个、v7a 5 个。`SDL3_ttf` 实际使用 0
+  （静态库未拉入成员），`SurfaceGate.h` 仅测试引用。`KR_WGPU_ACTIVE` 使 arm64 vcpkg
+  仍安装 `sdl3[core,vulkan]`；`rust/src` 与 `rust/presenter` 无 SDL 引用或依赖。
+  `Platform.cpp:14-25` 的 `TVPExitApplication → _exit` 特例单列，S1 追踪不返回语义。
+- Java 与 JNI 侧：生产 Java 17 文件、6625 行；74 个 `native` 声明（67 个由
+  `libSDL3.so` 实现，7 个由 `libkrkrsdl3.so` 实现）；`SDL_GetAndroidJNIEnv` 仅
+  `android_core.cpp:121,232` 两处；`consumer-rules.pro` 整包保留 `org.libsdl3.app.**`、
+  `org.tvp.krkrsdl3.**`、`org.tvp.wgpu.**`。入口按 17 组（A1–A3、B1–B5、C1–C6、D1–D3）
+  映射到 S1–S8 与替代接口，详见两份清单。
+
+### 构建与静态检查
+
+- A/B 独立目录配置与上述目标构建通过；`package-tyn.sh` 检查两库 AArch64、LOAD 0x4000、
+  Build ID、`NEEDED libSDL3.so`、`EngineOutput_offer/withdraw`、无 `krwg_/kr_rust_`
+  动态导出、`SDL_main` 等通过。B 的 `.sym` 含 `kr_rust_version/probe` 且动态符号不泄漏。
+- 设备契约（`/data/local/tmp` 临时目录，跑完删除）：A/B `renderer_contract` 退出 0
+  （未传/wgpu→wgpu，sw/software→software，gl/gpu/opengl/vulkan/unknown 记警告→wgpu）；
+  `session_contract` 退出 0；B `rust_contract` 退出 0；B 启动日志依次出现
+  `Rust scheduler ABI v1 probe passed`、`Selected Render: wgpu`、`KR wgpu ready: Vulkan`、
+  `Render backend initialized: wgpu`。
+- SDK `:sdk:assembleRelease --no-daemon` BUILD SUCCESSFUL（up-to-date，AAR 内两 ABI
+  两库与 assets 核对）；`git diff --check` 通过。
+
+### 设备与基线结果
+
+设备：联想 TB375FC（HA2DY81R），Android 16（API 36），arm64-v8a，4 KiB 页，
+Mali-G615 MC5，GLES `OpenGL ES 3.2 v1.r44p1-01eac0`，横屏 2944×1840，密度 340，
+峰值刷新率设置 120 Hz。请求与实际后端：A/B 默认与 `-render=wgpu` 均为
+`Selected Render: wgpu` → `KR wgpu ready: Vulkan` → `Render backend initialized: wgpu`；
+`-render=software/sw` 为 software（SDL 呈现器，未采帧间隔基线）。
+
+脚本与契约检查：
+
+- `tests/session/wgpu.py --isolated`：A、B 均全过（`wgpu-touch`、`wgpu-static` 三次
+  Home 恢复 generation 2–4、`wgpu-black`、`wgpu-default`、`wgpu-no-output` 回退 software）。
+- `tests/session/renderer_args.py --isolated`：A、B 均 25 例中 16 通过、9 例已知失败
+  （见下）。两容器（ArrayList/String[]）基础用例通过。
+- `tests/session/baseline_metrics.py --isolated`：A、B 均成功（默认 3 次冷启、10 秒静态、
+  5 次输入、60 秒动画、10 次 Home 恢复、3 次退出，自建场景、测试包私有目录）。
+- `tests/render/frame_intervals.py --serial ... --wgpu --seconds 60`（A，另一次独立采样，
+  应用前台动画，唯一 `[BBQ] TVP wgpu` 子层）：frames=1820，>100 ms=0，
+  P50 33.32 / P95 49.94 / P99 50.07 / P100 50.56 ms。
+
+| 指标 | A（C++ 调度） | B（Rust 调度） |
+| --- | ---: | ---: |
+| 冷启动 `am start -W` TotalTime 中位数 ms | 284 | 279 |
+| 冷启动 启动→后端初始化 中位数 ms | 964 | 949 |
+| 冷启动 启动→首次呈现（generation 1 日志）中位数 ms | 1479 | 1465 |
+| 冷启动 后端初始化→首次呈现 中位数 ms | 516 | 516 |
+| 静态 CPU（全进程相对单核，10 s） | 2.97% | 2.77% |
+| 静态线程数 / PSS / RSS / VmHWM | 36 / 243.44 MB / 368.18 MB / 317.35 MB | 37 / 242.31 MB / 368.25 MB / 317.54 MB |
+| 输入→新呈现 Host 观测中位数 ms（含 adb 往返，tap 命令 59–88 ms） | 176.8 | 165.1 |
+| 连续动画 60 s 帧数 / >100 ms 间隔 | 1820 / 0 | 1819 / 0 |
+| 动画 P50 / P95 / P99 / max ms | 33.32 / 49.94 / 50.04 / 50.23 | 33.32 / 49.94 / 50.06 / 83.38 |
+| Home 恢复（10 次）：`am` TotalTime 中位数 / 恢复→generation 日志中位数 ms | 42.5 / 123.0 | 43.5 / 127.0 |
+| 退出（3 次）：onPause→quit / quit→main 返回 / onPause→onDestroy 中位数 ms | 43 / 3 / 699 | 44 / 2 / 621 |
+
+测量口径与边界（写入脚本 docstring 与 README）：冷启动 `start_to_*` 含设备 `date`
+采样与 `am start` 之间的 adb 往返；静态 CPU 为 `/proc/<pid>/stat` utime+stime 按
+CLK_TCK=100 与墙钟换算，含全部进程线程；内存取 `dumpsys meminfo` App Summary
+TOTAL PSS/RSS 与 `/proc/<pid>/status`；输入至新呈现为点击屏幕中心后轮询
+SurfaceFlinger `[BBQ] TVP wgpu` latency 到新时间戳，含 adb 往返与轮询粒度，是上限，
+可能命中 500 ms 保活帧，未与输入事件时间戳对齐；Home 恢复逐轮校验同一 pid、
+`Startup script ended.` 仅一次、generation 2..11 各一次、`dark=0`，恢复用 `am start
+-W --activity-single-top`；退出用 `--ez destroy true` 的 `finish()` 路径，日志顺序
+`onPause() → KRKRSDL3 quit successfully! → Finished main function`，Android 16 会缓存
+finish 后的进程，不以 `pidof` 消失计时。A/B 数值接近，差异在单机单轮噪声内；
+S0 只冻结基线，不作调度加速或退化结论。
+
+### 已知差异与复现步骤
+
+1. **Java 绑定与原生渲染器选择分歧（S1 修复对象）**：
+   - 复现：安装 `SessionTest-A.apk` 或 `SessionTest-B.apk`（`SESSION_LIBS` 对应构建），
+     `ANDROID_SERIAL=<serial> python3 -B tests/session/renderer_args.py --isolated`。
+   - 预期（§4.2 基线契约）：A/B 25 例全部应按原生归一/首匹配语义得到预期
+     `Selected Render` 与 backend，期望 wgpu 的用例出现一次 `KR wgpu ready: Vulkan`、
+     `Render backend initialized: wgpu` 且无启动回退。
+   - 实际：`opengl`、`gl`、`gpu`、`vulkan`、`unknown`、`dup-wgpu-opengl`、
+     `dup-wgpu-software`、`sep-bare`、`stop-software` 共 9 例：`Selected Render: wgpu`
+     但 `Render backend initialized: software` 且出现
+     `wgpu unavailable before startup, falling back to software`（Java 按最后一个
+     `-render` 判定而不绑定 EngineOutput；原生按首个归一匹配选 wgpu，无输出窗口等待后
+     回退）。另有 `-render=software -render=wgpu`、`--render=software` 等 Java 多绑定
+     software 内核的情形当前无绑定日志可观测，记录在 Java 清单 §6.2 #16/#22/#23/#26，
+     S1 增加“请求/有效值/是否绑定/实际后端/回退原因”日志后纳入断言。
+   - 原因定位：`KRKRActivity.requestsWgpuOutput()`（`android/sdk/java/org/tvp/krkrsdl3/
+     KRKRActivity.java:66-82`）与 `TVPInitProgramArguments`/`TVPGetCommandLine`
+     （`cpp/core/utils/TVPSettings.cpp:63-115,255-281`）规则不同。
+2. **wgpu 子图层下旧 `ResumeTrace` 的 `firstLit` 未测**：会话测试宿主
+   `ResumeTrace` 用 `PixelCopy.request(SurfaceView)` 读取父 SurfaceView，而 wgpu 画面在
+   `[BBQ] TVP wgpu` 独立子图层，实测 `KRResume` 汇总为 `first=-1 firstLit=-1 lit=0
+   empty≈170 invalid=1 dark=0`。复现：`baseline_metrics.py --only resume --cycles 3`。
+   S0 恢复基线以同一 pid、脚本只启动一次、generation 2..N 日志、`restore_ms`/
+   `present_ms` 为准；双路首帧探针留在 TYN 宿主适配（读取方不在本仓），S4 新宿主
+   需重新实现等价探针。
+3. **宿主销毁后进程被系统缓存**：`finish()` 后日志已出现 `KRKRSDL3 quit successfully!`
+   与 `Finished main function`，`pidof` 仍返回原 pid（Android 16 缓存空进程），
+   等待 pid 消失会误判未退出；复现：`am start -n org.tvp.sessiontest/.Probe --ez destroy
+   true` 后观察日志与 `pidof`。脚本改为日志时钟；TJS `System.exit` 走
+   `TVPExitApplication → _exit`（`Platform.cpp:14-25`）是独立路径，S1 单独追踪。
+
+### 未执行项、残余 SDL 依赖与 S1 准入
+
+- 未执行：S0 未运行 G2 游戏路线（数值基线用自建 640×360 场景；游戏副本身份与只读源
+  已固定，G1/G2 画面与存读档在 S1/S4/S8 按矩阵回归）；未测 v7a 与 API<29 设备实机、
+  真实音频输出（S6）、录制黑帧统计（既有 `flash.py` 未在本轮重跑）、TYN 宿主与混淆
+  包；`:sdk:assembleRelease` 为增量 up-to-date 回归，未做 clean 重建。
+- 残余 SDL 依赖：见两份清单；概括为 9 个纳入编译的 SDL 相关 TU、124 个导入
+  `SDL_*` 符号、17 个原生入口组、17 个 Java 文件与 67 个 `libSDL3.so` native 声明、
+  `NEEDED libSDL3.so` 与 `SDL_main` 入口、未使用的 `SDL3_ttf` 链接与 `sdl3_input.cpp`
+  死文件、arm64 vcpkg `sdl3[vulkan]` feature、`sdl3_entry` 驱动的 wgpu/SDL 窗口与线程。
+- S1 准入与验收：公共会话/输入协议（`cpp/environ/common`）在无 SDL 头文件环境下可
+  编译，`EngineSession.h` 的 `SDL_AppResult`/`SDL_Event` 移至 SDL 适配器；拆分
+  `sdl3_entry.cpp` 窗口准备/启动/单次推进/提交/销毁，保留同步重入；把 `SessionWait`、
+  `OutputSnapshot` 可复用部分移入公共层；统一 Java 与原生输出选择并记录请求、有效值、
+  是否绑定、实际后端、回退原因，使 `renderer_args.py` 25/25 通过（并新增绑定日志断言
+  与 Java 解析单测）；A 组冷启动、参数矩阵、触摸、启动失败、模态与退出等价，回归
+  `wgpu.py`、`renderer_contract`/`session_contract` 与基线指标不显著退化；失败时恢复
+  旧入口与匹配 SDK。
