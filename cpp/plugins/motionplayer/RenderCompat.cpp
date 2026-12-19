@@ -532,6 +532,7 @@ void CompatRenderManager::NotifyTargetDrawn(iTVPTexture2D* target) {
     }
     auto it = ProxyTable.find(target);
     if (it != ProxyTable.end() && it->second.Wrapper) {
+        it->second.Wrapper->InvalidateShadowFromBackend();
         FlushProxyBackToOriginal(target, it->second.Wrapper);
     }
 }
@@ -695,7 +696,7 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
     iTVPTexture2D* sourceTexture = textures[0].first;
     const tTVPPointD* sourceVertices = textures[0].second;
 
-    void* targetHandle = EnsureTargetHandle(target, false);
+    void* targetHandle = EnsureTargetHandle(target, true);
     if (!targetHandle)
         return;
     const int targetW = static_cast<int>(target->GetWidth());
