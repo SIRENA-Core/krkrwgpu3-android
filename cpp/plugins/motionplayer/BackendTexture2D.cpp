@@ -35,16 +35,42 @@ BackendTexture2D::BackendTexture2D(tjs_uint width,
     TextureDirty = pixels != nullptr;
 }
 
+BackendTexture2D::BackendTexture2D(void* externalTarget,
+                                   tjs_uint width,
+                                   tjs_uint height)
+    : iTVPTexture2D(static_cast<tjs_int>(width), static_cast<tjs_int>(height)),
+      StaticTexture(true) {
+    if (Width <= 0)
+        Width = 1;
+    if (Height <= 0)
+        Height = 1;
+    TargetHandle = externalTarget;
+    OwnsTarget = false;
+    TargetMode = externalTarget != nullptr;
+    ShadowValid = false;
+    TextureDirty = false;
+    if (TargetMode && ResolveBackend())
+        TargetSamplingHandle = Backend->GetTargetTexture(TargetHandle);
+}
+
+BackendTexture2D* BackendTexture2D::CreateTargetWrapper(void* externalTarget,
+                                                        tjs_uint width,
+                                                        tjs_uint height) {
+    if (!externalTarget)
+        return nullptr;
+    return new BackendTexture2D(externalTarget, width, height);
+}
+
 BackendTexture2D::~BackendTexture2D() {
     if (Backend) {
         if (TextureHandle) {
             Backend->DestroyTexture(TextureHandle);
             TextureHandle = nullptr;
         }
-        if (TargetHandle) {
+        if (TargetHandle && OwnsTarget) {
             Backend->DestroyTarget(TargetHandle);
-            TargetHandle = nullptr;
         }
+        TargetHandle = nullptr;
     }
 }
 
@@ -244,12 +270,14 @@ void BackendTexture2D::SetSize(unsigned int w, unsigned int h) {
             TextureHandle = nullptr;
         }
         if (TargetHandle) {
-            Backend->DestroyTarget(TargetHandle);
+            if (OwnsTarget)
+                Backend->DestroyTarget(TargetHandle);
             TargetHandle = nullptr;
         }
     }
     TargetSamplingHandle = nullptr;
     TargetMode = false;
+    OwnsTarget = true;
     Width = static_cast<tjs_int>(w > 0 ? w : 1);
     Height = static_cast<tjs_int>(h > 0 ? h : 1);
     Shadow.assign(static_cast<size_t>(Width) * Height * 4u, 0);

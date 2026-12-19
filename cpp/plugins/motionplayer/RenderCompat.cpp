@@ -10,7 +10,6 @@
 #include "BackendTexture2D.h"
 #include "LayerBitmap.h"
 #include "TVPCompositor.h"
-#include "CompatD3DIntf.h"
 
 // CPU type value referenced by MotionBezierPatch.h (the current core keeps its
 // own copy internal to CpuInfo.cpp).
@@ -896,47 +895,3 @@ namespace render_backend_guess {
 } // namespace render_backend_guess
 
 } // namespace motion
-
-// ---------------------------------------------------------------------------
-// Minimal DrawDeviceD3D bridge shells (Phase 3 W2; replaced in Phase 4)
-// ---------------------------------------------------------------------------
-D3DLayerListener::D3DLayerListener(D3DLayer *owner) : _d3dLayerOwner(owner) {
-    if (_d3dLayerOwner)
-        _d3dLayerOwner->AddListener(this);
-}
-D3DLayerListener::~D3DLayerListener() {
-    if (_d3dLayerOwner)
-        _d3dLayerOwner->RemoveListener(this);
-}
-D3DLayerObject::~D3DLayerObject() {
-    for (auto *listener : Listeners)
-        (void)listener;
-    Listeners.clear();
-}
-void D3DLayerObject::AddListener(D3DLayerListener *listener) {
-    if (listener)
-        Listeners.push_back(listener);
-}
-void D3DLayerObject::RemoveListener(D3DLayerListener *listener) {
-    Listeners.remove(listener);
-}
-D3DModuleBase_guess *D3DLayerObject::FindParentModule_guess(tjs_uint32 classId) const {
-    auto it = ParentModules.find(classId);
-    return it == ParentModules.end() ? nullptr : it->second;
-}
-void D3DLayerObject::SetParentModule_guess(tjs_uint32 classId,
-                                           D3DModuleBase_guess *module) {
-    ParentModules[classId] = module;
-}
-D3DLayer::~D3DLayer() = default;
-tjs_error D3DLayer::factory(D3DLayer **result, tjs_int numparams,
-                            tTJSVariant **params, iTJSDispatch2 *objthis) {
-    (void)numparams;
-    (void)params;
-    if (result)
-        *result = new D3DLayer(objthis);
-    return TJS_S_OK;
-}
-float TVPGetD3DLayerScaleX(const D3DLayer *object) {
-    return object ? object->GetScaleXForListener() : 1.0f;
-}

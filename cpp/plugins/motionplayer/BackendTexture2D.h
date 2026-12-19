@@ -25,6 +25,12 @@ public:
                      const void* pixels,
                      int pitch,
                      bool staticTexture);
+    // Wraps an existing backend render target handle (borrowed; the caller
+    // keeps owning/destroying it).  No CPU shadow is allocated up front.
+    BackendTexture2D(void* externalTarget, tjs_uint width, tjs_uint height);
+    static BackendTexture2D* CreateTargetWrapper(void* externalTarget,
+                                                 tjs_uint width,
+                                                 tjs_uint height);
     ~BackendTexture2D() override;
 
     // iTVPTexture2D
@@ -90,6 +96,7 @@ private:
     void* TargetHandle = nullptr;
     void* TargetSamplingHandle = nullptr;
     bool TargetMode = false;
+    bool OwnsTarget = true;
     bool StaticTexture = false;
     bool ShadowValid = true;
     bool TextureDirty = false;

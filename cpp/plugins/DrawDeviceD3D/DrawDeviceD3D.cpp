@@ -5,6 +5,7 @@
 #include "WindowIntf.h"
 #include "tjsNativeLayer.h"
 #include "TVPSystem.h"
+#include "../motionplayer/BackendTexture2D.h"
 
 #include <algorithm>
 
@@ -84,6 +85,9 @@ DrawDeviceD3D::~DrawDeviceD3D()
         if (ScratchTexture)
             Backend->DestroyTexture(ScratchTexture);
     }
+    for (auto& kv : Modules)
+        delete kv.second;
+    Modules.clear();
     for (auto& mi : Managers)
     {
         if (mi.Manager)
@@ -457,6 +461,11 @@ void DrawDeviceD3D::ComposeLayerManager(int index, void* target)
 static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* layer,
                                  float offsetX, float offsetY)
 {
+    if (!dev || !layer)
+        return;
+    krkrsdl3::iTVPRenderBackend* backend = dev->GetBackend();
+    if (!backend)
+        return;
     for (auto* pic : layer->Pictures)
     {
         if (!pic || !pic->Image || !pic->Image->Texture)
@@ -479,47 +488,63 @@ static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* lay
                 break;
         }
         float opa = (float)pic->opacity / 255.0f;
-        float px = (float)pic->DstX + pic->CoordX + offsetX;
-        float py = (float)pic->DstY + pic->CoordY + offsetY;
-        float pw = (float)pic->SrcW, ph = (float)pic->SrcH;
-        float sw = (float)pic->Image->Width, sh = (float)pic->Image->Height;
-        float u0 = (float)pic->SrcX / sw, v0 = (float)pic->SrcY / sh;
-        float u1 = (float)(pic->SrcX + pic->SrcW) / sw, v1 = (float)(pic->SrcY + pic->SrcH) / sh;
+        const float* m = layer->Matrix;
+        const float sw = (float)pic->Image->Width, sh = (float)pic->Image->Height;
+        if (sw <= 0.0f || sh <= 0.0f)
+            continue;
+        float tw = (float)dev->GetWidth(), th = (float)dev->GetHeight();
 
-        krkrsdl3::iTVPRenderBackend* backend = dev->GetBackend();
         backend->SetTarget(target);
         backend->ClearTarget(false);
 
-        // 仿射矩阵是否为单位阵（仅平移/缩放可由 LayerDrawRect 直接表达；
-        // 一般仿射走 DrawMesh）
-        const float* m = layer->Matrix;
-        bool affine = (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
-                       m[12] != 0.0f || m[13] != 0.0f);
-        if (!affine)
-        {
-            //加速在渲染侧做判断更好吧
-        }
+        auto drawRange = [&](float srcX, float srcY, float srcW, float srcH,
+                             float dstX, float dstY, float dstW, float dstH) {
+            if (srcW <= 0.0f || srcH <= 0.0f)
+                return;
+            float u0 = srcX / sw, v0 = srcY / sh;
+            float u1 = (srcX + srcW) / sw, v1 = (srcY + srcH) / sh;
 
-        // 仿射：4 角经矩阵变换 → NDC（内容坐标 y 向下，顶=NDC -1，与 Layer 路径一致）
-        float l = px, t = py, r = px + pw, b = py + ph;
-        float cx0 = m[0] * l + m[4] * t + m[12];
-        float cy0 = m[1] * l + m[5] * t + m[13];
-        float cx1 = m[0] * r + m[4] * t + m[12];
-        float cy1 = m[1] * r + m[5] * t + m[13];
-        float cx2 = m[0] * r + m[4] * b + m[12];
-        float cy2 = m[1] * r + m[5] * b + m[13];
-        float cx3 = m[0] * l + m[4] * b + m[12];
-        float cy3 = m[1] * l + m[5] * b + m[13];
-        float tw = (float)dev->GetWidth(), th = (float)dev->GetHeight();
-        float v[16] = {
-            cx0 / tw * 2.f, cy0 / th * 2.f, u0, v0, //
-            cx1 / tw * 2.f, cy1 / th * 2.f, u1, v0, //
-            cx2 / tw * 2.f, cy2 / th * 2.f, u1, v1, //
-            cx3 / tw * 2.f, cy3 / th * 2.f, u0, v1, //
+            float l = dstX, t = dstY, r = dstX + dstW, b = dstY + dstH;
+            float cx0 = m[0] * l + m[4] * t + m[12];
+            float cy0 = m[1] * l + m[5] * t + m[13];
+            float cx1 = m[0] * r + m[4] * t + m[12];
+            float cy1 = m[1] * r + m[5] * t + m[13];
+            float cx2 = m[0] * r + m[4] * b + m[12];
+            float cy2 = m[1] * r + m[5] * b + m[13];
+            float cx3 = m[0] * l + m[4] * b + m[12];
+            float cy3 = m[1] * l + m[5] * b + m[13];
+            float v[16] = {
+                cx0 / tw * 2.f, cy0 / th * 2.f, u0, v0, //
+                cx1 / tw * 2.f, cy1 / th * 2.f, u1, v0, //
+                cx2 / tw * 2.f, cy2 / th * 2.f, u1, v1, //
+                cx3 / tw * 2.f, cy3 / th * 2.f, u0, v1, //
+            };
+            uint16_t idx[] = {0, 1, 2, 2, 3, 0};
+            backend->SetBlendMode(LayerToMeshBlendMode(lbm), nullptr);
+            backend->DrawMesh(v, 4, idx, 6, pic->Image->Texture, opa);
         };
-        uint16_t idx[] = {0, 1, 2, 2, 3, 0};
-        backend->SetBlendMode(LayerToMeshBlendMode(lbm), nullptr);
-        backend->DrawMesh(v, 4, idx, 6, pic->Image->Texture, opa);
+
+        if (!pic->ImageRanges.empty())
+        {
+            // 4 参 assignImageRange(left, top, right, bottom)：图像区域同时按
+            // 层内容坐标贴图，叠加 Coord 偏移。
+            for (const auto& range : pic->ImageRanges)
+            {
+                float rw = (float)(range.right - range.left);
+                float rh = (float)(range.bottom - range.top);
+                drawRange((float)range.left, (float)range.top, rw, rh,
+                          (float)range.left + pic->CoordX + offsetX,
+                          (float)range.top + pic->CoordY + offsetY, rw, rh);
+            }
+        }
+        else
+        {
+            float px = (float)pic->DstX + pic->CoordX + offsetX;
+            float py = (float)pic->DstY + pic->CoordY + offsetY;
+            drawRange((float)pic->SrcX, (float)pic->SrcY,
+                      (float)pic->SrcW, (float)pic->SrcH,
+                      px, py, (float)pic->SrcW, (float)pic->SrcH);
+        }
     }
 }
 
@@ -529,9 +554,18 @@ void DrawDeviceD3D::RenderFrame()
     if (!Backend)
         return;
 
-    // 合成目标（虚拟屏幕尺寸）
-    if (!CompositeTarget)
+    // 合成目标（虚拟屏幕尺寸）；primary 尺寸变化时重建
+    if (!CompositeTarget || CompositeTargetWidth != Width || CompositeTargetHeight != Height)
+    {
+        if (CompositeTarget)
+        {
+            Backend->DestroyTarget(CompositeTarget);
+            CompositeTarget = nullptr;
+        }
         CompositeTarget = Backend->CreateTarget(Width, Height);
+        CompositeTargetWidth = Width;
+        CompositeTargetHeight = Height;
+    }
     if (!CompositeTarget)
     {
         TVPConsoleLog("D3D RenderFrame: no composite target");
@@ -555,14 +589,16 @@ void DrawDeviceD3D::RenderFrame()
     std::vector<D3DLayer*> backLayers, frontLayers;
     for (auto* l : D3DLayers)
     {
-        if (l->drawPlane == D3DLayer::DrawPlaneBack)
+        if (!l)
+            continue;
+        if (l->getDrawPlane() == D3DLayer::DrawPlaneBack)
             backLayers.push_back(l);
         else
             frontLayers.push_back(l);
     }
     auto sortByIndex = [](std::vector<D3DLayer*>& v) {
         std::stable_sort(v.begin(), v.end(),
-                         [](D3DLayer* a, D3DLayer* b) { return a->frontIndex < b->frontIndex; });
+                         [](D3DLayer* a, D3DLayer* b) { return a->getFrontIndex() < b->getFrontIndex(); });
     };
     sortByIndex(backLayers);
     sortByIndex(frontLayers);
@@ -587,14 +623,20 @@ void DrawDeviceD3D::RenderFrame()
     // PrevCompositeTarget 里；转场期间也应按 activeLayerDrawIndex 绘制下一页。
     for (auto* l : frontLayers)
     {
+        if (!l || !l->IsVisible())
+            continue;
         DrawD3DLayerPictures(this, CompositeTarget, l, (float)OffsetX, (float)OffsetY);
+        l->RenderEmoteListeners();
         l->DrawEmoteTarget(CompositeTarget);
     }
     if (activeLayerDrawIndex == 2)
     {
         for (auto* l : backLayers)
         {
+            if (!l || !l->IsVisible())
+                continue;
             DrawD3DLayerPictures(this, CompositeTarget, l, (float)OffsetX, (float)OffsetY);
+            l->RenderEmoteListeners();
             l->DrawEmoteTarget(CompositeTarget);
         }
     }
@@ -796,12 +838,16 @@ void DrawDeviceD3D::setPrimarySize(tjs_int w, tjs_int h)
             Backend->DestroyTarget(CompositeTarget);
             CompositeTarget = nullptr;
         }
+        CompositeTargetWidth = 0;
+        CompositeTargetHeight = 0;
         stopTransition();
         CompositeTarget = Backend->CreateTarget(Width, Height);
+        CompositeTargetWidth = Width;
+        CompositeTargetHeight = Height;
     }
 }
 
-void DrawDeviceD3D::setOffset(tjs_int x, tjs_int y)
+void DrawDeviceD3D::setOffset(tjs_real x, tjs_real y)
 {
     OffsetX = x;
     OffsetY = y;
@@ -816,6 +862,68 @@ void DrawDeviceD3D::recreate()
         Backend->DestroyTarget(CompositeTarget);
         CompositeTarget = nullptr;
     }
+    CompositeTargetWidth = 0;
+    CompositeTargetHeight = 0;
+}
+
+void DrawDeviceD3D::add(tTJSVariant child)
+{
+    if (child.Type() != tvtObject)
+        return;
+    D3DLayer* layer = ncbInstanceAdaptor<D3DLayer>::GetNativeInstance(
+        child.AsObjectNoAddRef());
+    if (!layer)
+        return;
+    if (std::find(D3DLayers.begin(), D3DLayers.end(), layer) == D3DLayers.end())
+        D3DLayers.push_back(layer);
+}
+
+void DrawDeviceD3D::remove(tTJSVariant child)
+{
+    if (child.Type() != tvtObject)
+        return;
+    D3DLayer* layer = ncbInstanceAdaptor<D3DLayer>::GetNativeInstance(
+        child.AsObjectNoAddRef());
+    if (!layer)
+        return;
+    D3DLayers.erase(std::remove(D3DLayers.begin(), D3DLayers.end(), layer),
+                    D3DLayers.end());
+}
+
+void DrawDeviceD3D::getPrimaryLayerBitmap(tjs_int index, tTJSVariant targetLayer)
+{
+    if (index < 0 || (size_t)index >= Managers.size())
+        TVPThrowExceptionMessage(TJS_N("invalid layer manager index."));
+    tTJSNI_BaseLayer* source = Managers[(size_t)index].Primary;
+    if (!source)
+        return;
+    tTVPBaseTexture* main = source->GetMainImage();
+    if (!main)
+        return;
+    iTVPTexture2D* tex = main->GetTexture();
+    if (!tex)
+        return;
+    if (targetLayer.Type() != tvtObject || !targetLayer.AsObjectNoAddRef())
+        return;
+    tTJSNI_BaseLayer* target = nullptr;
+    if (targetLayer.AsObjectNoAddRef()->NativeInstanceSupport(
+            TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+            (iTJSNativeInstance**)&target) < 0)
+        return;
+    if (target)
+        target->AssignTexture(tex);
+}
+
+D3DModuleBase_guess* DrawDeviceD3D::FindParentModule_guess(tjs_uint32 classId) const
+{
+    auto it = Modules.find(classId);
+    return it == Modules.end() ? nullptr : it->second;
+}
+
+void DrawDeviceD3D::SetParentModule_guess(tjs_uint32 classId,
+                                          D3DModuleBase_guess* module)
+{
+    Modules[classId] = module;
 }
 
 void DrawDeviceD3D::finalize()
@@ -875,6 +983,48 @@ tTJSVariant DrawDeviceD3D::getChildren()
 }
 
 // ===========================================================================
+// D3DEmote bridge base classes (krkr2-web DrawDeviceD3DIntf.h semantics)
+// ===========================================================================
+D3DLayerListener::D3DLayerListener(D3DLayer* owner)
+    : _d3dLayerOwner(owner)
+{
+    if (_d3dLayerOwner)
+        _d3dLayerOwner->AddListener(this);
+}
+
+D3DLayerListener::~D3DLayerListener()
+{
+    if (_d3dLayerOwner)
+        _d3dLayerOwner->RemoveListener(this);
+}
+
+D3DLayerObject::~D3DLayerObject()
+{
+    Listeners.clear();
+}
+
+void D3DLayerObject::AddListener(D3DLayerListener* listener)
+{
+    if (listener)
+        Listeners.push_back(listener);
+}
+
+void D3DLayerObject::RemoveListener(D3DLayerListener* listener)
+{
+    if (listener)
+        Listeners.remove(listener);
+}
+
+D3DModuleBase_guess* D3DLayerObject::FindParentModule_guess(tjs_uint32) const
+{
+    return nullptr;
+}
+
+void D3DLayerObject::SetParentModule_guess(tjs_uint32, D3DModuleBase_guess*)
+{
+}
+
+// ===========================================================================
 // D3DLayer
 // ===========================================================================
 D3DLayer::D3DLayer(iTJSDispatch2* d3dDeviceObj, iTJSDispatch2* scriptObject)
@@ -892,21 +1042,38 @@ D3DLayer::D3DLayer(iTJSDispatch2* d3dDeviceObj, iTJSDispatch2* scriptObject)
     }
 }
 
+void D3DLayer::NotifyMatrixChanged()
+{
+    for (D3DLayerListener* listener : Listeners)
+    {
+        if (listener)
+            (void)listener->IsVisible();
+    }
+}
+
 void D3DLayer::DriveOnUpdate(tjs_real diffTime)
 {
     // D3DAffineLayer 等脚本子类在 onUpdate(diff) 里计算并 setMatrix / 更新 picture
     // 属性（见 out/data/system/D3D.tjs）。原生 D3DLayer 无此方法时静默跳过。
-    if (!ScriptObject)
-        return;
-    try
+    if (ScriptObject)
     {
-        tTJSVariant vDiff(diffTime);
-        tTJSVariant* p = &vDiff;
-        ScriptObject->FuncCall(0, TJS_N("onUpdate"), nullptr, nullptr, 1, &p, ScriptObject);
+        try
+        {
+            tTJSVariant vDiff(diffTime);
+            tTJSVariant* p = &vDiff;
+            ScriptObject->FuncCall(0, TJS_N("onUpdate"), nullptr, nullptr, 1, &p, ScriptObject);
+        }
+        catch (...)
+        {
+            // onUpdate 不存在或抛异常：非致命
+        }
     }
-    catch (...)
+    // Reference D3DLayerObject::OnUpdate also fans out IsVisible() to every
+    // listener after the script callback runs.
+    for (D3DLayerListener* listener : Listeners)
     {
-        // onUpdate 不存在或抛异常：非致命
+        if (listener)
+            (void)listener->IsVisible();
     }
 }
 
@@ -917,6 +1084,14 @@ D3DLayer::~D3DLayer()
         ScriptObject->Release();
         ScriptObject = nullptr;
     }
+    // Detach live listeners before this layer disappears so a later listener
+    // destructor never calls RemoveListener through a dangling owner pointer.
+    for (D3DLayerListener* listener : Listeners)
+    {
+        if (listener)
+            listener->_d3dLayerOwner = nullptr;
+    }
+    Listeners.clear();
     if (Device)
         Device->UnregisterD3DLayer(this);
     // 图片对象由脚本（ncb native instance）持有，这里只解除回指并清空列表，
@@ -927,6 +1102,8 @@ D3DLayer::~D3DLayer()
             p->Layer = nullptr;
     }
     Pictures.clear();
+    delete EmoteTargetWrapper;
+    EmoteTargetWrapper = nullptr;
     if (Device && Device->GetBackend())
     {
         if (EmoteTarget)
@@ -936,6 +1113,8 @@ D3DLayer::~D3DLayer()
     }
     EmoteTarget = nullptr;
     EmoteMaskTarget = nullptr;
+    EmoteTargetWidth = 0;
+    EmoteTargetHeight = 0;
 }
 
 void D3DLayer::setMatrix(tjs_real m11, tjs_real m12, tjs_real m13, tjs_real m14, tjs_real m21,
@@ -960,6 +1139,68 @@ void D3DLayer::setMatrix(tjs_real m11, tjs_real m12, tjs_real m13, tjs_real m14,
     Matrix[13] = (float)m42;
     Matrix[14] = (float)m43;
     Matrix[15] = (float)m44;
+    NotifyMatrixChanged();
+}
+
+void D3DLayer::setMatrixGL(tjs_real m0, tjs_real m1, tjs_real m2, tjs_real m3,
+                           tjs_real m4, tjs_real m5, tjs_real m6, tjs_real m7,
+                           tjs_real m8, tjs_real m9, tjs_real m10, tjs_real m11,
+                           tjs_real m12, tjs_real m13, tjs_real m14, tjs_real m15)
+{
+    // Transpose into column-major storage, matching krkr2-web D3DLayer::setMatrixGL.
+    Matrix[0] = (float)m0;
+    Matrix[1] = (float)m4;
+    Matrix[2] = (float)m8;
+    Matrix[3] = (float)m12;
+    Matrix[4] = (float)m1;
+    Matrix[5] = (float)m5;
+    Matrix[6] = (float)m9;
+    Matrix[7] = (float)m13;
+    Matrix[8] = (float)m2;
+    Matrix[9] = (float)m6;
+    Matrix[10] = (float)m10;
+    Matrix[11] = (float)m14;
+    Matrix[12] = (float)m3;
+    Matrix[13] = (float)m7;
+    Matrix[14] = (float)m11;
+    Matrix[15] = (float)m15;
+    NotifyMatrixChanged();
+}
+
+void D3DLayer::setClip(float left, float top, float right, float bottom)
+{
+    Clip[0] = left;
+    Clip[1] = top;
+    Clip[2] = right;
+    Clip[3] = bottom;
+}
+
+bool D3DLayer::TransformPoint(float& x, float& y) const
+{
+    const float screenW = Device ? static_cast<float>(Device->GetScreenWidth() / 2) : 0.0f;
+    const float screenH = Device ? static_cast<float>(Device->GetScreenHeight() / 2) : 0.0f;
+    x = Matrix[12] + screenW + x * Matrix[0];
+    y = Matrix[13] + screenH + y * Matrix[5];
+    return true;
+}
+
+D3DModuleBase_guess* D3DLayer::FindParentModule_guess(tjs_uint32 classId) const
+{
+    return Device ? Device->FindParentModule_guess(classId) : nullptr;
+}
+
+void D3DLayer::SetParentModule_guess(tjs_uint32 classId, D3DModuleBase_guess* module)
+{
+    if (Device)
+        Device->SetParentModule_guess(classId, module);
+}
+
+void D3DLayer::Draw(const D3DPoint_guess& offset)
+{
+    (void)offset;
+    if (!Visible)
+        return;
+    RenderEmoteListeners();
 }
 
 void D3DLayer::AddPicture(class D3DPicture* pic)
@@ -979,6 +1220,57 @@ void D3DLayer::RemovePicture(class D3DPicture* pic)
     }
 }
 
+void D3DLayer::RenderEmoteListeners()
+{
+    if (!Device || !Device->GetBackend())
+        return;
+    krkrsdl3::iTVPRenderBackend* backend = Device->GetBackend();
+    if (Listeners.empty())
+    {
+        // No listener left: clear any existing target so DrawEmoteTarget does
+        // not keep compositing a stale frame.
+        if (EmoteTarget)
+        {
+            backend->SetTarget(EmoteTarget);
+            backend->ClearTarget(true);
+        }
+        return;
+    }
+    const tjs_int w = Device->GetWidth();
+    const tjs_int h = Device->GetHeight();
+    if (w <= 0 || h <= 0)
+        return;
+    if (!EmoteTarget || EmoteTargetWidth != w || EmoteTargetHeight != h)
+    {
+        delete EmoteTargetWrapper;
+        EmoteTargetWrapper = nullptr;
+        if (EmoteTarget)
+            backend->DestroyTarget(EmoteTarget);
+        EmoteTarget = backend->CreateTarget(w, h);
+        EmoteTargetWidth = w;
+        EmoteTargetHeight = h;
+        if (EmoteTarget)
+        {
+            EmoteTargetWrapper = motion::BackendTexture2D::CreateTargetWrapper(
+                EmoteTarget, static_cast<tjs_uint>(w), static_cast<tjs_uint>(h));
+        }
+        if (!EmoteTarget || !EmoteTargetWrapper)
+            return;
+    }
+    // Reference Show/capture target textures start transparent each frame;
+    // ClearTarget(true) zeroes RGBA (software memset / wgpu TargetClear(0)).
+    backend->SetTarget(EmoteTarget);
+    backend->ClearTarget(true);
+    for (D3DLayerListener* listener : Listeners)
+    {
+        if (!listener)
+            continue;
+        (void)listener->IsVisible();
+        if (Visible)
+            listener->Draw(EmoteTargetWrapper);
+    }
+}
+
 void D3DLayer::DrawEmoteTarget(void* target)
 {
     if (!EmoteTarget || !Device || !Device->GetBackend())
@@ -995,6 +1287,11 @@ void D3DLayer::finalize()
 {
     // 此函数只用于数据清理，不用于实例删除，否则析构函数会二次删除
     //delete this;
+}
+
+float TVPGetD3DLayerScaleX(const D3DLayer* object)
+{
+    return object ? object->GetScaleXForListener() : 0.0f;
 }
 
 // ===========================================================================
@@ -1083,6 +1380,33 @@ void D3DPicture::assignImageRange(tjs_int sx, tjs_int sy, tjs_int sw, tjs_int sh
     SrcH = sh;
     DstX = dx;
     DstY = dy;
+}
+
+tjs_error D3DPicture::assignImageRangeRawCallback(tTJSVariant* result, tjs_int numparams,
+                                                  tTJSVariant** param,
+                                                  D3DPicture* nativeInstance)
+{
+    (void)result;
+    if (!nativeInstance)
+        return TJS_E_FAIL;
+    if (numparams < 4)
+        return TJS_E_BADPARAMCOUNT;
+    if (numparams >= 6)
+    {
+        // Legacy current-project 6-argument form:
+        // (srcX, srcY, srcW, srcH, dstX, dstY)
+        nativeInstance->assignImageRange(
+            static_cast<tjs_int>(*param[0]), static_cast<tjs_int>(*param[1]),
+            static_cast<tjs_int>(*param[2]), static_cast<tjs_int>(*param[3]),
+            static_cast<tjs_int>(*param[4]), static_cast<tjs_int>(*param[5]));
+        return TJS_S_OK;
+    }
+    // krkr2-web 4-argument form: (left, top, right, bottom) appends a source
+    // image range.
+    nativeInstance->ImageRanges.emplace_back(
+        static_cast<tjs_int>(*param[0]), static_cast<tjs_int>(*param[1]),
+        static_cast<tjs_int>(*param[2]), static_cast<tjs_int>(*param[3]));
+    return TJS_S_OK;
 }
 
 void D3DPicture::finalize()

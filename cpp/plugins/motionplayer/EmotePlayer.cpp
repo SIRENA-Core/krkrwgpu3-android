@@ -154,6 +154,9 @@ namespace motion {
         const float ownerScale = TVPGetD3DLayerScaleX(GetD3DLayerOwner());
         if(_baseScale != ownerScale) {
             _baseScale = ownerScale;
+            if(!_primaryObj) {
+                return true;
+            }
             const float finalScale = _baseScale * _userScale;
             EmoteEngine &target = engine();
             target._dirty = true;
@@ -167,6 +170,9 @@ namespace motion {
     // Transform the zero origin through D3DLayer, then enter the Player's
     // direct-texture route with the compositor's native target texture.
     void D3DEmotePlayer::Draw(iTVPTexture2D *target) {
+        if(!_primaryObj || !GetD3DLayerOwner()) {
+            return;
+        }
         float x = 0.0f;
         float y = 0.0f;
         GetD3DLayerOwner()->TransformPoint(x, y);
@@ -493,7 +499,53 @@ namespace motion {
     bool D3DEmotePlayer::contains(ttstr label, double x, double y) {
         // The four facades resolve the raw label recursively and consume the
         // current geometry without visibility, empty-label or update gates.
+        if(!_primaryObj) {
+            return false;
+        }
         return player().hitTestLayerByRawLabel_guess(label, x, y);
+    }
+
+    tjs_error D3DEmotePlayer::hitTestRawCallback_guess(
+        tTJSVariant *result, tjs_int numparams, tTJSVariant **param,
+        D3DEmotePlayer *nativeInstance) {
+        if(numparams != 2 && numparams != 3) {
+            return TJS_E_BADPARAMCOUNT;
+        }
+        if(!nativeInstance) {
+            return TJS_E_FAIL;
+        }
+        const bool hasLabel = numparams == 3;
+        const int offset = hasLabel ? 1 : 0;
+        ttstr label;
+        if(hasLabel) {
+            label = ttstr(*param[0]);
+        }
+        double x = static_cast<double>(*param[offset]);
+        double y = static_cast<double>(*param[offset + 1]);
+        bool hit = false;
+        if(nativeInstance->_primaryObj) {
+            // TODO(Phase4): legacy hitTest uses target/screen pixel
+            // coordinates while the new engine geometry lives in layer/emote
+            // space.  The D3D path renders shape geometry with the engine's own
+            // scale/transform applied and then adds TransformPoint(0,0), so
+            // undo that origin translation as a best-effort inverse; full
+            // affine handling for layer rotation/skew remains pending.
+            if(D3DLayer *owner = nativeInstance->GetD3DLayerOwner()) {
+                float originX = 0.0f;
+                float originY = 0.0f;
+                owner->TransformPoint(originX, originY);
+                x -= static_cast<double>(originX);
+                y -= static_cast<double>(originY);
+            }
+            hit = hasLabel
+                ? nativeInstance->player().hitTestLayerByRawLabel_guess(
+                    label, x, y)
+                : nativeInstance->player().contains(x, y);
+        }
+        if(result) {
+            *result = hit;
+        }
+        return TJS_S_OK;
     }
 
     // ============================================================

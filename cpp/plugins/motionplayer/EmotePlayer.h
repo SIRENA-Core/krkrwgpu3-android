@@ -436,6 +436,14 @@ namespace motion {
         // The native surface has only the (label, x, y) form; the former AABB
         // overload was a port invention.
         bool contains(ttstr label, double x, double y);
+        // Current-project extension: hitTest([label,] x, y) in target/screen
+        // pixel coordinates.  Maps back through the owning D3DLayer origin and
+        // scale before querying the new engine geometry (best-effort/TODO for
+        // full inverse affine).
+        static tjs_error hitTestRawCallback_guess(tTJSVariant *result,
+                                                  tjs_int numparams,
+                                                  tTJSVariant **param,
+                                                  D3DEmotePlayer *nativeInstance);
 
         // Portable test hook only; production D3D members use the private
         // unchecked player() chain below.

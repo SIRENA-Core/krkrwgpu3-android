@@ -1,10 +1,22 @@
 #pragma once
 
+#include <cstdint>
+#include <list>
+#include <map>
+#include <vector>
+
 #include "tjsCommHead.h"
 #include "DrawDevice.h"
 #include "TVPWindow.h"
 #include "TVPCompositor.h"
 #include "ncbind/ncbind.hpp"
+
+class iTVPTexture2D;
+
+namespace motion
+{
+class BackendTexture2D;
+}
 
 //---------------------------------------------------------------------------
 // DrawDeviceD3D —— 基于渲染后端抽象的 GPU 绘制设备
@@ -31,6 +43,90 @@
 //---------------------------------------------------------------------------
 namespace drawdevice
 {
+
+//---------------------------------------------------------------------------
+// D3DEmotePlayer / motionplayer bridge types (mirrors krkr2-web
+// DrawDeviceD3DIntf.h).  The global names used by motionplayer
+// (::D3DLayer, ::D3DLayerListener, ::D3DLayerObject, ...) are aliases of these
+// drawdevice types declared in motionplayer/CompatD3DIntf.h.
+//---------------------------------------------------------------------------
+struct D3DPoint_guess
+{
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+class D3DModuleBase_guess
+{
+public:
+    virtual ~D3DModuleBase_guess() = default;
+};
+
+class D3DLayer;
+
+class D3DLayerListener
+{
+    friend class D3DLayer;
+    D3DLayer* _d3dLayerOwner;
+    tjs_int _stretchType = 8;
+    float _bicubicParam = -0.5f;
+
+protected:
+    explicit D3DLayerListener(D3DLayer* owner);
+    D3DLayer* GetD3DLayerOwner() const { return _d3dLayerOwner; }
+    tjs_int getStretchType() const { return _stretchType; }
+    void setStretchType(tjs_int value) { _stretchType = value; }
+    double getBicubicParam() const { return _bicubicParam; }
+    void setBicubicParam(double value) { _bicubicParam = static_cast<float>(value); }
+
+public:
+    virtual ~D3DLayerListener();
+    virtual bool IsVisible() = 0;
+    virtual void Draw(iTVPTexture2D* target) = 0;
+};
+
+class D3DLayerObject
+{
+protected:
+    std::list<D3DLayerListener*> Listeners;
+
+public:
+    D3DLayerObject() = default;
+    virtual ~D3DLayerObject();
+
+    virtual bool IsVisible() = 0;
+    virtual void Draw(const D3DPoint_guess& offset) = 0;
+
+    virtual void OnParentHasParent() {}
+    virtual void OnDetached() {}
+    virtual void AddListener(D3DLayerListener* listener);
+    virtual void RemoveListener(D3DLayerListener* listener);
+    virtual bool OnUpdate(tjs_int updateState, const tTJSVariant& state)
+    {
+        (void)updateState;
+        (void)state;
+        return false;
+    }
+    virtual bool TransformPoint(float& x, float& y) const = 0;
+
+    // The reference module map lives on the device root; D3DLayer forwards
+    // these two calls to its DrawDeviceD3D.  Keep the hooks on the layer object
+    // so callers see the same interface.
+    virtual D3DModuleBase_guess* FindParentModule_guess(tjs_uint32 classId) const;
+    virtual void SetParentModule_guess(tjs_uint32 classId, D3DModuleBase_guess* module);
+
+    tjs_int getFrontIndex() const { return FrontIndex; }
+    void setFrontIndex(tjs_int value) { FrontIndex = value; }
+    tjs_int getBackIndex() const { return BackIndex; }
+    void setBackIndex(tjs_int value) { BackIndex = value; }
+    tjs_int getDrawPlane() const { return DrawPlane; }
+    void setDrawPlane(tjs_int value) { DrawPlane = value & 3; }
+
+private:
+    tjs_int FrontIndex = 0;
+    tjs_int BackIndex = 0;
+    tjs_int DrawPlane = 0; // 当前项目 DrawPlaneBoth=0 默认语义
+};
 
 // 设备实例解析：脚本传入的设备对象可以是 DrawDeviceD3D 或 D3D
 //（定义于 DrawDeviceD3D_reg.cpp；两者原生实例均为 DrawDeviceD3D 子类）
@@ -61,18 +157,24 @@ class DrawDeviceD3D : public iTVPDrawDevice
     tjs_int Width = 0, Height = 0;        // 画面（虚拟）尺寸
     tjs_int ScreenX = 0, ScreenY = 0;     // setScreenRect
     tjs_int ScreenW = 0, ScreenH = 0;
-    tjs_int OffsetX = 0, OffsetY = 0;     // setOffset
+    tjs_real OffsetX = 0, OffsetY = 0;    // setOffset
     tjs_int LayerManagerIndex = 0;        // 事件传递索引
     tjs_uint32 ClearColor = 0xFF000000;
     tjs_int StretchType = 0;
     tjs_real BicubicParam = 0.5;
+    bool ForceRenderTexture = false;
+    bool RenderTextureDirty = false;
+    tTVPRect DestRect{0, 0, 0, 0};
     tjs_real TransState = 1.0;            // 0=完成 1=开始
     bool EmoteModuleEnabled = false;
     tjs_int MaskMode = 0;
 
+    std::map<tjs_uint32, D3DModuleBase_guess*> Modules;
+
     // ---- 合成目标 ----
     tjs_int LayerDrawIndex = 1;           // back<->fore 切换索引 通过Trans进行 1<->2切换
     void* CompositeTarget = nullptr;      // 后端离屏目标（合成结果）
+    tjs_int CompositeTargetWidth = 0, CompositeTargetHeight = 0;
     WindowTextureLoan windowLoan;
     void* WindowTexture = nullptr;        // 窗口贴图（SW 后端用 SDL 纹理；GPU 后端为 CompositeTarget）
     void* PrevCompositeTarget = nullptr;  // 转场快照（crossfade 用）
@@ -92,7 +194,7 @@ public:
     void SetWindowInterface(iTVPWindow* window) override;
     void AddLayerManager(iTVPLayerManager* manager) override;
     void RemoveLayerManager(iTVPLayerManager* manager) override;
-    void SetDestRectangle(const tTVPRect& rect) override {}
+    void SetDestRectangle(const tTVPRect& rect) override { DestRect = rect; }
     void SetWindowSize(tjs_int w, tjs_int h) override {}
     void SetClipRectangle(const tTVPRect& rect) override {}
     void GetSrcSize(tjs_int& w, tjs_int& h) override;
@@ -173,10 +275,41 @@ public:
     void stopTransition();
     void setScreenRect(tjs_int x, tjs_int y, tjs_int w, tjs_int h);
     void setPrimarySize(tjs_int w, tjs_int h);
-    void setOffset(tjs_int x, tjs_int y);
+    void setOffset(tjs_real x, tjs_real y);
     void recreate();
     void finalize();
     tTJSVariant getPrimaryLayers();
+
+    // ---- 参考面补齐（krkr2-web DrawDeviceD3D / D3D）----
+    void add(tTJSVariant child);
+    void remove(tTJSVariant child);
+    tjs_real getOffsetX() const { return OffsetX; }
+    void setOffsetX(tjs_real v) { OffsetX = v; }
+    tjs_real getOffsetY() const { return OffsetY; }
+    void setOffsetY(tjs_real v) { OffsetY = v; }
+    bool getForceRenderTexture() const { return ForceRenderTexture; }
+    void setForceRenderTexture(bool v)
+    {
+        ForceRenderTexture = v;
+        RenderTextureDirty = true;
+    }
+    tjs_int getPrimaryWidth() const { return Width; }
+    void setPrimaryWidth(tjs_int v) { Width = v; }
+    tjs_int getPrimaryHeight() const { return Height; }
+    void setPrimaryHeight(tjs_int v) { Height = v; }
+    tjs_int getScreenLeft() const { return ScreenX; }
+    void setScreenLeft(tjs_int v) { ScreenX = v; }
+    tjs_int getScreenTop() const { return ScreenY; }
+    void setScreenTop(tjs_int v) { ScreenY = v; }
+    tjs_int getScreenWidth() const { return ScreenW; }
+    void setScreenWidth(tjs_int v) { ScreenW = v; }
+    tjs_int getScreenHeight() const { return ScreenH; }
+    void setScreenHeight(tjs_int v) { ScreenH = v; }
+    void getPrimaryLayerBitmap(tjs_int index, tTJSVariant targetLayer);
+    tjs_int getDestLeft() const { return DestRect.left; }
+    tjs_int getDestTop() const { return DestRect.top; }
+    tjs_int getDestWidth() const { return DestRect.get_width(); }
+    tjs_int getDestHeight() const { return DestRect.get_height(); }
 
     // ---- 内部 ----
     void RegisterD3DLayer(class D3DLayer* layer) { D3DLayers.push_back(layer); }
@@ -188,8 +321,13 @@ public:
     krkrsdl3::iTVPRenderBackend* GetBackend() { return Backend; }
     tjs_int GetWidth() const { return Width; }
     tjs_int GetHeight() const { return Height; }
-    tjs_int GetOffsetX() const { return OffsetX; }
-    tjs_int GetOffsetY() const { return OffsetY; }
+    tjs_real GetOffsetX() const { return OffsetX; }
+    tjs_real GetOffsetY() const { return OffsetY; }
+    tjs_int GetScreenWidth() const { return ScreenW; }
+    tjs_int GetScreenHeight() const { return ScreenH; }
+
+    D3DModuleBase_guess* FindParentModule_guess(tjs_uint32 classId) const;
+    void SetParentModule_guess(tjs_uint32 classId, D3DModuleBase_guess* module);
 
 private:
     void EnsureBackend();
@@ -217,7 +355,7 @@ public:
 //---------------------------------------------------------------------------
 // D3DLayer —— 脚本可继承的 GPU 绘制层（DrawPlaneBoth=0/Front=1/Back=2）
 //---------------------------------------------------------------------------
-class D3DLayer
+class D3DLayer : public D3DLayerObject
 {
 public:
     static const tjs_int DrawPlaneBoth = 0;
@@ -226,32 +364,56 @@ public:
 
     DrawDeviceD3D* Device = nullptr;
     iTJSDispatch2* ScriptObject = nullptr; // 脚本对象（onUpdate 驱动用，AddRef）
-    tjs_int drawPlane = DrawPlaneBoth;
-    tjs_int frontIndex = 0;
-    tjs_int backIndex = 0;
+    bool Visible = true;
+    float Clip[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float Matrix[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::vector<class D3DPicture*> Pictures;
     void* EmoteTarget = nullptr;
     void* EmoteMaskTarget = nullptr;
+    tjs_int EmoteTargetWidth = 0;
+    tjs_int EmoteTargetHeight = 0;
+    motion::BackendTexture2D* EmoteTargetWrapper = nullptr;
 
     D3DLayer(iTJSDispatch2* d3dDeviceObj, iTJSDispatch2* scriptObject);
     ~D3DLayer();
+
+    // D3DLayerObject
+    bool IsVisible() override { return Visible; }
+    void setVisible(bool v) { Visible = v; }
+    bool getVisible() const { return Visible; }
+    void Draw(const D3DPoint_guess& offset) override;
+    bool TransformPoint(float& x, float& y) const override;
+    D3DModuleBase_guess* FindParentModule_guess(tjs_uint32 classId) const override;
+    void SetParentModule_guess(tjs_uint32 classId, D3DModuleBase_guess* module) override;
+    tjs_int getDrawPlane() { return D3DLayerObject::getDrawPlane(); }
+    void setDrawPlane(tjs_int v) { D3DLayerObject::setDrawPlane(v); }
+    tjs_int getFrontIndex() { return D3DLayerObject::getFrontIndex(); }
+    void setFrontIndex(tjs_int v) { D3DLayerObject::setFrontIndex(v); }
+    tjs_int getBackIndex() { return D3DLayerObject::getBackIndex(); }
+    void setBackIndex(tjs_int v) { D3DLayerObject::setBackIndex(v); }
+
+    float GetScaleXForListener() const { return Matrix[0]; }
+    void NotifyMatrixChanged();
     void DriveOnUpdate(tjs_real diffTime); // 调用脚本 onUpdate(diff)（D3DAffineLayer 等）
     void setMatrix(tjs_real m11, tjs_real m12, tjs_real m13, tjs_real m14, tjs_real m21, tjs_real m22,
                    tjs_real m23, tjs_real m24, tjs_real m31, tjs_real m32, tjs_real m33, tjs_real m34,
                    tjs_real m41, tjs_real m42, tjs_real m43, tjs_real m44);
+    void setMatrixGL(tjs_real m0, tjs_real m1, tjs_real m2, tjs_real m3,
+                     tjs_real m4, tjs_real m5, tjs_real m6, tjs_real m7,
+                     tjs_real m8, tjs_real m9, tjs_real m10, tjs_real m11,
+                     tjs_real m12, tjs_real m13, tjs_real m14, tjs_real m15);
+    void setClip(float left, float top, float right, float bottom);
     void AddPicture(class D3DPicture* pic);
     void RemovePicture(class D3DPicture* pic);
+    // Ensure the per-layer emote target exists, clear it to transparent and
+    // fan out listener IsVisible()/Draw(target) calls.
+    void RenderEmoteListeners();
     void DrawEmoteTarget(void* target);
     void* GetEmoteTarget() const { return EmoteTarget; }
-    tjs_int getDrawPlane() { return drawPlane; }
-    void setDrawPlane(tjs_int v) { drawPlane = v; }
-    tjs_int getFrontIndex() { return frontIndex; }
-    void setFrontIndex(tjs_int v) { frontIndex = v; }
-    tjs_int getBackIndex() { return backIndex; }
-    void setBackIndex(tjs_int v) { backIndex = v; }
     void finalize();
 };
+
+float TVPGetD3DLayerScaleX(const D3DLayer* object);
 
 //---------------------------------------------------------------------------
 // D3DImage —— GPU 纹理（从 Layer 加载像素）
@@ -280,21 +442,34 @@ class D3DPicture
 public:
     class D3DLayer* Layer = nullptr;
     D3DImage* Image = nullptr;
-    tjs_int SrcX = 0, SrcY = 0, SrcW = 0, SrcH = 0; // 源区域
+    tjs_int SrcX = 0, SrcY = 0, SrcW = 0, SrcH = 0; // 源区域（旧 6 参接口）
     tjs_int DstX = 0, DstY = 0;                     // 目标偏移
     tjs_int blendMode = 2;                          // Layer.type 常量（ltAlpha=2）
     tjs_int opacity = 255;
+    tjs_int stretchType = 8;
+    double bicubicParam = -0.5;
     float CoordX = 0, CoordY = 0;
+    float Scale = 1.0f;
+    std::vector<tTVPRect> ImageRanges; // 4 参 assignImageRange 区域列表
 
     D3DPicture(iTJSDispatch2* layerObj, iTJSDispatch2* imageObj);
     ~D3DPicture();
     void assignImageRange(tjs_int sx, tjs_int sy, tjs_int sw, tjs_int sh, tjs_int dx, tjs_int dy);
+    static tjs_error assignImageRangeRawCallback(tTJSVariant* result, tjs_int numparams,
+                                                 tTJSVariant** param, D3DPicture* nativeInstance);
+    void clearImageRange() { ImageRanges.clear(); }
     void setCoord(tjs_real x, tjs_real y) { CoordX = (float)x; CoordY = (float)y; }
     void finalize();
     tjs_int getBlendMode() { return blendMode; }
     void setBlendMode(tjs_int v) { blendMode = v; }
     tjs_int getOpacity() { return opacity; }
     void setOpacity(tjs_int v) { opacity = v; }
+    tjs_int getStretchType() const { return stretchType; }
+    void setStretchType(tjs_int v) { stretchType = v; }
+    double getBicubicParam() const { return bicubicParam; }
+    void setBicubicParam(double v) { bicubicParam = v; }
+    void setScale(float v) { Scale = v; }
+    float getScale() const { return Scale; }
 };
 
 //---------------------------------------------------------------------------
