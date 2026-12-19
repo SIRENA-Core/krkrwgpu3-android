@@ -1,598 +1,747 @@
-#include "tjsCommHead.h"
-#include "PSBFile.h"
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
 
-#include "Platform.h"
-#include "TVPStorage.h"
-#include "UtilStreams.h"
-#include "tjsArray.h"
+#include "TVPMsg.h"
+#include "PSBMediaRegistry.h"
+#include "PSBDispatch.h"
+#include "PSBPackedInternal.h"
+#include "PSBRawFile.h"
+#include "ncbind/ncbind.hpp"
+#include "tjs.h"
+#include "tjsNative.h"
 
-#include <zlib.h>
+#define NCB_MODULE_NAME TJS_N("PSBFile.dll")
 
-//---------------------------------------------------------------------------
-// tTJSNI_PsbFile : PsbFile TJS native instance
-//---------------------------------------------------------------------------
-tTJSNI_PsbFile::tTJSNI_PsbFile()
-{
-    Owner = NULL;
-    _header.version = 0;
-    _header.encrypt = 0;
-    _header.offsetEncrypt = 0;
-    _header.offsetNames = 0;
-    _header.offsetStrings = 0;
-    _header.offsetStringsData = 0;
-    _header.offsetChunkOffsets = 0;
-    _header.offsetChunkLengths = 0;
-    _header.offsetChunkData = 0;
-    _header.offsetEntries = 0;
-    _header.checksum = 0;
-    _header.offsetExtraChunkOffsets = 0;
-    _header.offsetExtraChunkLengths = 0;
-    _header.offsetExtraChunkData = 0;
-}
-tjs_error tTJSNI_PsbFile::Construct(tjs_int numparams, tTJSVariant** param, iTJSDispatch2* tjs_obj)
-{
-    Owner = tjs_obj;
+using PSB::PSBFile;
+using PSB::PSBRawNode;
 
-    return TJS_S_OK;
-}
-void tTJSNI_PsbFile::Invalidate()
-{
-    if (filePtr != nullptr)
-        delete filePtr;
-    Owner = NULL;
-    inherited::Invalidate();
-}
+namespace PSB {
+    PSBValueDispatch::PSBValueDispatch(
+        const PSBFile &file, const std::uint8_t *node) :
+        // All four reference constructors copy/AddRef the standalone file
+        // owner, store node separately, initialize refCount to one and set
+        // valid to true. See the four-binary audit for the qualified map.
+        value_(file, node) {}
 
-bool tTJSNI_PsbFile::load(const ttstr& filePath)
-{
-    tTJSBinaryStream* _filePtr = TVPCreateStream(filePath);
-    return loadFromStream(_filePtr, filePath);
-}
+    void PSBValueDispatch::decodeName_guess(
+        std::string &name, std::uint32_t nameIndex) const {
+        // Only the Android builds retain this member wrapper. Their live
+        // EnumMembers paths call the shared decoder directly, while both iOS
+        // builds emit no standalone wrapper boundary.
+        detail::DecodeName_guess(name, value_.GetOwner(), nameIndex);
+    }
 
-bool tTJSNI_PsbFile::loadFromStream(tTJSBinaryStream* _filePtr, const ttstr& filePath)
-{
-    if (!_filePtr)
-        return false;
-    // _filePtr指针由PsbFile管理
-    if (filePtr != NULL)
-        delete filePtr;
-    filePtr = _filePtr;
-    const size_t readSize = filePtr->GetSize();
-    if (readSize < 9)
-        return false;
-
-    // Decompress MDF
-    char sign[4];
-    filePtr->Read(sign, 4);
-    sign[3] = '\0';
-    if (TJS_strcasecmp(sign, "MDF") == 0)
-    {
-        // uncompress data
-        uLongf uncompressedSize = filePtr->ReadI32LE();
-        tjs_uint8* _uncompress_buffer = new tjs_uint8[uncompressedSize];
-        // compress data
-        tjs_uint8* _compress_buffer = new tjs_uint8[readSize - 8];
-        filePtr->Read(_compress_buffer, readSize - 8);
-        // uncompress buffer
-        if (uncompress(_uncompress_buffer, &uncompressedSize, _compress_buffer, readSize - 8) !=
-            Z_OK)
-        {
-            delete[] _uncompress_buffer;
-            delete[] _compress_buffer;
-            return false;
+    const char *
+    PSBValueDispatch::getString_guess(const std::uint8_t *node) const {
+        // All four references use the same tag-to-index decoder and packed
+        // string-offset lookup. Android arm64 also inlines the complete body
+        // into CreateVariant.
+        const PSBRawHeader *header = value_.GetOwner()->GetHeader();
+        const detail::PsbArray_guess offsets(header->strings);
+        std::uint32_t index = 0;
+        switch(node[0]) {
+            case 0x15:
+                index = node[1];
+                break;
+            case 0x16:
+                index = detail::ReadUnaligned_guess<std::uint16_t>(node + 1);
+                break;
+            case 0x17:
+                index = detail::ReadUnaligned_guess<std::uint32_t>(node + 1) &
+                    0xffffffu;
+                break;
+            case 0x18:
+                index = detail::ReadUnaligned_guess<std::uint32_t>(node + 1);
+                break;
+            default:
+                break;
         }
-        // compress data
-        tTVPMemoryStream* _stream = new tTVPMemoryStream(nullptr, uncompressedSize);
-        memcpy(_stream->GetInternalBuffer(), _uncompress_buffer, uncompressedSize);
-        // clear data
-        delete[] _uncompress_buffer;
-        delete[] _compress_buffer;
-        delete filePtr;
-        filePtr = _stream;
-    }
-    else // 使用memory防止xp3filter解密所带来的性能下降，不过内存可能得遭罪了
-    {
-        tTVPMemoryStream* _stream = new tTVPMemoryStream(nullptr, filePtr->GetSize());
-        filePtr->SetPosition(0);
-        filePtr->ReadBuffer(_stream->GetInternalBuffer(), filePtr->GetSize());
-        delete filePtr;
-        filePtr = _stream;
+        return reinterpret_cast<const char *>(
+            header->stringsData + offsets[index]);
     }
 
-    // ReadHeader
-    filePtr->SetPosition(0);
-    _header.parsePSBHeader(filePtr);
-
-    // Encrypted
-    if (_header.isEncrypted() && _header.getHeaderLength() > filePtr->GetSize())
-    {
-        TVPConsoleLog("psb file is encrypted");
-        return false;
-    }
-    if (_header.version > 3)
-    {
-        TVPConsoleLog("not support psb file format version > 3");
-        return false;
-    }
-
-    // Pre Load Strings
-    filePtr->SetPosition(_header.offsetStrings);
-    PSB::parsePSBArray(&stringsOffset,
-                       filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-                       filePtr);
-
-    // Pre Load Names
-    if (_header.version == 1)
-    {
-        // don't believe HeaderLength
-        if (_header.offsetEncrypt >= filePtr->GetSize())
-        {
-            _header.offsetEncrypt = _header.getHeaderLength();
+    const std::uint8_t *PSBValueDispatch::getResource_guess(
+        const std::uint8_t *node, std::uint32_t &size) const {
+        // All four references decode the resource index before looking it up
+        // in the packed offset/length tables. Each leaves size untouched when
+        // chunkData is null.
+        const PSBRawHeader *header = value_.GetOwner()->GetHeader();
+        if(header->chunkData == nullptr) {
+            return nullptr;
         }
-        filePtr->SetPosition(_header.offsetEncrypt);
-        PSB::parsePSBArray(
-            &nameIndexes, filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-            filePtr);
-        // Load Names
-        namesCache.reserve(nameIndexes.size());
-        for (int i = 0; i < namesCache.size(); i++)
-        {
-            filePtr->SetPosition(_header.offsetNames + nameIndexes[i]);
-            std::string str;
-            tjs_uint8 val8 = 0;
-            while (true)
-            {
-                if (filePtr->Read(&val8, 1) == 0)
-                    break;
+        const detail::PsbArray_guess offsets(header->chunkOffsets);
+        const detail::PsbArray_guess lengths(header->chunkLengths);
+        std::uint32_t index = 0;
+        switch(node[0]) {
+            case 0x19:
+                index = node[1];
+                break;
+            case 0x1a:
+                index = detail::ReadUnaligned_guess<std::uint16_t>(node + 1);
+                break;
+            case 0x1b:
+                index = detail::ReadUnaligned_guess<std::uint32_t>(node + 1) &
+                    0xffffffu;
+                break;
+            case 0x1c:
+                index = detail::ReadUnaligned_guess<std::uint32_t>(node + 1);
+                break;
+            default:
+                break;
+        }
+        size = lengths[index];
+        return header->chunkData + offsets[index];
+    }
 
-                if (val8 == '\0')
-                {
-                    str.append(1, val8);
-                    break;
+    tjs_uint PSBValueDispatch::AddRef() {
+        // Every reference uses a plain non-atomic 32-bit pre-increment.
+        return ++refCount_;
+    }
+
+    tjs_uint PSBValueDispatch::Release() {
+        // Every reference uses a plain non-atomic 32-bit pre-decrement and
+        // destroys the dispatch exactly when the result reaches zero.
+        const tjs_uint count = --refCount_;
+        if(count == 0) {
+            delete this;
+        }
+        return count;
+    }
+
+    tjs_error PSBValueDispatch::FuncCall(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                       tTJSVariant *, tjs_int, tTJSVariant **,
+                       iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::FuncCallByNum(tjs_uint32, tjs_int, tTJSVariant *, tjs_int,
+                            tTJSVariant **, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tTJSVariant *PSBValueDispatch::CreateVariant(
+        tTJSVariant *result, const std::uint8_t *node) {
+        // All four references decode scalars on demand and create a fresh
+        // owner-sharing dispatch only for list/dictionary nodes.
+        // It is a dispatch member: owner reads come from this->value_
+        // rather than an owner argument.  It also assumes a non-null
+        // output and dereferences it on every normal value-producing tag;
+        // an unknown-type throw helper that unexpectedly returns reaches the
+        // common pointer return without dereferencing it.
+        // Every normal branch returns that same output address. Android folds
+        // the category result into a raw-tag jump table; iOS retains the
+        // classifier call. Pointer versus reference source spelling remains
+        // ABI-indistinguishable.
+        switch(detail::GetTypeCategory_guess(node[0])) {
+            case 0:
+                result->Clear();
+                break;
+            case 1: {
+                // The iOS builds preserve the complete numeric-to-bool
+                // decoder here. Android constant-propagates category 1 and
+                // removes its unreachable numeric arms.
+                *result = detail::DecodeNumberAsBoolean_guess(node);
+                break;
+            }
+            case 2: {
+                // Android arm64 contains complete inline copies of
+                // the shared narrow/wide integer decoders.  The float/double
+                // arms are source-level dead under category 2 but survive in
+                // the Android body and therefore remain explicit here.
+                tjs_int64 integer = 0;
+                switch(node[0]) {
+                    case 0x04:
+                    case 0x05:
+                    case 0x06:
+                    case 0x07:
+                    case 0x08:
+                        integer = detail::DecodeInteger32_guess(node);
+                        break;
+                    case 0x09:
+                    case 0x0a:
+                    case 0x0b:
+                    case 0x0c:
+                        integer = detail::DecodeInteger64_guess(node);
+                        break;
+                    case 0x1d:
+                        break;
+                    case 0x1e:
+                        integer = static_cast<tjs_int64>(
+                            detail::ReadUnaligned_guess<float>(node + 1));
+                        break;
+                    case 0x1f:
+                        integer = static_cast<tjs_int64>(
+                            detail::ReadUnaligned_guess<double>(node + 1));
+                        break;
+                    default:
+                        TVPThrowExceptionMessage(
+                            TJS_N("psb: can't convert value to long int."));
+                        break;
                 }
-                str.append(1, val8);
+                *result = integer;
+                break;
             }
-            namesCache.push_back(str);
+            case 3:
+                // Android retains the category-constrained inline residual of
+                // the same raw double decoder used by the public raw wrapper.
+                *result = detail::DecodeNumberAsDouble_guess(node);
+                break;
+            case 4: {
+                // Android arm64 calls the narrow-string Variant
+                // assignment directly, releasing the old result before the
+                // new string allocation. getString_guess is the
+                // source-level member whose body the optimizer inlined here;
+                // no ttstr temporary is introduced.
+                *result = getString_guess(node);
+                break;
+            }
+            case 5: {
+                // All four leave size uninitialized when chunkData is null.
+                // getResource_guess is the source-level member whose complete
+                // body the Android arm64 optimizer inlines here.
+                std::uint32_t size;
+                const std::uint8_t *data = getResource_guess(node, size);
+                // For non-null, non-empty data the temporary starts at ref=1.
+                // Variant CopyRef retains it into result before the temporary
+                // destructor drops its reference, leaving result as the sole
+                // non-null Octet owner in every build.
+                // Android arm64 never reads either packed table
+                // or size on the null path.  Passing plain `size` here is C++
+                // UB even though the inlined constructor ignores it when data
+                // is null; current Clang -O3 exploited that UB and erased the
+                // gate.  The zero is an unavoidable compiler-boundary operand,
+                // not evidence that the original source initialized `size`.
+                *result = tTJSVariant(data, data != nullptr ? size : 0);
+                break;
+            }
+            case 6:
+            case 7: {
+                auto *dispatch =
+                    new PSBValueDispatch(value_.GetFile_guess(), node);
+                // All four start at ref=1, install the same
+                // dispatch in Object and ObjThis (ref=3), CopyRefs both slots
+                // into result (ref=5), destroys the temporary (ref=3), then
+                // releases the construction reference below (ref=2).  Those
+                // final two references belong exactly to result's closure.
+                *result = tTJSVariant(dispatch, dispatch);
+                dispatch->Release();
+                break;
+            }
+            default:
+                // The classifier already emitted the internal-type diagnostic.
+                // If that helper unexpectedly returns -1, all four reach the
+                // common return without touching the existing result.
+                break;
         }
+        // Both iOS builds retain this source assertion (PSBFile.cpp:400);
+        // Android release flags compile it out.
+        if(result->Type() == tvtObject) {
+            assert(result->AsObjectNoAddRef());
+        }
+        return result;
     }
-    else
-    {
-        filePtr->SetPosition(_header.offsetNames);
-        PSB::parsePSBArray(
-            &charset, filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-            filePtr);
-        PSB::parsePSBArray(
-            &namesData, filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-            filePtr);
-        PSB::parsePSBArray(
-            &nameIndexes, filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-            filePtr);
-        // Load Names
-        namesCache.reserve(nameIndexes.size());
-        for (int i = 0; i < nameIndexes.size(); i++)
-        {
-            std::string list;
-            const auto index = nameIndexes[i];
-            auto chr = namesData[index];
-            while (chr != 0)
-            {
-                const auto code = namesData[chr];
-                const auto d = charset[code];
-                const auto realChr = chr - d;
-                chr = code;
-                list.append(1, realChr);
+
+    tjs_error PSBValueDispatch::PropGetByNum(tjs_uint32 flag, tjs_int num,
+                           tTJSVariant *result, iTJSDispatch2 *) {
+        // The four references agree on the signed bounds behavior and the
+        // 32-bit modulo arithmetic used to normalize a negative index.
+        if(!valid_ || value_.GetOwner() == nullptr) {
+            return TJS_E_INVALIDOBJECT;
+        }
+        // Android inlines the category-6 test; iOS retains the shared call.
+        if(detail::GetTypeCategory_guess(value_.GetNode()[0]) != 6) {
+            return TJS_E_MEMBERNOTFOUND;
+        }
+        const std::uint8_t *packed = value_.GetNode() + 1;
+        // Every target expands this first count decoder at the call site.
+        tjs_int signedCount;
+        switch(packed[0]) {
+            case 0x0d:
+                signedCount = packed[1];
+                break;
+            case 0x0e:
+                signedCount = detail::ReadUnaligned_guess<std::uint16_t>(
+                    packed + 1);
+                break;
+            case 0x0f:
+                signedCount = detail::ReadUnaligned_guess<std::uint32_t>(
+                                  packed + 1) &
+                    0xffffffu;
+                break;
+            case 0x10:
+                signedCount = static_cast<tjs_int>(
+                    detail::ReadUnaligned_guess<std::uint32_t>(packed + 1));
+                break;
+            default:
+                signedCount = 0;
+                break;
+        }
+        // All four mask/add in 32 bits. Preserve modulo-2^32
+        // normalization before interpreting the result as signed for the
+        // two bounds comparisons; signed C++ += would overflow for corrupt
+        // counts such as 0x80000000.
+        std::uint32_t indexBits = static_cast<std::uint32_t>(num);
+        if(num < 0) {
+            indexBits += static_cast<std::uint32_t>(signedCount);
+        }
+        std::int32_t index;
+        std::memcpy(&index, &indexBits, sizeof(index));
+        if(index < 0 || index >= signedCount) {
+            if((flag & TJS_MEMBERMUSTEXIST) != 0) {
+                return TJS_E_MEMBERNOTFOUND;
             }
-            std::reverse(list.begin(), list.end());
-            namesCache.push_back(list);
+            // The output boundary is unguarded for a non-throwing miss.
+            result->Clear();
+        } else {
+            // Packed-array construction occurs only after bounds validation.
+            const detail::PsbArray_guess offsets(packed);
+            const std::uint32_t relativeOffset =
+                offsets.nBytes + offsets[static_cast<std::uint32_t>(index)];
+            CreateVariant(
+                result, packed + static_cast<std::int32_t>(relativeOffset));
         }
-    }
-
-    // Pre Load Resources (Chunks)
-    filePtr->SetPosition(_header.offsetChunkOffsets);
-    PSB::parsePSBArray(&chunkOffsets,
-                       filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-                       filePtr);
-    filePtr->SetPosition(_header.offsetChunkLengths);
-    PSB::parsePSBArray(&chunkLengths,
-                       filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-                       filePtr);
-
-    if (_header.version >= 4)
-    {
-        // Pre Load Extra Resources (Chunks)
-        filePtr->SetPosition(_header.offsetExtraChunkOffsets);
-        PSB::parsePSBArray(
-            &extraChunkOffsets,
-            filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1, filePtr);
-        filePtr->SetPosition(_header.offsetExtraChunkLengths);
-        PSB::parsePSBArray(
-            &extraChunkLengths,
-            filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1, filePtr);
-    }
-
-    // load All Data
-    _root = readAllObjs("root", _header.offsetEntries);
-    // add To media
-    if (psbVar != nullptr && !filePath.IsEmpty())
-    {
-        psbVar->AddPSBFile(filePath.AsLowerCase(), _resources);
-    }
-    return true;
-}
-
-tTJSVariant tTJSNI_PsbFile::root()
-{
-    return _root;
-}
-
-tjs_uint32 tTJSNI_PsbFile::readListInfo(std::vector<tjs_uint32>* target)
-{
-    PSB::parsePSBArray(
-        target, filePtr->ReadI8LE() - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1, filePtr);
-    return filePtr->GetPosition();
-}
-
-void tTJSNI_PsbFile::refreshListInfo(std::vector<tjs_uint32>* target1,
-                                     std::vector<tjs_uint32>* target2)
-{
-    target2->reserve(target1->size());
-    tjs_uint32 basePose = filePtr->GetPosition();
-    for (tjs_uint32 i = 0; i < target1->size(); i++)
-    {
-        filePtr->SetPosition(basePose + target1->at(i));
-        target2->at(i) = filePtr->ReadI8LE();
-        target1->at(i) += 4;
-    }
-}
-
-tTJSVariant tTJSNI_PsbFile::readAllObjs(const ttstr& key, tjs_uint32 _objOffset)
-{
-    filePtr->SetPosition(_objOffset);
-    auto typeByte = filePtr->ReadI8LE();
-    switch (auto type = static_cast<PSB::PSBObjType>(typeByte))
-    {
-        case PSB::PSBObjType::None:
-            return tTJSVariant();
-            ;
-        case PSB::PSBObjType::Null:
-            return tTJSVariant();
-        case PSB::PSBObjType::False:
-        case PSB::PSBObjType::True:
-            return tTJSVariant(type == PSB::PSBObjType::True);
-        case PSB::PSBObjType::NumberN0:
-            return tTJSVariant(0);
-        case PSB::PSBObjType::NumberN1:
-        {
-            tjs_int8 val8 = 0;
-            filePtr->ReadBuffer(&val8, 1);
-            return tTJSVariant(val8);
-        }
-        case PSB::PSBObjType::NumberN2:
-        {
-            tjs_int16 val16 = 0;
-            filePtr->ReadBuffer(&val16, 2);
-            return tTJSVariant(val16);
-        }
-        case PSB::PSBObjType::NumberN3:
-        {
-            tjs_int32 val32 = 0;
-            filePtr->ReadBuffer(&val32, 3);
-            val32 |= ((val32 & 0x800000) == 0 ? 0 : 0xFFFF0000);
-            return tTJSVariant(val32);
-        }
-        case PSB::PSBObjType::NumberN4:
-        {
-            tjs_int32 val32 = 0;
-            filePtr->ReadBuffer(&val32, 4);
-            return tTJSVariant(val32);
-        }
-        case PSB::PSBObjType::NumberN5:
-        {
-            tjs_int64 val64 = 0;
-            filePtr->ReadBuffer(&val64, 5);
-            val64 |= ((val64 & 0x8000000000) == 0 ? 0 : 0xFFFFFFFF00000000);
-            return tTJSVariant(val64);
-        }
-        case PSB::PSBObjType::NumberN6:
-        {
-            tjs_int64 val64 = 0;
-            filePtr->ReadBuffer(&val64, 6);
-            val64 |= ((val64 & 0x800000000000) == 0 ? 0 : 0xFFFFFF0000000000);
-            return tTJSVariant(val64);
-        }
-        case PSB::PSBObjType::NumberN7:
-        {
-            tjs_int64 val64 = 0;
-            filePtr->ReadBuffer(&val64, 7);
-            val64 |= ((val64 & 0x80000000000000) == 0 ? 0 : 0xFFFF000000000000);
-            return tTJSVariant(val64);
-        }
-        case PSB::PSBObjType::NumberN8:
-        {
-            tjs_int64 val64 = 0;
-            filePtr->ReadBuffer(&val64, 8);
-            return tTJSVariant(val64);
-        }
-        case PSB::PSBObjType::Float0:
-            return tTJSVariant(0.0f);
-        case PSB::PSBObjType::Float:
-        {
-            tjs_uint8 buffer[4];
-            filePtr->ReadBuffer(buffer, 4);
-            float tmp;
-            std::memcpy(&tmp, buffer, 4);
-            return tTJSVariant((tjs_real)tmp);
-        }
-        case PSB::PSBObjType::Double:
-        {
-            tjs_uint8 buffer[8];
-            filePtr->ReadBuffer(buffer, 8);
-            double tmp;
-            std::memcpy(&tmp, buffer, 8);
-            return tTJSVariant((tjs_real)tmp);
-        }
-        case PSB::PSBObjType::ArrayN1:
-        case PSB::PSBObjType::ArrayN2:
-        case PSB::PSBObjType::ArrayN3:
-        case PSB::PSBObjType::ArrayN4:
-        case PSB::PSBObjType::ArrayN5:
-        case PSB::PSBObjType::ArrayN6:
-        case PSB::PSBObjType::ArrayN7:
-        case PSB::PSBObjType::ArrayN8:
-        {
-            std::vector<tjs_uint32> tmp;
-            PSB::parsePSBArray(&tmp, typeByte - static_cast<tjs_int8>(PSB::PSBObjType::ArrayN1) + 1,
-                               filePtr);
-            iTJSDispatch2* array = TJSCreateArrayObject();
-            for (auto i : tmp)
-            {
-                tTJSVariant tmp(static_cast<tjs_int32>(i));
-                tTJSVariant* args[] = {&tmp};
-                static tjs_uint addHint = 0;
-                array->FuncCall(0, TJS_N("add"), &addHint, nullptr, 1, args, array);
-            }
-            tTJSVariant result(array, array);
-            array->Release();
-            return result;
-        }
-        case PSB::PSBObjType::StringN1:
-        case PSB::PSBObjType::StringN2:
-        case PSB::PSBObjType::StringN3:
-        case PSB::PSBObjType::StringN4:
-        {
-            tjs_int32 idx = 0;
-            filePtr->ReadBuffer(&idx,
-                                typeByte - static_cast<tjs_int8>(PSB::PSBObjType::StringN1) + 1);
-            filePtr->SetPosition(_header.offsetStringsData + stringsOffset[idx]);
-            std::string str;
-            tjs_uint8 val8 = 0;
-            while (true)
-            {
-                if (filePtr->Read(&val8, 1) == 0)
-                    break;
-
-                if (val8 == '\0')
-                {
-                    str.append(1, val8);
-                    return tTJSVariant(str);
-                }
-                str.append(1, val8);
-            }
-            return tTJSVariant("");
-        }
-        case PSB::PSBObjType::ResourceN1:
-        case PSB::PSBObjType::ResourceN2:
-        case PSB::PSBObjType::ResourceN3:
-        case PSB::PSBObjType::ResourceN4:
-        {
-            if (key.IsEmpty())
-                return tTJSVariant();
-
-            tjs_int32 idx = 0;
-            filePtr->ReadBuffer(&idx,
-                                typeByte - static_cast<tjs_int8>(PSB::PSBObjType::ResourceN1) + 1);
-            try
-            {
-                _resources._resources.insert(std::pair<ttstr, PSB::PSBMediaInfo::PSBMediaItemInfo>(
-                    key, {_header.offsetChunkData + chunkOffsets.at(idx), chunkLengths.at(idx)}));
-                // 有些游戏需要全量数据，也只能给了呗
-                tjs_uint8* buffer = new tjs_uint8[chunkLengths.at(idx)];
-                filePtr->SetPosition(_header.offsetChunkData + chunkOffsets.at(idx));
-                filePtr->ReadBuffer(buffer, chunkLengths.at(idx));
-                tTJSVariant ret(buffer, chunkLengths.at(idx));
-                delete[] buffer;
-                return ret;
-            }
-            catch (...)
-            {
-            }
-            return tTJSVariant();
-        }
-        case PSB::PSBObjType::ExtraChunkN1:
-        case PSB::PSBObjType::ExtraChunkN2:
-        case PSB::PSBObjType::ExtraChunkN3:
-        case PSB::PSBObjType::ExtraChunkN4:
-        {
-            if (key.IsEmpty())
-                return tTJSVariant();
-
-            tjs_int32 idx = 0;
-            filePtr->ReadBuffer(&idx, typeByte -
-                                          static_cast<tjs_int8>(PSB::PSBObjType::ExtraChunkN1) + 1);
-
-            try
-            {
-                _resources._resources.insert(std::pair<ttstr, PSB::PSBMediaInfo::PSBMediaItemInfo>(
-                    key, {_header.offsetChunkData + extraChunkOffsets.at(idx),
-                          extraChunkLengths.at(idx)}));
-            }
-            catch (...)
-            {
-            }
-            return tTJSVariant();
-        }
-        case PSB::PSBObjType::List:
-        {
-            std::vector<tjs_uint32> _objsOffset;
-            tjs_uint32 _tmpOffset = this->readListInfo(&_objsOffset);
-
-            iTJSDispatch2* array = TJSCreateArrayObject();
-            for (auto _offset : _objsOffset)
-            {
-                tTJSVariant obj = readAllObjs(ttstr(), _tmpOffset + _offset);
-                tTJSVariant* args[] = {&obj};
-                static tjs_uint addHint = 0;
-                array->FuncCall(0, TJS_N("add"), &addHint, nullptr, 1, args, array);
-            }
-            tTJSVariant result(array, array);
-            array->Release();
-            return result;
-        }
-        case PSB::PSBObjType::Objects:
-        {
-            std::vector<tjs_uint32> _objsOffset, _objsNamesIdx;
-            tjs_uint32 _tmpOffset = 0;
-            if (_header.version == 1)
-            {
-                _tmpOffset = this->readListInfo(&_objsOffset);
-                this->refreshListInfo(&_objsOffset, &_objsNamesIdx);
-            }
-            else
-            {
-                this->readListInfo(&_objsNamesIdx);
-                _tmpOffset = this->readListInfo(&_objsOffset);
-            }
-
-            iTJSDispatch2* dsp = TJSCreateDictionaryObject();
-            for (tjs_int i = 0; i < _objsNamesIdx.size(); i++)
-            {
-                ttstr keyName = namesCache.at(_objsNamesIdx.at(i));
-                tTJSVariant obj = readAllObjs(keyName, _tmpOffset + _objsOffset.at(i));
-                dsp->PropSet(TJS_MEMBERENSURE, keyName.c_str(), nullptr, &obj, dsp);
-            }
-            tTJSVariant result(dsp, dsp);
-            dsp->Release();
-            return result;
-        }
-        default:
-            TVPConsoleLog("unknown psbObjType");
-            return tTJSVariant();
-    }
-}
-
-//---------------------------------------------------------------------------
-// tTJSNC_PsbFile : PsbFile TJS native class
-//---------------------------------------------------------------------------
-tjs_uint32 tTJSNC_PsbFile::ClassID = (tjs_uint32)-1;
-tTJSNC_PsbFile::tTJSNC_PsbFile()
-  : tTJSNativeClass(TJS_N("PSBFile")){
-    TJS_BEGIN_NATIVE_MEMBERS(PSBFile)
-    //----------------------------------------------------------------------
-    // finalize/methods
-    //----------------------------------------------------------------------
-    TJS_DECL_EMPTY_FINALIZE_METHOD
-    //----------------------------------------------------------------------
-    // constructor/methods
-    //----------------------------------------------------------------------
-    TJS_BEGIN_NATIVE_CONSTRUCTOR_DECL(_this, tTJSNI_PsbFile, PSBFile){
-    if (numparams == 0) return TJS_S_OK;
-    else if (numparams == 1 && param[0]->Type() == tvtString)
-    {
-        ttstr path = *param[0];
-        if (_this->load(path))
-        {
-            if (result)
-                *result = true;
-        }
-        else
-        {
-            if (result)
-                *result = false;
-        }
-    }
-    else if (numparams == 1 && param[0]->Type() == tvtOctet)
-    {
-        tTJSVariantOctet* data = param[0]->AsOctetNoAddRef();
-        // 创建stream存储数据
-        tTVPMemoryStream* _memPtr = new tTVPMemoryStream(nullptr, data->GetLength());
-        std::memcpy(_memPtr->GetInternalBuffer(), data->GetData(), data->GetLength());
-        // 加载
-        if (_this->loadFromStream(_memPtr, ""))
-        {
-            if (result)
-                *result = true;
-        }
-        else
-        {
-            if (result)
-                *result = false;
-        }
-    }
-    else
-    {
-        return TJS_E_BADPARAMCOUNT;
-    }
-    return TJS_S_OK;
-    }
-    TJS_END_NATIVE_CONSTRUCTOR_DECL(PSBFile)
-    //----------------------------------------------------------------------
-    //-- methods
-    //----------------------------------------------------------------------
-    TJS_BEGIN_NATIVE_METHOD_DECL(load)
-    {
-        TJS_GET_NATIVE_INSTANCE(_this, tTJSNI_PsbFile);
-        if (numparams != 1)
-        {
-            return TJS_E_BADPARAMCOUNT;
-        }
-        if (param[0]->Type() == tvtString)
-        {
-            ttstr path = *param[0];
-            if (_this->load(path))
-            {
-                if (result)
-                    *result = tTJSVariant(true);
-            }
-            else
-            {
-                if (result)
-                    *result = tTJSVariant(false);
-            }
-        }
-        else if (param[0]->Type() == tvtOctet)
-        {
-            TVPConsoleLog("PSBFile::load stream no implement!");
-        }
-        else
-        {
-            return TJS_E_INVALIDPARAM;
+        // Both iOS builds retain this caller-level postcondition in addition
+        // to CreateVariant's own assertion; Android release strips it.
+        if(result->Type() == tvtObject) {
+            assert(result->AsObjectNoAddRef());
         }
         return TJS_S_OK;
     }
-    TJS_END_NATIVE_METHOD_DECL(load)
-    //----------------------------------------------------------------------
-    // properties
-    //----------------------------------------------------------------------
-    TJS_BEGIN_NATIVE_PROP_DECL(root){
-        TJS_BEGIN_NATIVE_PROP_GETTER{TJS_GET_NATIVE_INSTANCE(_this, tTJSNI_PsbFile);
-    if (result)
-        *result = _this->root();
+
+    tjs_error PSBValueDispatch::PropGet(tjs_uint32 flag, const tjs_char *membername,
+                      tjs_uint32 *, tTJSVariant *result,
+                      iTJSDispatch2 *) {
+        // The four references agree on the ordering of the member-name,
+        // validity, category and miss checks below.
+        if(membername == nullptr) {
+            return TJS_E_NOTIMPL;
+        }
+        if(!valid_ || value_.GetOwner() == nullptr) {
+            return TJS_E_INVALIDOBJECT;
+        }
+
+        // Android inlines the classifier; iOS retains the shared call before
+        // selecting Array/Dictionary.
+        switch(detail::GetTypeCategory_guess(value_.GetNode()[0])) {
+            case 6:
+                if(TJS_strcmp(membername, TJS_N("count")) == 0) {
+                    // Every target writes through result without a null guard.
+                    // Android expands this decoder; iOS keeps the same cases.
+                    const std::uint8_t *packed = value_.GetNode() + 1;
+                    std::uint32_t count;
+                    switch(packed[0]) {
+                        case 0x0d:
+                            count = packed[1];
+                            break;
+                        case 0x0e:
+                            count = detail::ReadUnaligned_guess<std::uint16_t>(
+                                packed + 1);
+                            break;
+                        case 0x0f:
+                            count = detail::ReadUnaligned_guess<std::uint32_t>(
+                                        packed + 1) &
+                                0xffffffu;
+                            break;
+                        case 0x10:
+                            count = detail::ReadUnaligned_guess<std::uint32_t>(
+                                packed + 1);
+                            break;
+                        default:
+                            count = 0;
+                            break;
+                    }
+                    // Assignment is specifically tjs_int32, preserving the
+                    // signed interpretation of a high-bit packed count.
+                    *result = static_cast<tjs_int32>(count);
+                    return TJS_S_OK;
+                }
+                break;
+            case 7: {
+                // Every target constructs exactly one narrow holder; the same
+                // Buf feeds both lookups and is destroyed on hit and miss.
+                // 本项目窄字符构建（tjs_char=char）：membername 已是窄字符，
+                // 无需 tTJSNarrowStringHolder 转换，直接复用同一缓冲指针。
+                const char *keyBuf = membername;
+                std::uint32_t nameIndex;
+                if(detail::FindNameIndex_guess(
+                       value_.GetOwner()->GetHeader()->names, keyBuf,
+                       nameIndex)) {
+                    std::uint32_t valueOffset;
+                    if(detail::FindDictionaryValueOffset_guess(
+                           value_.GetNode() + 1, nameIndex, valueOffset)) {
+                        CreateVariant(
+                            result, value_.GetNode() + 1 + valueOffset);
+                        // iOS retains this caller-level postcondition in
+                        // addition to CreateVariant's own assertion.
+                        if(result->Type() == tvtObject) {
+                            assert(result->AsObjectNoAddRef());
+                        }
+                        return TJS_S_OK;
+                    }
+                }
+                break;
+            }
+            case 0:
+            case 1:
+            case 2:
+            case 3:
+            case 4:
+            case 5:
+            default:
+                break;
+        }
+
+        if((flag & TJS_MEMBERMUSTEXIST) != 0) {
+            return TJS_E_MEMBERNOTFOUND;
+        }
+        // A non-throwing miss clears the output unconditionally.
+        result->Clear();
+        return TJS_S_OK;
+    }
+
+    tjs_error PSBValueDispatch::PropSet(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                      const tTJSVariant *, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::PropSetByNum(tjs_uint32, tjs_int, const tTJSVariant *,
+                           iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::GetCount(tjs_int *result, const tjs_char *membername,
+                       tjs_uint32 *, iTJSDispatch2 *) {
+        // All four references expose the raw 32-bit packed count through the
+        // signed tjs_int boundary without clamping high-bit values.
+        if(!valid_ || value_.GetOwner() == nullptr) {
+            return TJS_E_INVALIDOBJECT;
+        }
+        if(membername != nullptr) {
+            return TJS_E_NOTIMPL;
+        }
+        // Android inlines the category-6 classifier residual; iOS retains the
+        // shared call.
+        // A classifier helper-return of -1 still maps to TJS_E_NOTIMPL.
+        if(detail::GetTypeCategory_guess(value_.GetNode()[0]) != 6) {
+            return TJS_E_NOTIMPL;
+        }
+        // Every target expands this decoder here and maps an unknown tag to 0.
+        const std::uint8_t *packed = value_.GetNode() + 1;
+        tjs_int count;
+        switch(packed[0]) {
+            case 0x0d:
+                count = packed[1];
+                break;
+            case 0x0e:
+                count = detail::ReadUnaligned_guess<std::uint16_t>(packed + 1);
+                break;
+            case 0x0f:
+                count = detail::ReadUnaligned_guess<std::uint32_t>(packed + 1) &
+                    0xffffffu;
+                break;
+            case 0x10:
+                count = static_cast<tjs_int>(
+                    detail::ReadUnaligned_guess<std::uint32_t>(packed + 1));
+                break;
+            default:
+                count = 0;
+                break;
+        }
+        *result = count;
+        return TJS_S_OK;
+    }
+
+    tjs_error PSBValueDispatch::GetCountByNum(tjs_int *, tjs_int, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::PropSetByVS(tjs_uint32, tTJSVariantString *,
+                          const tTJSVariant *, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::IsInstanceOf(tjs_uint32, const tjs_char *membername,
+                           tjs_uint32 *, const tjs_char *classname,
+                           iTJSDispatch2 *) {
+        // All four references bypass valid_ and the owner slot here, and only
+        // recognize the four object-like PSB categories below.
+        if(membername != nullptr) {
+            return TJS_E_NOTIMPL;
+        }
+
+        // Android inlines the classifier; iOS retains its shared call.
+        const tjs_char *expected = nullptr;
+        switch(detail::GetTypeCategory_guess(value_.GetType())) {
+            case 4:
+                expected = TJS_N("String");
+                break;
+            case 5:
+                expected = TJS_N("Octet");
+                break;
+            case 6:
+                expected = TJS_N("Array");
+                break;
+            case 7:
+                expected = TJS_N("Dictionary");
+                break;
+            default:
+                return TJS_S_FALSE;
+        }
+        return TJS_strcmp(classname, expected) == 0 ? TJS_S_TRUE
+                                                    : TJS_S_FALSE;
+    }
+
+    tjs_error PSBValueDispatch::EnumMembers(tjs_uint32 flag, tTJSVariantClosure *callback,
+                          iTJSDispatch2 *) {
+        // All four references construct the output variant before the
+        // category gate and ignore the callback's return value.
+        if(!valid_ || value_.GetOwner() == nullptr) {
+            return TJS_E_INVALIDOBJECT;
+        }
+        // Android inlines the classifier; iOS retains the shared call. A
+        // classifier helper-return of -1 still reaches the non-container
+        // TJS_E_NOTIMPL result.
+        int category =
+            detail::GetTypeCategory_guess(value_.GetNode()[0]);
+
+        tTJSVariant name;
+        tTJSVariant memberFlags;
+        tTJSVariant memberValue;
+        // All four default all three member Variants before assigning flags.
+        memberFlags = static_cast<tjs_int32>(0);
+        tTJSVariant callbackResult;
+        tTJSVariant *params[3] = { &name, &memberFlags, &memberValue };
+        const bool noValue = (flag & TJS_ENUM_NO_VALUE) != 0;
+
+        // All four construct all variants before the
+        // non-container return; their reverse destruction is observable
+        // in the original object-lifetime chain.
+        if(category != 6 && category != 7) {
+            return TJS_E_NOTIMPL;
+        }
+
+        if(category == 6) {
+            const std::uint8_t *packed = value_.GetNode() + 1;
+            const detail::PsbArray_guess offsets(packed);
+            const tjs_int count =
+                static_cast<tjs_int>(offsets.nElementCount);
+            for(tjs_int index = 0; index < count; ++index) {
+                name = ttstr(index);
+                if(!noValue) {
+                    CreateVariant(
+                        &memberValue,
+                        packed + offsets.nBytes +
+                            offsets[static_cast<std::uint32_t>(index)]);
+                }
+                callback->FuncCall(0, nullptr, nullptr, &callbackResult,
+                                   noValue ? 2 : 3, params, this);
+            }
+        } else {
+            const std::uint8_t *packed = value_.GetNode() + 1;
+            const detail::PsbArray_guess keys(packed);
+            const detail::PsbArray_guess offsets(packed + keys.nBytes);
+            std::string key;
+            for(std::uint32_t index = 0; index < keys.nElementCount; ++index) {
+                detail::DecodeName_guess(key, value_.GetOwner(), keys[index]);
+                // The decoded narrow buffer is assigned directly; no ttstr
+                // temporary participates in this lifetime.
+                name = key.c_str();
+                if(!noValue) {
+                    // Table-end displacement and entry offset are combined in
+                    // uint32_t before reloading self->node after the callback.
+                    const std::uint32_t relativeOffset = keys.nBytes +
+                        offsets.nBytes + offsets[index];
+                    CreateVariant(
+                        &memberValue, value_.GetNode() + relativeOffset + 1);
+                }
+                callback->FuncCall(0, nullptr, nullptr, &callbackResult,
+                                   noValue ? 2 : 3, params, this);
+            }
+        }
+        return TJS_S_OK;
+    }
+
+    tjs_error PSBValueDispatch::DeleteMember(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                           iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::DeleteMemberByNum(tjs_uint32, tjs_int,
+                                iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::NativeInstanceSupport(tjs_uint32 flag, tjs_int32 classid,
+                                    iTJSNativeInstance **pointer) {
+        // Every reference lazily registers PSBValueClass and exposes the
+        // adjusted secondary iTJSNativeInstance base only for GETINSTANCE.
+        if(flag != TJS_NIS_GETINSTANCE) {
+            return TJS_E_NOTIMPL;
+        }
+        static tjs_int32 valueClassId{};
+        if(valueClassId == 0) {
+            valueClassId =
+                TJS::TJSRegisterNativeClass(TJS_N("PSBValueClass"));
+        }
+        if(classid != valueClassId) {
+            return TJS_E_FAIL;
+        }
+        *pointer = static_cast<iTJSNativeInstance *>(this);
+        return TJS_S_OK;
+    }
+
+    tjs_error PSBValueDispatch::Construct(tjs_int, tTJSVariant **, iTJSDispatch2 *) {
+        // Both main/secondary vtable entries return zero unconditionally in
+        // every reference.
+        return TJS_S_OK;
+    }
+
+    void PSBValueDispatch::Invalidate() {
+        // Both main/secondary native-instance entries are empty in every
+        // reference.
+    }
+
+    void PSBValueDispatch::Destruct() {
+        // Both main/secondary native-instance entries are empty in every
+        // reference.
+    }
+
+    tjs_error PSBValueDispatch::IsValid(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                      iTJSDispatch2 *) {
+        // Only valid_ is consulted in every reference.
+        return valid_ ? TJS_S_TRUE : TJS_S_FALSE;
+    }
+
+    tjs_error PSBValueDispatch::Invalidate(tjs_uint32, const tjs_char *membername,
+                         tjs_uint32 *, iTJSDispatch2 *) {
+        // Every reference clears only valid_; owner and node remain retained
+        // until final Release.
+        if(membername != nullptr) {
+            return TJS_E_NOTIMPL;
+        }
+        if(!valid_) {
+            return TJS_E_INVALIDOBJECT;
+        }
+        valid_ = false;
+        return TJS_S_OK;
+    }
+
+    tjs_error PSBValueDispatch::InvalidateByNum(tjs_uint32, tjs_int,
+                              iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::IsValidByNum(tjs_uint32, tjs_int, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::CreateNew(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                        iTJSDispatch2 **, tjs_int, tTJSVariant **,
+                        iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::CreateNewByNum(tjs_uint32, tjs_int, iTJSDispatch2 **, tjs_int,
+                             tTJSVariant **, iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::Reserved1() { return TJS_E_NOTIMPL; }
+
+    tjs_error PSBValueDispatch::IsInstanceOfByNum(tjs_uint32, tjs_int, const tjs_char *,
+                                iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::Operation(tjs_uint32, const tjs_char *, tjs_uint32 *,
+                        tTJSVariant *, const tTJSVariant *,
+                        iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::OperationByNum(tjs_uint32, tjs_int, tTJSVariant *,
+                             const tTJSVariant *,
+                             iTJSDispatch2 *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::ClassInstanceInfo(tjs_uint32, tjs_uint,
+                                tTJSVariant *) {
+        return TJS_E_NOTIMPL;
+    }
+
+    tjs_error PSBValueDispatch::Reserved2() { return TJS_E_NOTIMPL; }
+
+    tjs_error PSBValueDispatch::Reserved3() { return TJS_E_NOTIMPL; }
+
+    iTJSDispatch2 *PSBFile::GetRootDispatch() const {
+        // All four check the one-pointer holder before reading the raw root,
+        // then construct the dispatch directly and retain the owner once.
+        PSBRawOwner *owner = GetOwner();
+        if(owner == nullptr) {
+            return nullptr;
+        }
+        // Returning the fresh reference lets ncbind's dispatch convertor
+        // create the variant and release that initial reference.
+        return new PSBValueDispatch(*this, owner->GetHeader()->entries);
+    }
+} // namespace PSB
+
+template <typename T>
+class PSBFileConvertor {
+    using ClassT = typename ncbTypeConvertor::Stripper<PSBFile>::Type;
+    using AdaptorT = ncbInstanceAdaptor<ClassT>;
+
+public:
+    void operator()(T *&destination, const tTJSVariant &source) {
+        if(source.Type() == tvtObject) {
+            destination =
+                AdaptorT::GetNativeInstance(source.AsObjectNoAddRef());
+        }
+    }
+
+    void operator()(tTJSVariant &destination, const T *&source) {
+        if(source == nullptr) {
+            destination.Clear();
+            return;
+        }
+        if(iTJSDispatch2 *object = AdaptorT::CreateAdaptor(source)) {
+            destination = tTJSVariant(object, object);
+            object->Release();
+        }
+    }
+};
+
+NCB_SET_CONVERTOR(PSBFile, PSBFileConvertor<PSBFile>);
+NCB_SET_CONVERTOR(const PSBFile *, PSBFileConvertor<const PSBFile>);
+
+static tjs_error PSBFileFactory(PSBFile **result, tjs_int count,
+                                tTJSVariant **params, iTJSDispatch2 *) {
+    // All four construct and publish an empty one-pointer holder first and,
+    // when present, copy only the first constructor argument into a temporary
+    // variant and forward it to load().
+    auto *file = new PSBFile();
+    *result = file;
+    try {
+        if(count >= 1) {
+            (void)file->Load(*params[0]);
+        }
+    } catch(...) {
+        // Their DWARF/SJLJ landing pads all destroy the already-published
+        // native holder and rethrow without clearing the result slot.
+        delete file;
+        throw;
+    }
     return TJS_S_OK;
-    }
-    TJS_END_NATIVE_PROP_GETTER
-    TJS_DENY_NATIVE_PROP_SETTER
-    }
-    TJS_END_NATIVE_PROP_DECL(root)
-    //----------------------------------------------------------------------
-    TJS_END_NATIVE_MEMBERS
 }
 
-tTJSNativeInstance* tTJSNC_PsbFile::CreateNativeInstance()
-{
-    return new tTJSNI_PsbFile();
+NCB_REGISTER_CLASS(PSBFile) {
+    Factory(PSBFileFactory);
+    Property(TJS_N("root"), &PSBFile::GetRootDispatch, 0);
+    Method(TJS_N("load"), &PSBFile::Load);
 }
 
-tTJSNativeClass* TVPCreateNativeClass_PsbFile()
-{
-    return new tTJSNC_PsbFile();
-}
+NCB_PRE_REGIST_CALLBACK(initPsbFile);

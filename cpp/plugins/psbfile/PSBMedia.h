@@ -1,80 +1,53 @@
 #pragma once
+
+#include "PSBRawFile.h"
 #include "TVPStorage.h"
 
-#include <map>
+namespace PSB {
+    class PSBMedia : public iTVPStorageMedia {
+    public:
+        // The constructor is inlined into all four pre-register callbacks.
+        // They establish the same state: ref=1, void _file, empty _container.
+        PSBMedia() { _ref = 1; }
 
-namespace PSB
-{
-struct PSBMediaInfo
-{
-    struct PSBMediaItemInfo
-    {
-        tjs_uint32 Offsets;
-        tjs_uint32 Lengths;
-    };
-    std::map<ttstr, PSBMediaItemInfo> _resources;
-};
+        // All four complete destructors destroy _container before _file.
+        ~PSBMedia() override = default;
 
-class PSBMedia : public iTVPStorageMedia
-{
-public:
-    PSBMedia() : refCount(1) {}
+        // All four vtables use a plain non-atomic post-increment.
+        void AddRef() override { _ref++; }
 
-    virtual void AddRef() override { refCount++; };
-
-    virtual void Release() override
-    {
-        if (refCount == 1)
-        {
-            delete this;
+        // All four vtables delete at one; otherwise they post-decrement.
+        void Release() override {
+            if(_ref == 1)
+                delete this;
+            else
+                _ref--;
         }
-        else
-        {
-            refCount--;
-        }
+
+        // Raw bytes in all four IDBs confirm UTF-16LE "psb" despite IDA's
+        // truncated one-character rendering in the iOS databases.
+        void GetName(ttstr &name) override { name = TJS_N("psb"); }
+
+        void NormalizeDomainName(ttstr &name) override;
+
+        void NormalizePathName(ttstr &name) override;
+
+        bool CheckExistentStorage(const ttstr &name) override;
+
+        tTJSBinaryStream *Open(const ttstr &name, tjs_uint32 flags) override;
+
+        void GetListAt(const ttstr &name, iTVPStorageLister *lister) override;
+
+        void GetLocallyAccessibleName(ttstr &name) override;
+
+    private:
+        [[nodiscard]] bool EnsureContainer(const ttstr &name);
+        [[nodiscard]] bool Resolve(const ttstr &name, PSBRawNode &value);
+        [[nodiscard]] const std::uint8_t *
+        GetResourceData(const ttstr &name, std::uint32_t &size);
+
+        int _ref = 0;
+        tTJSVariant _file;
+        ttstr _container;
     };
-
-    // returns media name like "file", "http" etc.
-    virtual void GetName(ttstr& name) override { name = TJS_N("psb"); }
-
-    //	virtual ttstr IsCaseSensitive() = 0;
-    // returns whether this media is case sensitive or not
-
-    // normalize domain name according with the media's rule
-    virtual void NormalizeDomainName(ttstr& name) override;
-
-    // normalize path name according with the media's rule
-    virtual void NormalizePathName(ttstr& name) override;
-
-    // check file existence
-    virtual bool CheckExistentStorage(const ttstr& name) override;
-
-    // open a storage and return a tTJSBinaryStream instance.
-    // name does not contain in-archive storage name but
-    // is normalized.
-    virtual tTJSBinaryStream* Open(const ttstr& name, tjs_uint32 flags) override;
-
-    // list files at given place
-    virtual void GetListAt(const ttstr& name, iTVPStorageLister* lister) override;
-
-    // basically the same as above,
-    // check wether given name is easily accessible from local OS filesystem.
-    // if true, returns local OS native name. otherwise returns an empty string.
-    virtual void GetLocallyAccessibleName(ttstr& name) override;
-
-    void AddPSBFile(const ttstr& name, PSBMediaInfo data);
-    void RemovePSBFile(const ttstr& name);
-
-protected:
-    /**
-     * デストラクタ
-     */
-    virtual ~PSBMedia() {}
-
-private:
-    tjs_uint refCount; //< リファレンスカウント
-    std::map<ttstr, PSBMediaInfo> _resources;
-};
 } // namespace PSB
-
-extern PSB::PSBMedia* psbVar;

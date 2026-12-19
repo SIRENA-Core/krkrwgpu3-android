@@ -109,6 +109,9 @@ endif()
 find_package(plutovg CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE plutovg::plutovg)
 
+find_package(lz4 CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE lz4::lz4)
+
 # egl/GLES renderer: legacy A/B Android builds only.
 if(KR_ENABLE_GL_RENDERER)
     target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)

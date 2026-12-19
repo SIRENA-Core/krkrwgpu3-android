@@ -23,6 +23,9 @@ set(MACOS_PLUGINS_SRC ${KRKRSDL_PLUGINS_SRC})
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "krkrlive2d\\.cpp$")
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "krkrgles\\.cpp$")
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "live2d/.*\\.cpp$")
+# psdfile needs Boost.Spirit/Phoenix headers; the macOS host uses Homebrew deps
+# only and has no Boost, so it is compiled in the Android C/D builds (vcpkg).
+list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "psdfile/.*\\.cpp$")
 
 set(MACOS_CORE_SRC ${KRKRSDL_CORE_SRC} ${KRKRSDL_CORE_FFMPEG_SRC})
 
@@ -131,7 +134,7 @@ target_link_libraries(krkrsdl3_macos PRIVATE
     vorbis vorbisfile vorbisenc ogg
     opus opusfile
     webp webpdemux webpdecoder sharpyuv
-    onig plutovg z expat
+    onig plutovg z expat lz4
     ${COCOA_FRAMEWORK}
     ${METAL_FRAMEWORK}
     ${QUARTZCORE_FRAMEWORK}

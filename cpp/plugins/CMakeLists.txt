@@ -88,10 +88,23 @@ set(KRKRSDL_PLUGINS_SRC
 	${KRKRSDL_PLUGINS_PATH}/ExtKAGParser/TJSAry.cpp
 	${KRKRSDL_PLUGINS_PATH}/ExtKAGParser/TJSDic.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExDraw/LayerExDraw.cpp
-    ${KRKRSDL_PLUGINS_PATH}/psbfile/PSB.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBData.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBFile.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBMedia.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBMediaRegistry.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBRawFile.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/main.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdclass.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdclass_loadmem.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdclass_loadstream.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdclass_loadstreambase.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/bmp.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psddesc.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psdfile.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psdimage.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psdlayer.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psdparse.cpp
+    ${KRKRSDL_PLUGINS_PATH}/psdfile/psdparse/psdresource.cpp
     ${KRKRSDL_PLUGINS_PATH}/sqlite3/extend.cpp
 	${KRKRSDL_PLUGINS_PATH}/sqlite3/sqlite3.c
 	${KRKRSDL_PLUGINS_PATH}/sqlite3/sqlite3.cpp

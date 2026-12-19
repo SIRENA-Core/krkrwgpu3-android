@@ -11,7 +11,10 @@
         "opusfile",
         "freetype",
         "plutovg",
-        "glm"
+        "glm",
+        "lz4",
+        "boost-spirit",
+        "boost-phoenix"
     ],
     "features": {
         "sdl": {

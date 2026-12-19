@@ -2272,6 +2272,7 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
     static ttstr __storage_name(TJSMapGlobalStringMap(TJS_N("storage")));
     static ttstr __target_name(TJSMapGlobalStringMap(TJS_N("target")));
     static ttstr __exp_name(TJSMapGlobalStringMap(TJS_N("exp")));
+    static ttstr __escape_name(TJSMapGlobalStringMap(TJS_N("escape")));
     static ttstr __name(TJSMapGlobalStringMap(TJS_N("name")));
 
     while (true)
@@ -2993,6 +2994,14 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
             SWITCH_TVPEXECUTEEXPRESSION(exp, Owner, &val);
             exp = val;
 
+            bool escape = true;
+            if (tagkind == tag_emb)
+            {
+                tTJSVariant escape_val = DicObj[__escape_name];
+                if (escape_val.Type() != tvtVoid)
+                    escape = escape_val.operator bool();
+            }
+
             // replace '[' into '[[' to avoid "recursive tag handling".
             // ex. if [emb exp="'[p]'"]  is replaced to "[p]", then
             // unlikely it could be handled as a [p] tag. To avoid this,
@@ -3002,7 +3011,7 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
             tjs_int r_count = 0;
             while (*p)
             {
-                if (*p == TJS_N('['))
+                if (escape && *p == TJS_N('['))
                     r_count++;
                 p++;
                 r_count++;
@@ -3025,7 +3034,7 @@ iTJSDispatch2* tTJSNI_ExtKAGParser::_GetNextTag()
             p = exp.c_str();
             while (*p)
             {
-                if (*p == TJS_N('['))
+                if (escape && *p == TJS_N('['))
                 {
                     *d = TJS_N('[');
                     d++;

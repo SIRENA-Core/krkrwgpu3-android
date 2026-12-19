@@ -1418,6 +1418,7 @@ parse_start:
     static ttstr __storage_name(TJSMapGlobalStringMap(TJS_N("storage")));
     static ttstr __target_name(TJSMapGlobalStringMap(TJS_N("target")));
     static ttstr __exp_name(TJSMapGlobalStringMap(TJS_N("exp")));
+    static ttstr __escape_name(TJSMapGlobalStringMap(TJS_N("escape")));
 
     while (true)
     {
@@ -1871,12 +1872,16 @@ parse_start:
                             TVPExecuteExpression(exp, Owner, &val);
                             exp = val;
 
+                            DicObj->PropGet(0, __escape_name.c_str(), __escape_name.GetHint(),
+                                            &val, DicObj);
+                            const bool escape = val.Type() == tvtVoid ? true : val.operator bool();
+
                             // count '['
                             const tjs_char* p = exp.c_str();
                             tjs_int r_count = 0;
                             while (*p)
                             {
-                                if (*p == TJS_N('['))
+                                if (escape && *p == TJS_N('['))
                                     r_count++;
                                 p++;
                                 r_count++;
@@ -1899,7 +1904,7 @@ parse_start:
                             p = exp.c_str();
                             while (*p)
                             {
-                                if (*p == TJS_N('['))
+                                if (escape && *p == TJS_N('['))
                                 {
                                     *d = TJS_N('[');
                                     d++;
