@@ -1331,14 +1331,14 @@ static void DecodeAndConvertToRGBA(struct BufferManager* stream,
                 decoded = decode_ac_run_length(&HuffmanTable[3], stream, idcBuff);
                 if (decoded == 1)
                 {
-                    int dequantized = idcBuff[0] * qtbl[0][0];
+                    int dequantized = idcBuff[0] * qtbl[2][0];
                     int rounded = (dequantized < 0) ? dequantized + 7 : dequantized;
                     int pixel = clamp_val((rounded >> 3) + 128);
                     fill_8x8_block(a_block, 0, 0, 16, pixel);
                 }
                 else
                 {
-                    jpeg_idct_data(idcBuff, qtbl[0], a_block, 16);
+                    jpeg_idct_data(idcBuff, qtbl[2], a_block, 16);
                 }
 
                 memset(idcBuff, 0, 128);
@@ -1346,14 +1346,14 @@ static void DecodeAndConvertToRGBA(struct BufferManager* stream,
                 decoded = decode_ac_run_length(&HuffmanTable[3], stream, idcBuff);
                 if (decoded == 1)
                 {
-                    int dequantized = idcBuff[0] * qtbl[0][0];
+                    int dequantized = idcBuff[0] * qtbl[2][0];
                     int rounded = (dequantized < 0) ? dequantized + 7 : dequantized;
                     int pixel = clamp_val((rounded >> 3) + 128);
                     fill_8x8_block(a_block, 0, 8, 16, pixel);
                 }
                 else
                 {
-                    jpeg_idct_data(idcBuff, qtbl[0], a_block + 8, 16);
+                    jpeg_idct_data(idcBuff, qtbl[2], a_block + 8, 16);
                 }
 
                 memset(idcBuff, 0, 128);
@@ -1361,14 +1361,14 @@ static void DecodeAndConvertToRGBA(struct BufferManager* stream,
                 decoded = decode_ac_run_length(&HuffmanTable[3], stream, idcBuff);
                 if (decoded == 1)
                 {
-                    int dequantized = idcBuff[0] * qtbl[0][0];
+                    int dequantized = idcBuff[0] * qtbl[2][0];
                     int rounded = (dequantized < 0) ? dequantized + 7 : dequantized;
                     int pixel = clamp_val((rounded >> 3) + 128);
                     fill_8x8_block(a_block, 8, 0, 16, pixel);
                 }
                 else
                 {
-                    jpeg_idct_data(idcBuff, qtbl[0], a_block + 8 * 16, 16);
+                    jpeg_idct_data(idcBuff, qtbl[2], a_block + 8 * 16, 16);
                 }
 
                 memset(idcBuff, 0, 128);
@@ -1376,14 +1376,14 @@ static void DecodeAndConvertToRGBA(struct BufferManager* stream,
                 decoded = decode_ac_run_length(&HuffmanTable[3], stream, idcBuff);
                 if (decoded == 1)
                 {
-                    int dequantized = idcBuff[0] * qtbl[0][0];
+                    int dequantized = idcBuff[0] * qtbl[2][0];
                     int rounded = (dequantized < 0) ? dequantized + 7 : dequantized;
                     int pixel = clamp_val((rounded >> 3) + 128);
                     fill_8x8_block(a_block, 8, 8, 16, pixel);
                 }
                 else
                 {
-                    jpeg_idct_data(idcBuff, qtbl[0], a_block + 8 * 16 + 8, 16);
+                    jpeg_idct_data(idcBuff, qtbl[2], a_block + 8 * 16 + 8, 16);
                 }
             }
 
@@ -1425,13 +1425,36 @@ struct AlphaMovieHeader
         stream->ReadBuffer(&quantaization_table_size_plus_hdr_size, 4);
         stream->ReadBuffer(&unk, 4);
         stream->ReadBuffer(&frame_cnt, 4);
-        stream->ReadBuffer(&unk2, 4);
+        stream->ReadBuffer(&unk2, 4); // FPSScale
         stream->ReadBuffer(&frame_rate, 4);
         stream->ReadBuffer(&width, 2);
         stream->ReadBuffer(&height, 2);
         stream->ReadBuffer(&alpha_decode_attr, 4);
-        if (!memcmp(magic, "AJPM", 4))
+        // 参照实现中 Attribute 仅为低 1 字节，后续 3 字节为结构体填充
+        alpha_decode_attr &= 0xFF;
+        if (memcmp(magic, "AJPM", 4) != 0)
             return false;
+        if (revision != 0)
+            return false;
+        if (quantaization_table_size_plus_hdr_size != 168 &&
+            quantaization_table_size_plus_hdr_size != 232)
+            return false;
+        if (frame_cnt == 0 || unk2 == 0 || frame_rate == 0)
+            return false;
+        if (width == 0 || height == 0)
+            return false;
+        if (alpha_decode_attr & 1)
+        {
+            if (quantaization_table_size_plus_hdr_size != 232)
+                return false;
+        }
+        else
+        {
+            if (!(alpha_decode_attr & 2))
+                return false;
+            if (quantaization_table_size_plus_hdr_size != 168)
+                return false;
+        }
         return true;
     }
 };
@@ -1442,8 +1465,8 @@ struct AlphaMovieFrame
     char magic[4];
     tjs_uint32 size_of_frame;
     tjs_uint32 index_of_cur_frame;
-    tjs_uint16 alpha_channel_width;
-    tjs_uint16 alpha_channel_height;
+    tjs_uint16 left;
+    tjs_uint16 top;
     tjs_uint16 frame_width;
     tjs_uint16 frame_height;
 
@@ -1461,8 +1484,8 @@ struct AlphaMovieFrame
         stream->ReadBuffer(&size_of_frame, 4);
         size_of_frame -= (isZlib ? 16 : 12);
         stream->ReadBuffer(&index_of_cur_frame, 4);
-        stream->ReadBuffer(&alpha_channel_width, 2);
-        stream->ReadBuffer(&alpha_channel_height, 2);
+        stream->ReadBuffer(&left, 2);
+        stream->ReadBuffer(&top, 2);
         stream->ReadBuffer(&frame_width, 2);
         stream->ReadBuffer(&frame_height, 2);
         if (isZlib)
@@ -1489,13 +1512,30 @@ public:
     tjs_int GetNumOfFrame() { return _numOfFrame; }
     void SetNumOfFrame(tjs_int numOfFrame) { _numOfFrame = numOfFrame; }
     tjs_int GetFrame() { return _frame; }
-    void SetFrame(tjs_int frame) { _frame = frame; }
+    void SetFrame(tjs_int frame)
+    {
+        if (frame < 0)
+            return;
+        for (size_t i = 0; i < frameInfoList.size(); i++)
+        {
+            if ((tjs_int)frameInfoList[i].index_of_cur_frame == frame)
+            {
+                _playIndex = (tjs_int)i;
+                _frame = frame;
+                return;
+            }
+        }
+    }
     bool GetLoop() { return _loop; }
     void SetLoop(bool loop) { _loop = loop; }
     bool GetNextLoop() { return _nextLoop; }
     void SetNextLoop(bool nextLoop) { _nextLoop = nextLoop; }
     tjs_int GetPreloadSamples() { return _preloadSamples; }
-    void SetPreloadSamples(tjs_int preloadSamples) { _preloadSamples = preloadSamples; }
+    void SetPreloadSamples(tjs_int preloadSamples)
+    {
+        if (preloadSamples >= 1 && preloadSamples <= 30)
+            _preloadSamples = preloadSamples;
+    }
     tjs_int GetLeft() { return _left; }
     void SetLeft(tjs_int left) { _left = left; }
     tjs_int GetTop() { return _top; }
@@ -1510,18 +1550,21 @@ public:
     void SetFPSRate(tjs_real fpsRate) { _FPSRate = fpsRate; }
 
 private:
+    bool openInternal(const tTJSString& fileName);
+
     tTJSBinaryStream* filePtr = nullptr;
     AlphaMovieHeader _header = {0};
     std::vector<AlphaMovieFrame> frameInfoList;
     uint8_t qtbl[3][64] = {0};
-    tTVPBaseTexture* m_BmpBits = nullptr;
+    tTJSString _nextMovieFile;
 
-    bool _isPlaying = false;
+    bool _isPlaying = true;
     tjs_int _numOfFrame = 0;
     tjs_int _frame = 0;
-    bool _loop = false;
-    bool _nextLoop = false;
-    tjs_int _preloadSamples = 0;
+    tjs_int _playIndex = 0;
+    bool _loop = true;
+    bool _nextLoop = true;
+    tjs_int _preloadSamples = 5;
     tjs_int _left = 0;
     tjs_int _top = 0;
     tjs_int _screenWidth = 0;
@@ -1537,50 +1580,54 @@ tTJSNI_AlphaMovie::tTJSNI_AlphaMovie()
 tTJSNI_AlphaMovie::~tTJSNI_AlphaMovie()
 {
     clear();
+    stop();
 }
 
-void tTJSNI_AlphaMovie::open(tTJSString fileName)
+bool tTJSNI_AlphaMovie::openInternal(const tTJSString& fileName)
 {
     EnsureAlphaMovieTablesInitialized();
     clear();
-    filePtr = TVPCreateStream(fileName);
+    filePtr = TVPCreateStream(fileName, TJS_BS_READ);
     if (!filePtr)
-        return;
+        return false;
     const size_t readSize = filePtr->GetSize();
     if (readSize < 40)
-        return;
+    {
+        clear();
+        return false;
+    }
 
     // header
     filePtr->SetPosition(0);
-    _header.parseAMVHeader(filePtr);
+    memset(&_header, 0, sizeof(_header));
+    if (!_header.parseAMVHeader(filePtr))
+    {
+        clear();
+        return false;
+    }
     _numOfFrame = _header.frame_cnt;
+    _FPSScale = _header.unk2; // FPSScale
     _FPSRate = _header.frame_rate;
     _screenWidth = _header.width;
     _screenHeight = _header.height;
 
     // quantaization_table
-    if (_header.alpha_decode_attr == 2) // qtbl = 64 * 2
+    memset(qtbl, 0, sizeof(qtbl));
+    // bit0: block alpha (64*3) / bit1: separate zlib alpha (64*2)
+    bool isZlib = (_header.alpha_decode_attr & 1) == 0;
+    size_t tableCount = isZlib ? 2 : 3;
+    if (_header.quantaization_table_size_plus_hdr_size - 40 != 64 * tableCount)
     {
-        if (_header.quantaization_table_size_plus_hdr_size - 40 != 64 * 2)
-            return;
-        for (size_t i = 0; i < 2; i++)
-        {
-            filePtr->ReadBuffer(qtbl[i], 64);
-        }
+        clear();
+        return false;
     }
-    else // qtbl = 64 * 3
+    for (size_t i = 0; i < tableCount; i++)
     {
-        if (_header.quantaization_table_size_plus_hdr_size - 40 != 64 * 3)
-            return;
-        for (size_t i = 0; i < 3; i++)
-        {
-            filePtr->ReadBuffer(qtbl[i], 64);
-        }
+        filePtr->ReadBuffer(qtbl[i], 64);
     }
 
     // 不做优化，直接全量载入，感觉内存也吃不了多少...至于预加载什么的懒得搞了...再说了，现在电脑性能跑个几M的amv应该问题也不大吧
     frameInfoList.reserve(_numOfFrame);
-    bool isZlib = _header.alpha_decode_attr == 2;
     filePtr->SetPosition(_header.quantaization_table_size_plus_hdr_size);
     for (size_t currF = 0; currF < _numOfFrame; currF++)
     {
@@ -1591,6 +1638,9 @@ void tTJSNI_AlphaMovie::open(tTJSString fileName)
         // filter
         if (_a.frame_width == 0 || _a.frame_height == 0)
         {
+            // 跳过该帧负载，保持后续帧解析位置正确
+            if (_a.size_of_frame > 0)
+                filePtr->SetPosition(filePtr->GetPosition() + _a.size_of_frame);
             frameInfoList.push_back(_a);
             continue;
         }
@@ -1606,8 +1656,10 @@ void tTJSNI_AlphaMovie::open(tTJSString fileName)
             tjs_uint8* alpha_buffer = new tjs_uint8[alphaSize];
             if (uncompress(alpha_buffer, &alphaSize, cache, cacheLen) != Z_OK)
             {
-                delete[] cache, delete[] alpha_buffer;
-                return;
+                delete[] cache;
+                delete[] alpha_buffer;
+                clear();
+                return false;
             }
             // yuv
             delete[] cache;
@@ -1650,8 +1702,16 @@ void tTJSNI_AlphaMovie::open(tTJSString fileName)
         // push
         frameInfoList.push_back(_a);
     }
-    m_BmpBits = new tTVPBaseTexture(_header.width, _header.height, 32);
     _frame = 0;
+    _playIndex = 0;
+    return true;
+}
+
+void tTJSNI_AlphaMovie::open(tTJSString fileName)
+{
+    if (!openInternal(fileName))
+        TVPThrowExceptionMessage(
+            (tTJSString(TJS_N("can't open alpha movie file - ")) + fileName).c_str());
 }
 
 void tTJSNI_AlphaMovie::clear()
@@ -1662,16 +1722,10 @@ void tTJSNI_AlphaMovie::clear()
             delete[] frameInfoList.at(i).ptrData;
     }
     frameInfoList.clear();
-    _numOfFrame = 0;
     if (filePtr != nullptr)
     {
         delete filePtr;
         filePtr = nullptr;
-    }
-    if (m_BmpBits != nullptr)
-    {
-        delete m_BmpBits;
-        m_BmpBits = nullptr;
     }
 }
 
@@ -1688,21 +1742,43 @@ tjs_int tTJSNI_AlphaMovie::showNextImage(tTJSVariant layer)
         if (!src)
             TVPThrowExceptionMessage(TVPSpecifyLayer);
     }
-    if ((long)src->GetImageWidth() != _screenWidth || (long)src->GetImageHeight() != _screenHeight)
-        src->SetImageSize(_screenWidth, _screenHeight);
-    if ((long)src->GetWidth() != _screenWidth || (long)src->GetHeight() != _screenHeight)
-        src->SetSize(_screenWidth, _screenHeight);
-
-    if (m_BmpBits != nullptr)
+    if (frameInfoList.empty())
+        return _frame;
+    if (_playIndex >= (tjs_int)frameInfoList.size())
     {
-        _frame++;
-        if (_frame > frameInfoList.size())
-            _frame = 1;
-        AlphaMovieFrame& currentFrame = frameInfoList.at(_frame - 1);
-        m_BmpBits->Update(currentFrame.ptrData, currentFrame.frame_width * 4, _left, _top,
-                          currentFrame.frame_width, currentFrame.frame_height);
-        src->AssignMainImage(m_BmpBits);
-        src->Update();
+        if (!_loop)
+        {
+            // 参照实现：非循环播放到末尾时尝试切换下一影片，失败/未设置则停留在已显示帧
+            if (_nextMovieFile.IsEmpty())
+                return _frame;
+            tTJSString nextMovie = _nextMovieFile;
+            if (!openInternal(nextMovie))
+                return _frame;
+            _loop = _nextLoop;
+        }
+        else
+        {
+            _playIndex = 0;
+        }
+    }
+    if (_playIndex >= (tjs_int)frameInfoList.size())
+        return _frame;
+    AlphaMovieFrame& currentFrame = frameInfoList.at(_playIndex);
+    _playIndex++;
+    _frame = currentFrame.index_of_cur_frame;
+    if (src)
+    {
+        src->SetSize(currentFrame.frame_width, currentFrame.frame_height);
+        if (currentFrame.frame_width > 0 && currentFrame.frame_height > 0 &&
+            currentFrame.ptrData != nullptr)
+        {
+            tTVPBaseTexture* image = src->GetMainImage();
+            if (image != nullptr)
+                image->Update(currentFrame.ptrData, currentFrame.frame_width * 4, 0, 0,
+                              currentFrame.frame_width, currentFrame.frame_height);
+        }
+        src->SetPosition(currentFrame.left + _left, currentFrame.top + _top);
+        src->Update(false);
     }
     return _frame;
 }
@@ -1714,14 +1790,15 @@ bool tTJSNI_AlphaMovie::isPlaying()
 
 void tTJSNI_AlphaMovie::play()
 {
+    stop();
+    _playIndex = 0;
+    _frame = 0;
     _isPlaying = true;
 }
 
 void tTJSNI_AlphaMovie::stop()
 {
-    clear();
     _isPlaying = false;
-    _frame = 0;
 }
 
 void tTJSNI_AlphaMovie::setPosition(tjs_int x, tjs_int y)
@@ -1732,7 +1809,7 @@ void tTJSNI_AlphaMovie::setPosition(tjs_int x, tjs_int y)
 
 void tTJSNI_AlphaMovie::setNextMovieFile(tTJSString fileName)
 {
-    // nothing to do
+    _nextMovieFile = fileName;
 }
 
 //---------------------------------------------------------------------------
@@ -1775,6 +1852,8 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ open)
     if (numparams < 1)
         return TJS_E_BADPARAMCOUNT;
     _this->open(param[0]->AsStringNoAddRef());
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ open)
@@ -1784,6 +1863,8 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ clear)
     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
                             /*var. type*/ tTJSNI_AlphaMovie);
     _this->clear();
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ clear)
@@ -1816,6 +1897,8 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ play)
     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
                             /*var. type*/ tTJSNI_AlphaMovie);
     _this->play();
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ play)
@@ -1825,6 +1908,8 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ stop)
     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
                             /*var. type*/ tTJSNI_AlphaMovie);
     _this->stop();
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ stop)
@@ -1836,7 +1921,9 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ setPosition)
 
     if (numparams < 2)
         return TJS_E_BADPARAMCOUNT;
-    _this->setPosition(*param[0], *param[1]);
+    _this->setPosition((tjs_int)*param[0], (tjs_int)*param[1]);
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ setPosition)
@@ -1848,6 +1935,8 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ setNextMovieFile)
     if (numparams < 1)
         return TJS_E_BADPARAMCOUNT;
     _this->setNextMovieFile(param[0]->AsStringNoAddRef());
+    if (result)
+        result->Clear();
     return TJS_S_OK;
 }
 TJS_END_NATIVE_METHOD_DECL(/*func. name*/ setNextMovieFile)
@@ -1865,14 +1954,7 @@ return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
 
-TJS_BEGIN_NATIVE_PROP_SETTER
-{
-    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
-                            /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetNumOfFrame(*param);
-    return TJS_S_OK;
-}
-TJS_END_NATIVE_PROP_SETTER
+TJS_DENY_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_PROP_DECL(numOfFrame)
 //----------------------------------------------------------------------
@@ -1907,7 +1989,7 @@ TJS_BEGIN_NATIVE_PROP_SETTER
 {
     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
                             /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetLoop(*param);
+    _this->SetLoop((tjs_int)*param != 0);
     return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_SETTER
@@ -1926,7 +2008,7 @@ TJS_BEGIN_NATIVE_PROP_SETTER
 {
     TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
                             /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetNextLoop(*param);
+    _this->SetNextLoop((tjs_int)*param != 0);
     return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_SETTER
@@ -1998,14 +2080,7 @@ return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
 
-TJS_BEGIN_NATIVE_PROP_SETTER
-{
-    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
-                            /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetScreenWidth(*param);
-    return TJS_S_OK;
-}
-TJS_END_NATIVE_PROP_SETTER
+TJS_DENY_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_PROP_DECL(screenWidth)
 //----------------------------------------------------------------------
@@ -2017,14 +2092,7 @@ return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
 
-TJS_BEGIN_NATIVE_PROP_SETTER
-{
-    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
-                            /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetScreenHeight(*param);
-    return TJS_S_OK;
-}
-TJS_END_NATIVE_PROP_SETTER
+TJS_DENY_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_PROP_DECL(screenHeight)
 //----------------------------------------------------------------------
@@ -2036,14 +2104,7 @@ return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
 
-TJS_BEGIN_NATIVE_PROP_SETTER
-{
-    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
-                            /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetFPSScale(*param);
-    return TJS_S_OK;
-}
-TJS_END_NATIVE_PROP_SETTER
+TJS_DENY_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_PROP_DECL(FPSScale)
 //----------------------------------------------------------------------
@@ -2055,14 +2116,7 @@ return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
 
-TJS_BEGIN_NATIVE_PROP_SETTER
-{
-    TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
-                            /*var. type*/ tTJSNI_AlphaMovie);
-    _this->SetFPSRate(*param);
-    return TJS_S_OK;
-}
-TJS_END_NATIVE_PROP_SETTER
+TJS_DENY_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_PROP_DECL(FPSRate)
 //----------------------------------------------------------------------

@@ -7,6 +7,7 @@
 
 #include "FreeTypeFontRasterizer.h"
 #include "Platform.h"
+#include "TVPScript.h"
 #include "tjsNativeLayer.h"
 #include "tjsNativeRect.h"
 
@@ -96,18 +97,37 @@ using RgbColor = uint32_t;
         } \
     }
 
+static bool textRenderGetProp(iTJSDispatch2* dict, const tjs_char* name, tTJSVariant& value)
+{
+    if (!dict)
+        return false;
+    return TJS_SUCCEEDED(dict->PropGet(0, name, nullptr, &value, dict)) &&
+           value.Type() != tvtVoid;
+}
+
+static bool textRenderGetProp2(iTJSDispatch2* dict, const tjs_char* name, const tjs_char* alias,
+                               tTJSVariant& value)
+{
+    if (textRenderGetProp(dict, name, value))
+        return true;
+    return alias && textRenderGetProp(dict, alias, value);
+}
+
 struct TextRenderState
 {
     bool bold = false;
     bool italic = false;
     ttstr face = TJS_N("user");
     int fontsize = 24;
+    int bigFontSize = 48;
+    int smallFontSize = 12;
     double fontscale = 1.0;
     RgbColor chColor = 0xffffff;
     int rubySize = 10;
     int rubyOffset = -2;
     bool shadow = true;
     RgbColor shadowColor = 0x000000;
+    RgbColor shadowDiff = 1;
     bool edge = false;
     RgbColor edgeColor = 0x0080ff;
     int lineSpacing = 6;
@@ -131,6 +151,8 @@ struct TextRenderState
         setprop(dict, bold);
         setprop(dict, italic);
         setprop(dict, fontsize);
+        setprop(dict, bigFontSize);
+        setprop(dict, smallFontSize);
         setprop(dict, fontscale);
         setprop(dict, face);
         setprop_t(dict, chColor, static_cast<tjs_int>);
@@ -138,6 +160,7 @@ struct TextRenderState
         setprop(dict, rubyOffset);
         setprop(dict, shadow);
         setprop_t(dict, shadowColor, static_cast<tjs_int>);
+        setprop_t(dict, shadowDiff, static_cast<tjs_int>);
         setprop(dict, edge);
         setprop_t(dict, edgeColor, static_cast<tjs_int>);
         setprop(dict, lineSpacing);
@@ -164,7 +187,15 @@ struct TextRenderState
 
         getprop_t(dict, bold, static_cast<tjs_int>);
         getprop_t(dict, italic, static_cast<tjs_int>);
-        getprop(dict, fontsize);
+        bool hasFontSize = false;
+        {
+            tTJSVariant v;
+            if (textRenderGetProp(dict, TJS_N("fontsize"), v))
+            {
+                fontsize = static_cast<int>(static_cast<tjs_int>(v));
+                hasFontSize = true;
+            }
+        }
         getprop(dict, fontscale);
         getprop_ensure_deref(dict, face, AsStringNoAddRef());
         getprop_t(dict, chColor, static_cast<tjs_int>);
@@ -172,6 +203,32 @@ struct TextRenderState
         getprop(dict, rubyOffset);
         getprop_t(dict, shadow, static_cast<tjs_int>);
         getprop_t(dict, shadowColor, static_cast<tjs_int>);
+        bool hasBigFontSize = false;
+        bool hasSmallFontSize = false;
+        {
+            tTJSVariant v;
+            if (textRenderGetProp2(dict, TJS_N("bigFontSize"), TJS_N("bigfontsize"), v))
+            {
+                bigFontSize = static_cast<int>(static_cast<tjs_int>(v));
+                hasBigFontSize = true;
+            }
+            if (textRenderGetProp2(dict, TJS_N("smallFontSize"), TJS_N("smallfontsize"), v))
+            {
+                smallFontSize = static_cast<int>(static_cast<tjs_int>(v));
+                hasSmallFontSize = true;
+            }
+            if (textRenderGetProp2(dict, TJS_N("shadowDiff"), TJS_N("shadowdiff"), v))
+            {
+                shadowDiff = static_cast<RgbColor>(static_cast<tjs_int>(v));
+            }
+        }
+        if (hasFontSize)
+        {
+            if (!hasBigFontSize)
+                bigFontSize = fontsize;
+            if (!hasSmallFontSize)
+                smallFontSize = fontsize;
+        }
         getprop_t(dict, edge, static_cast<tjs_int>);
         getprop_t(dict, edgeColor, static_cast<tjs_int>);
         getprop(dict, lineSpacing);
@@ -250,6 +307,7 @@ struct CharacterInfo
     RgbColor color = 0xffffff;
     RgbColor edge = 0x00;   //
     RgbColor shadow = 0x00; //
+    int shadowDiff = 1;
 
     ttstr text = TJS_N("");
 
@@ -272,6 +330,7 @@ struct CharacterInfo
         setprop_t(dict, color, static_cast<tjs_int>);
         setprop_opt_t(dict, edge, static_cast<tjs_int>);
         setprop_opt_t(dict, shadow, static_cast<tjs_int>);
+        setprop(dict, shadowDiff);
 
         setprop(dict, text);
 
@@ -302,6 +361,7 @@ struct CharacterInfo
         getprop_t(dict, color, static_cast<tjs_int>);
         getprop_opt_t(dict, edge, static_cast<tjs_int>);
         getprop_opt_t(dict, shadow, static_cast<tjs_int>);
+        getprop(dict, shadowDiff);
 
         getprop_ensure_deref(dict, text, AsStringNoAddRef());
     }
@@ -355,6 +415,8 @@ public:
     bool render(tTJSString text, int autoIndent, int diff, int all, bool _reserved);
     static tjs_error TJS_INTF_METHOD renderCallback(
         tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis);
+    static tjs_error TJS_INTF_METHOD onEvalCallback(
+        tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis);
     void setRenderSize(int width, int height);
     void setDefault(tTJSVariant defaultSettings);
     void setOption(tTJSVariant options);
@@ -364,13 +426,16 @@ public:
 
     void resetFont();
     void resetStyle();
+    void setFont(tTJSVariant fontSettings);
+    void setStyle(tTJSVariant styleSettings);
     tTJSVariant getKeyWait();
     void setKeyWait(tTJSVariant) { throw "no support setKeyWait"; };
     int calcShowCount();
+    double calcLineOffset(tjs_int lineIdx);
 
     // 与 AetherKiri 新版对齐的兼容接口
     void redraw();
-    tTJSVariant renderText(tTJSString text);
+    tTJSVariant renderTextImpl(tTJSString text);
     void setFontScale(double v) { m_state.fontscale = v; }
     tTJSVariant getRect();
 
@@ -413,17 +478,23 @@ public:
     property_accessor(renderText, ttstr, m_state.renderText);
     int get_renderCount() const { return m_state.renderText.length(); }
     void set_renderCount(int v) { throw "avoid to set renderCount"; };
+    int get_renderLines() const;
+    float get_maxScrollOffset() const;
+    float get_maxScrollLine() const;
 
     property_accessor(defaultBold, bool, m_default.bold);
     property_accessor(defaultItalic, bool, m_default.italic);
     property_accessor_string(defaultFace, m_default.face);
     property_accessor(defaultFontSize, int, m_default.fontsize);
+    property_accessor(defaultBigFontSize, int, m_default.bigFontSize);
+    property_accessor(defaultSmallFontSize, int, m_default.smallFontSize);
     property_accessor(defaultFontScale, float, m_default.fontscale);
     property_accessor_cast(defaultChColor, RgbColor, tjs_int, m_default.chColor);
     property_accessor(defaultRubySize, int, m_default.rubySize);
     property_accessor(defaultRubyOffset, int, m_default.rubyOffset);
     property_accessor(defaultShadow, bool, m_default.shadow);
     property_accessor_cast(defaultShadowColor, RgbColor, tjs_int, m_default.shadowColor);
+    property_accessor_cast(defaultShadowDiff, RgbColor, tjs_int, m_default.shadowDiff);
     property_accessor(defaultEdge, bool, m_default.edge);
     property_accessor_cast(defaultEdgeColor, RgbColor, tjs_int, m_default.edgeColor);
     property_accessor(defaultEdgeExtent, int, m_default.edgeExtent);
@@ -474,6 +545,14 @@ private:
     void performLinebreak();
     void flush(bool force = false);
     void updateFont();
+
+    struct LineMetric
+    {
+        int top = 0;
+        int height = 0;
+        int bottom = 0;
+    };
+    std::vector<LineMetric> collectLineMetrics() const;
 
 public:
     // 双语（主/副语言）渲染时，游戏脚本（如 rendermsgwin.tjs）在渲染副
@@ -656,11 +735,13 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                             m_state.edge = flag;
                             break;
                         }
-                        case 'B': // TODO: Big
-                            TVPConsoleLog(TJS_N("TODO big font"));
+                        case 'B': // Big
+                            m_state.fontsize = m_default.bigFontSize;
+                            updateFont();
                             break;
-                        case 'S': // TODO: Small
-                            TVPConsoleLog(TJS_N("TODO small font"));
+                        case 'S': // Small
+                            m_state.fontsize = m_default.smallFontSize;
+                            updateFont();
                             break;
                         case 'r': // Reset
                             resetFont();
@@ -1026,6 +1107,7 @@ void TextRenderBase::pushGraphicalCharacter(ttstr const& graph)
         m_state.chColor,
         (m_state.edge ? m_state.edgeColor : 0),
         (m_state.shadow ? m_state.shadowColor : 0),
+        static_cast<int>(m_state.shadowDiff),
         (ttstr(graph)),
     };
 
@@ -1079,6 +1161,7 @@ void TextRenderBase::pushCharacter(const tjs_char* ch)
         m_state.chColor,
         (m_state.edge ? m_state.edgeColor : 0),
         (m_state.shadow ? m_state.shadowColor : 0),
+        static_cast<int>(m_state.shadowDiff),
         (ttstr(ch, utf8_char_len(ch))),
     };
 
@@ -1376,6 +1459,94 @@ void TextRenderBase::resetStyle()
     m_state = m_default;
 }
 
+void TextRenderBase::setFont(tTJSVariant fontSettings)
+{
+    if (fontSettings.Type() != tvtObject)
+        TJSThrowVariantConvertError(fontSettings, tvtObject);
+    auto* dict = fontSettings.AsObjectNoAddRef();
+    if (!dict)
+        return;
+
+    tTJSVariant v;
+    bool changed = false;
+
+    if (textRenderGetProp(dict, TJS_N("face"), v))
+    {
+        ttstr faceName;
+        if (v.Type() == tvtString)
+            faceName = ttstr(v);
+        else if (v.Type() == tvtVoid)
+            faceName = ttstr();
+        else
+            TJSThrowVariantConvertError(v, tvtString);
+        if (m_state.face != faceName)
+        {
+            m_state.face = faceName;
+            changed = true;
+        }
+    }
+    if (textRenderGetProp(dict, TJS_N("bold"), v))
+    {
+        bool bold = v.operator bool();
+        if (m_state.bold != bold)
+        {
+            m_state.bold = bold;
+            changed = true;
+        }
+    }
+    if (textRenderGetProp(dict, TJS_N("fontsize"), v))
+    {
+        int fontSize = static_cast<int>(v.AsReal());
+        if (m_state.fontsize != fontSize)
+        {
+            m_state.fontsize = fontSize;
+            changed = true;
+        }
+    }
+    if (textRenderGetProp2(dict, TJS_N("rubysize"), TJS_N("rubySize"), v))
+        m_state.rubySize = static_cast<int>(v.AsReal());
+    if (textRenderGetProp2(dict, TJS_N("rubyoffset"), TJS_N("rubyOffset"), v))
+        m_state.rubyOffset = static_cast<int>(v.AsReal());
+    if (textRenderGetProp2(dict, TJS_N("color"), TJS_N("chColor"), v))
+        m_state.chColor = static_cast<RgbColor>(static_cast<tjs_uint32>(v.AsInteger()));
+    if (textRenderGetProp(dict, TJS_N("shadow"), v))
+        m_state.shadow = v.operator bool();
+    if (textRenderGetProp2(dict, TJS_N("shadowcolor"), TJS_N("shadowColor"), v))
+        m_state.shadowColor = static_cast<RgbColor>(static_cast<tjs_uint32>(v.AsInteger()));
+    if (textRenderGetProp2(dict, TJS_N("shadowdiff"), TJS_N("shadowDiff"), v))
+        m_state.shadowDiff = static_cast<RgbColor>(static_cast<tjs_uint32>(v.AsInteger()));
+    if (textRenderGetProp(dict, TJS_N("edge"), v))
+        m_state.edge = v.operator bool();
+    if (textRenderGetProp2(dict, TJS_N("edgecolor"), TJS_N("edgeColor"), v))
+        m_state.edgeColor = static_cast<RgbColor>(static_cast<tjs_uint32>(v.AsInteger()));
+
+    if (changed)
+        updateFont();
+}
+
+void TextRenderBase::setStyle(tTJSVariant styleSettings)
+{
+    if (styleSettings.Type() != tvtObject)
+        TJSThrowVariantConvertError(styleSettings, tvtObject);
+    auto* dict = styleSettings.AsObjectNoAddRef();
+    if (!dict)
+        return;
+
+    tTJSVariant v;
+    if (textRenderGetProp2(dict, TJS_N("linespacing"), TJS_N("lineSpacing"), v))
+        m_state.lineSpacing = static_cast<int>(v.AsReal());
+    if (textRenderGetProp(dict, TJS_N("pitch"), v))
+        m_state.pitch = static_cast<int>(v.AsReal());
+    if (textRenderGetProp2(dict, TJS_N("linesize"), TJS_N("lineSize"), v))
+        m_state.lineSize = static_cast<int>(v.AsReal());
+    else if (textRenderGetProp(dict, TJS_N("fontsize"), v))
+        m_state.lineSize = static_cast<int>(v.AsReal());
+    if (textRenderGetProp(dict, TJS_N("align"), v))
+        m_state.align = static_cast<int>(v.AsInteger());
+    if (textRenderGetProp(dict, TJS_N("valign"), v))
+        m_state.valign = static_cast<int>(v.AsInteger());
+}
+
 tTJSVariant TextRenderBase::getKeyWait()
 {
     iTJSDispatch2* dsp = TJSCreateArrayObject();
@@ -1387,6 +1558,14 @@ tTJSVariant TextRenderBase::getKeyWait()
 int TextRenderBase::calcShowCount()
 {
     return m_characters.size();
+}
+
+double TextRenderBase::calcLineOffset(tjs_int lineIdx)
+{
+    const auto lines = collectLineMetrics();
+    if (lineIdx < 0 || static_cast<size_t>(lineIdx) >= lines.size())
+        return static_cast<double>(m_renderBottom);
+    return static_cast<double>(lines[static_cast<size_t>(lineIdx)].bottom);
 }
 
 tjs_error TJS_INTF_METHOD TextRenderBase::renderCallback(
@@ -1413,12 +1592,27 @@ tjs_error TJS_INTF_METHOD TextRenderBase::renderCallback(
     return TJS_S_OK;
 }
 
+tjs_error TJS_INTF_METHOD TextRenderBase::onEvalCallback(
+    tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis)
+{
+    if (!objthis)
+        return TJS_E_NATIVECLASSCRASH;
+    if (numparams < 1 || !param || !param[0])
+        return TJS_E_BADPARAMCOUNT;
+
+    tTJSVariant value;
+    TVPExecuteExpression(ttstr(*param[0]), objthis, &value);
+    if (result)
+        *result = value;
+    return TJS_S_OK;
+}
+
 void TextRenderBase::redraw()
 {
     done();
 }
 
-tTJSVariant TextRenderBase::renderText(tTJSString text)
+tTJSVariant TextRenderBase::renderTextImpl(tTJSString text)
 {
     clear();
     render(text, 0, 0, 0, false);
@@ -1432,6 +1626,67 @@ tTJSVariant TextRenderBase::getRect()
                                               m_renderRight, m_renderBottom);
     tTJSVariant result(rect, rect);
     rect->Release();
+    return result;
+}
+
+std::vector<TextRenderBase::LineMetric> TextRenderBase::collectLineMetrics() const
+{
+    std::vector<LineMetric> lines;
+    for (const auto& ch : m_characters)
+    {
+        if (lines.empty() || lines.back().top != ch.y)
+        {
+            LineMetric metric;
+            metric.top = ch.y;
+            metric.height = std::max(ch.size, m_state.lineSize);
+            metric.bottom = ch.y + metric.height;
+            lines.push_back(metric);
+        }
+        else
+        {
+            lines.back().height = std::max(lines.back().height,
+                                           std::max(ch.size, m_state.lineSize));
+            lines.back().bottom = std::max(lines.back().bottom, ch.y + lines.back().height);
+        }
+    }
+    return lines;
+}
+
+int TextRenderBase::get_renderLines() const
+{
+    return static_cast<int>(collectLineMetrics().size());
+}
+
+float TextRenderBase::get_maxScrollOffset() const
+{
+    return m_vertical ? static_cast<float>(m_boxWidth - m_renderLeft)
+                      : static_cast<float>(m_boxHeight - m_renderBottom);
+}
+
+float TextRenderBase::get_maxScrollLine() const
+{
+    const auto lines = collectLineMetrics();
+    const int count = static_cast<int>(lines.size());
+    float result = 0.0f;
+    if (count >= 1)
+    {
+        int offset = 0;
+        float remaining = m_vertical ? static_cast<float>(m_boxWidth)
+                                     : static_cast<float>(m_boxHeight);
+        int idx = count - 1;
+        for (;;)
+        {
+            remaining -= static_cast<float>(lines[idx].height);
+            if (remaining < 0.0f)
+                break;
+            --offset;
+            if (count + offset <= 0)
+                return 1.0f;
+            --idx;
+        }
+        if (offset != 0)
+            return static_cast<float>(count + offset);
+    }
     return result;
 }
 
@@ -1809,11 +2064,14 @@ NCB_REGISTER_CLASS(TextRenderBase)
 
     NCB_METHOD(resetFont);
     NCB_METHOD(resetStyle);
+    NCB_METHOD(setFont);
+    NCB_METHOD(setStyle);
+    NCB_METHOD_RAW_CALLBACK(onEval, &TextRenderBase::onEvalCallback, 0);
     NCB_METHOD(getKeyWait);
     NCB_METHOD(calcShowCount);
+    NCB_METHOD(calcLineOffset);
     NCB_METHOD(newline);
     NCB_METHOD(redraw);
-    NCB_METHOD(renderText);
     NCB_METHOD(setFontScale);
     NCB_METHOD(getRect);
     Property(TJS_N("keyWait"), &Class::getKeyWait, &Class::setKeyWait);
@@ -1826,6 +2084,10 @@ NCB_REGISTER_CLASS(TextRenderBase)
     property_delegate(renderBottom);
     NCB_PROPERTY_RO(renderWidth, get_renderWidth);
     NCB_PROPERTY_RO(renderHeight, get_renderHeight);
+    NCB_PROPERTY_RO(renderLines, get_renderLines);
+    NCB_PROPERTY_RO(renderText, get_renderText);
+    NCB_PROPERTY_RO(maxScrollOffset, get_maxScrollOffset);
+    NCB_PROPERTY_RO(maxScrollLine, get_maxScrollLine);
 
     property_delegate(vertical);
     property_delegate(bold);
@@ -1853,12 +2115,15 @@ NCB_REGISTER_CLASS(TextRenderBase)
     property_delegate(defaultItalic);
     property_delegate(defaultFace);
     property_delegate(defaultFontSize);
+    property_delegate(defaultBigFontSize);
+    property_delegate(defaultSmallFontSize);
     property_delegate(defaultFontScale);
     property_delegate(defaultChColor);
     property_delegate(defaultRubySize);
     property_delegate(defaultRubyOffset);
     property_delegate(defaultShadow);
     property_delegate(defaultShadowColor);
+    property_delegate(defaultShadowDiff);
     property_delegate(defaultEdge);
     property_delegate(defaultEdgeColor);
     property_delegate(defaultEdgeExtent);
