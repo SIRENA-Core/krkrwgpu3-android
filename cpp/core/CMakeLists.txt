@@ -38,6 +38,7 @@ set(KRKRSDL_CORE_SRC
 	${KRKRSDL_CORE_PATH}/render/gl/tvpgl.cpp
 	${KRKRSDL_CORE_PATH}/render/ComplexRect.cpp
     ${KRKRSDL_CORE_PATH}/render/DrawDevice.cpp
+    ${KRKRSDL_CORE_PATH}/render/LayerAccessibility.cpp
     ${KRKRSDL_CORE_PATH}/render/LayerBitmap.cpp
     ${KRKRSDL_CORE_PATH}/render/LayerManager.cpp
     ${KRKRSDL_CORE_PATH}/render/LayerTreeOwner.cpp

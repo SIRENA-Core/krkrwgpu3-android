@@ -22,7 +22,11 @@
 #include "tjsDebug.h"
 #include "tjsOctPack.h"
 #include "tjsGlobalStringMap.h"
+#include "tjsHostDebug.h"
+#include <atomic>
+#include <mutex>
 #include <set>
+#include <string>
 
 #ifdef __ANDROID__
 #include "TVPDebug.h"
@@ -39,6 +43,43 @@ static bool isDebuggerPresent()
 
 namespace TJS
 {
+namespace
+{
+std::mutex TJSHostDebugHookMutex;
+std::atomic<TJSHostDebugLineHook> TJSHostDebugHook{nullptr};
+void* TJSHostDebugHookData = nullptr;
+thread_local unsigned TJSHostDebugCallDepth = 0;
+
+class TJSHostDebugExecutionScope
+{
+public:
+    TJSHostDebugExecutionScope() { ++TJSHostDebugCallDepth; }
+    ~TJSHostDebugExecutionScope() { --TJSHostDebugCallDepth; }
+};
+
+bool TJSGetHostDebugLineHook(TJSHostDebugLineHook& hook, void*& userData)
+{
+    hook = TJSHostDebugHook.load(std::memory_order_acquire);
+    if (!hook)
+        return false;
+    std::lock_guard<std::mutex> lock(TJSHostDebugHookMutex);
+    hook = TJSHostDebugHook.load(std::memory_order_relaxed);
+    userData = TJSHostDebugHookData;
+    return hook != nullptr;
+}
+} // namespace
+
+void TJSSetHostDebugLineHook(TJSHostDebugLineHook hook, void* userData)
+{
+    std::lock_guard<std::mutex> lock(TJSHostDebugHookMutex);
+    TJSHostDebugHookData = userData;
+    TJSHostDebugHook.store(hook, std::memory_order_release);
+}
+
+void TJSClearHostDebugLineHook()
+{
+    TJSSetHostDebugLineHook(nullptr, nullptr);
+}
 //---------------------------------------------------------------------------
 // utility functions
 //---------------------------------------------------------------------------
@@ -978,6 +1019,8 @@ tjs_int tTJSInterCodeContext::ExecuteCode(
     try
     {
         tjs_int32* code = codesave = CodeArea + startip;
+        TJSHostDebugExecutionScope hostDebugExecutionScope;
+        tjs_int lastHostDebugLine = -1;
 
         if (TJSStackTracerEnabled())
             TJSStackTracerSetCodePointer(CodeArea, &codesave);
@@ -1011,6 +1054,34 @@ tjs_int tTJSInterCodeContext::ExecuteCode(
             }
 #endif // ENABLE_DEBUGGER
             codesave = code;
+            {
+                TJSHostDebugLineHook hostDebugHook = nullptr;
+                void* hostDebugUserData = nullptr;
+                if (TJSGetHostDebugLineHook(hostDebugHook, hostDebugUserData) && Block &&
+                    Block->GetScript())
+                {
+                    const tjs_int sourcePos =
+                        CodePosToSrcPos(static_cast<tjs_int>(code - CodeArea));
+                    const tjs_int line = Block->SrcPosToLine(sourcePos) + 1;
+                    if (line != lastHostDebugLine)
+                    {
+                        lastHostDebugLine = line;
+                        const tjs_char* sourceName = Block->GetName();
+                        const std::string source =
+                            sourceName ? ttstr(sourceName).AsStdString() : std::string();
+                        const std::string context =
+                            GetShortDescriptionWithClassName().AsStdString();
+                        try
+                        {
+                            hostDebugHook(source.c_str(), static_cast<int>(line), context.c_str(),
+                                          TJSHostDebugCallDepth, hostDebugUserData);
+                        }
+                        catch (...)
+                        {
+                        }
+                    }
+                }
+            }
             switch (*code)
             {
                 case VM_NOP:

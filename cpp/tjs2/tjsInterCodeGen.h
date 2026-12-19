@@ -549,6 +549,33 @@ public:
     tjs_uint GetCodeSize() const { return CodeAreaSize; }
     tjs_uint GetDataSize() const { return DataAreaSize; }
 
+    // A bare function(){} consists solely of Commit's implicit return.
+    bool IsEmptyFunctionExpression() const
+    {
+        return ContextType == ctExprFunction && CodeArea && FuncDeclArgCount == 0 &&
+               DataAreaSize == 0 && CodeAreaSize == 3 && CodeArea[0] == VM_SRV &&
+               CodeArea[1] == TJS_TO_VM_REG_ADDR(0) && CodeArea[2] == VM_RET;
+    }
+    bool IsNoOpFunctionExpression() const
+    {
+        if (IsEmptyFunctionExpression())
+            return true;
+        if (ContextType != ctExprFunction || !CodeArea || FuncDeclArgCount != 1 ||
+            CodeAreaSize < 3)
+            return false;
+        const tjs_int32* ret = CodeArea + CodeAreaSize - 3;
+        if (ret[0] != VM_SRV || ret[1] != TJS_TO_VM_REG_ADDR(0) || ret[2] != VM_RET)
+            return false;
+        if (CodeAreaSize == 3)
+            return DataAreaSize == 0;
+        return CodeAreaSize == 11 && DataAreaSize == 1 && DataArea &&
+               DataArea[0].Type() == tvtString && CodeArea[0] == VM_CONST &&
+               CodeArea[1] == TJS_TO_VM_REG_ADDR(1) &&
+               CodeArea[2] == TJS_TO_VM_REG_ADDR(0) && CodeArea[3] == VM_CEQ &&
+               CodeArea[4] == TJS_TO_VM_REG_ADDR(-3) && CodeArea[5] == CodeArea[1] &&
+               CodeArea[6] == VM_JNF && CodeArea[7] == TJS_TO_VM_CODE_ADDR(2);
+    }
+
     tjs_int CodePosToSrcPos(tjs_int codepos) const;
     tjs_int FindSrcLineStartCodePos(tjs_int codepos) const;
 
