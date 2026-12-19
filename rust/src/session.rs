@@ -639,6 +639,8 @@ mod tests {
         }
     }
 
+    // EngineCallbacks borrows TestCtx through a raw pointer. Keep the returned
+    // Arc bound (even as _ctx) until all callback invocations have completed.
     fn make_session_with_manual(
         manual: Arc<ManualClock>,
     ) -> (Arc<Session>, Arc<TestCtx>, Arc<ManualClock>) {
@@ -863,7 +865,7 @@ mod tests {
 
     #[test]
     fn external_stop_returns_success_when_not_failed() {
-        let (session, _, _) = make_session();
+        let (session, _ctx, _) = make_session();
         session.request_stop();
         assert!(session.stopping());
         assert_eq!(session.tick(), SUCCESS);
@@ -1054,7 +1056,7 @@ mod tests {
 
     #[test]
     fn wait_change_notifications_are_not_lost() {
-        let (session, _, _) = make_session();
+        let (session, ctx, _) = make_session();
         let seen = session.wake_seq();
         let waiter_session = session.clone();
         let waiter = thread::spawn(move || waiter_session.wait_change(seen, 2000));
@@ -1091,12 +1093,13 @@ mod tests {
         session.quit();
         let after_quit = session.wake_seq();
         assert_eq!(after_quit, after_stop + 2);
+        assert_eq!(ctx.destroy_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn stopped_at_uses_injected_clock() {
         let manual = Arc::new(ManualClock::new(123));
-        let (session, _, _) = make_session_with_manual(manual.clone());
+        let (session, _ctx, _) = make_session_with_manual(manual.clone());
         manual.advance(77);
         session.request_stop();
         assert_eq!(session.stopped_at_ns(), 200);
@@ -1107,7 +1110,7 @@ mod tests {
 
     #[test]
     fn owner_check_matches_creating_thread() {
-        let (session, _, _) = make_session();
+        let (session, _ctx, _) = make_session();
         assert!(session.is_owner());
         let worker_session = session.clone();
         let owner = thread::spawn(move || worker_session.is_owner()).join().unwrap();
