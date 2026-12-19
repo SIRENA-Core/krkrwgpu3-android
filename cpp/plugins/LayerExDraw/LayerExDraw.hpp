@@ -947,6 +947,9 @@ public:
     bool redrawRecord();
     bool saveRecord(const tjs_char* filename);
     bool loadRecord(const tjs_char* filename);
+
+    // 按颜色返回像素区域的矩形列表（等价 AetherKiri/GDI+ 版 getColorRegionRects）
+    tTJSVariant getColorRegionRects(tjs_uint32 color);
 };
 
 #endif

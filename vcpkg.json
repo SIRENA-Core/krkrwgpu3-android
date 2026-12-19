@@ -2,6 +2,7 @@
     "dependencies": [
         "oniguruma",
         "zlib",
+        "expat",
         "ffmpeg",
         "libpng",
         "libwebp",

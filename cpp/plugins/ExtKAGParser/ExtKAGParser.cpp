@@ -807,7 +807,14 @@ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
     //	tjs_error er;
 
     // restore LocalVariables
-    LocalVariables.Restore(dic, TJS_N("LocalVariables"));
+    val.Clear();
+    const bool has_ext_local_variables =
+        TJS_SUCCEEDED(dic->PropGet(0, TJS_N("LocalVariables"), NULL, &val, dic)) &&
+        val.Type() == tvtObject && val.AsObjectNoAddRef() != NULL;
+    if (has_ext_local_variables)
+        LocalVariables.Restore(dic, TJS_N("LocalVariables"));
+    else
+        ClearLocalVariables();
 
     // restore ParamMacros
     ParamMacros.Restore(dic, TJS_N("paramMacros"));
@@ -913,11 +920,19 @@ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
                 stack_str = val;
                 RestoreBoolStackFromStr(IfLevelExecutedStack, stack_str);
 
-                dic.PropGet(0, TJS_N("WhileStackDepth"), NULL, &val, NULL);
-                tjs_uint WhileStackDepth = tjs_int(val);
+                val.Clear();
+                tjs_uint WhileStackDepth = 0;
+                if (TJS_SUCCEEDED(
+                        dic.PropGet(0, TJS_N("WhileStackDepth"), NULL, &val, NULL)) &&
+                    val.Type() != tvtVoid)
+                    WhileStackDepth = tjs_int(val);
 
-                dic.PropGet(0, TJS_N("LocalVariablesCount"), NULL, &val, NULL);
-                tjs_int LocalVariablesCount = tjs_int(val);
+                val.Clear();
+                tjs_int LocalVariablesCount = 0;
+                if (TJS_SUCCEEDED(
+                        dic.PropGet(0, TJS_N("LocalVariablesCount"), NULL, &val, NULL)) &&
+                    val.Type() != tvtVoid)
+                    LocalVariablesCount = tjs_int(val);
 
                 CallStack.push_back(tCallStackData(
                     Storage, Label, Offset, OrgLineStr, LineBuffer, Pos, LineBufferUsing,
@@ -942,8 +957,10 @@ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
 
         // restore while stack
         val.Clear();
-        dic->PropGet(0, TJS_N("whileStack"), NULL, &val, dic);
-        if (val.Type() != tvtVoid)
+        const bool has_ext_while_stack =
+            TJS_SUCCEEDED(dic->PropGet(0, TJS_N("whileStack"), NULL, &val, dic)) &&
+            val.Type() == tvtObject && val.AsObjectNoAddRef() != NULL;
+        if (has_ext_while_stack)
         {
             tTJSVariantClosure clo = val.AsObjectClosureNoAddRef();
             tTJSVariant v;
@@ -1000,6 +1017,10 @@ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
                                                      WhileLevelExp, WhileLevelEach));
             }
         }
+        else
+        {
+            ClearWhileStack();
+        }
         val.Clear();
         dic->PropGet(0, TJS_N("WhileLevelExp"), NULL, &val, dic);
         if (val.Type() != tvtVoid)
@@ -1008,6 +1029,34 @@ void tTJSNI_ExtKAGParser::Restore(iTJSDispatch2* dic)
         dic->PropGet(0, TJS_N("WhileLevelEach"), NULL, &val, dic);
         if (val.Type() != tvtVoid)
             WhileLevelEach = (ttstr)val;
+
+        // Aether builds before the dedicated ExtKAGParser plugin stored the
+        // core KAGParser state. That format has neither ExtKAGParser's
+        // per-call while sentinels nor its local-variable frames. Recreate
+        // those internal frames so an existing save can return from an
+        // active [call] without underflowing either stack.
+        if (!has_ext_local_variables && !has_ext_while_stack)
+        {
+            ClearWhileStack();
+            ClearLocalVariables();
+
+            for (std::vector<tCallStackData>::iterator i = CallStack.begin();
+                 i != CallStack.end(); ++i)
+            {
+                WhileStack.push_back(tWhileStackData(
+                    i->Storage, i->Label, i->Offset, i->OrgLineStr, i->LineBuffer,
+                    i->Pos, i->LineBufferUsing, i->ExcludeLevel, i->IfLevel,
+                    TJS_N(""), TJS_N("")));
+                i->WhileStackDepth = WhileStack.size();
+
+                tTJSVariant local = tTJSDic();
+                LocalVariables.Push(local);
+                i->LocalVariablesCount = LocalVariables.GetSize();
+            }
+
+            if (!CallStack.empty())
+                TVPAddLog(TJS_N("ExtKAGParser: migrated legacy core KAGParser save state"));
+        }
 
         // load scenario
         ttstr storage = StorageName, label = CurLabel;

@@ -135,7 +135,7 @@ target_link_libraries(krkrsdl3_macos PRIVATE
     vorbis vorbisfile vorbisenc ogg
     opus opusfile
     webp webpdemux webpdecoder sharpyuv
-    onig plutovg z
+    onig plutovg z expat
     ${COCOA_FRAMEWORK}
     ${METAL_FRAMEWORK}
     ${QUARTZCORE_FRAMEWORK}

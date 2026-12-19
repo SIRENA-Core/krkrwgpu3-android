@@ -1,9 +1,18 @@
 #include "ncbind/ncbind.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <optional>
 
 #include "FreeTypeFontRasterizer.h"
 #include "Platform.h"
+#include "tjsNativeLayer.h"
+#include "tjsNativeRect.h"
+
+#ifndef TJS_INTF_METHOD
+#define TJS_INTF_METHOD
+#endif
 
 #define NCB_MODULE_NAME TJS_N("textrender.dll")
 
@@ -106,6 +115,8 @@ struct TextRenderState
     int lineSize = 0;
     int align = -1;
     int valign = -1;
+    int edgeExtent = 0;
+    int edgeEmphasis = 0;
 
     bool renderOver = false;
     int renderDelay = 1000;
@@ -134,6 +145,8 @@ struct TextRenderState
         setprop(dict, lineSize);
         setprop(dict, align);
         setprop(dict, valign);
+        setprop(dict, edgeExtent);
+        setprop(dict, edgeEmphasis);
 
         auto res = tTJSVariant(dict, dict);
         dict->Release();
@@ -166,6 +179,8 @@ struct TextRenderState
         getprop(dict, lineSize);
         getprop(dict, align);
         getprop(dict, valign);
+        getprop(dict, edgeExtent);
+        getprop(dict, edgeEmphasis);
     }
 
     static TextRenderState from(tTJSVariant t)
@@ -338,6 +353,8 @@ public:
     TextRenderBase();
     virtual ~TextRenderBase();
     bool render(tTJSString text, int autoIndent, int diff, int all, bool _reserved);
+    static tjs_error TJS_INTF_METHOD renderCallback(
+        tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis);
     void setRenderSize(int width, int height);
     void setDefault(tTJSVariant defaultSettings);
     void setOption(tTJSVariant options);
@@ -350,6 +367,12 @@ public:
     tTJSVariant getKeyWait();
     void setKeyWait(tTJSVariant) { throw "no support setKeyWait"; };
     int calcShowCount();
+
+    // 与 AetherKiri 新版对齐的兼容接口
+    void redraw();
+    tTJSVariant renderText(tTJSString text);
+    void setFontScale(double v) { m_state.fontscale = v; }
+    tTJSVariant getRect();
 
     // property accessor
     property_accessor(vertical, bool, m_vertical);
@@ -365,9 +388,15 @@ public:
     property_accessor(shadow, bool, m_state.shadow);
     property_accessor_cast(shadowColor, RgbColor, tjs_int, m_state.shadowColor);
     property_accessor(edge, bool, m_state.edge);
+    property_accessor_cast(edgeColor, RgbColor, tjs_int, m_state.edgeColor);
+    property_accessor(edgeExtent, int, m_state.edgeExtent);
+    property_accessor(edgeEmphasis, int, m_state.edgeEmphasis);
     property_accessor(lineSpacing, int, m_state.lineSpacing);
     property_accessor(pitch, int, m_state.pitch);
     property_accessor(lineSize, int, m_state.lineSize);
+    property_accessor(align, int, m_state.align);
+    property_accessor(valign, int, m_state.valign);
+    property_accessor(timeScale, double, m_timeScale);
 
     property_accessor(renderOver, bool, m_state.renderOver);
     property_accessor(renderDelay, int, m_state.renderDelay);
@@ -379,6 +408,8 @@ public:
     void set_renderTop(int v) { throw "avoid to set set_renderTop"; };
     int get_renderBottom() const { return m_renderBottom; }
     void set_renderBottom(int v) { throw "avoid to set renderBottom"; };
+    int get_renderWidth() const { return m_renderRight - m_renderLeft; }
+    int get_renderHeight() const { return m_renderBottom - m_renderTop; }
     property_accessor(renderText, ttstr, m_state.renderText);
     int get_renderCount() const { return m_state.renderText.length(); }
     void set_renderCount(int v) { throw "avoid to set renderCount"; };
@@ -394,9 +425,13 @@ public:
     property_accessor(defaultShadow, bool, m_default.shadow);
     property_accessor_cast(defaultShadowColor, RgbColor, tjs_int, m_default.shadowColor);
     property_accessor(defaultEdge, bool, m_default.edge);
+    property_accessor_cast(defaultEdgeColor, RgbColor, tjs_int, m_default.edgeColor);
+    property_accessor(defaultEdgeExtent, int, m_default.edgeExtent);
+    property_accessor(defaultEdgeEmphasis, int, m_default.edgeEmphasis);
     property_accessor(defaultLineSpacing, int, m_default.lineSpacing);
     property_accessor(defaultPitch, int, m_default.pitch);
     property_accessor(defaultLineSize, int, m_default.lineSize);
+    property_accessor(defaultAlign, int, m_default.align);
     property_accessor(defaultValign, int, m_default.valign);
 
 private:
@@ -420,6 +455,7 @@ private:
     bool m_isBeginningOfLine = true;
 
     bool m_vertical = false;
+    double m_timeScale = 1.0;
 
     // 需要与主渲染隔离
     FontRasterizer* m_rasterizer = NULL;
@@ -1353,12 +1389,417 @@ int TextRenderBase::calcShowCount()
     return m_characters.size();
 }
 
+tjs_error TJS_INTF_METHOD TextRenderBase::renderCallback(
+    tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis)
+{
+    if (!objthis)
+        return TJS_E_NATIVECLASSCRASH;
+    if (numparams < 1 || !param || !param[0])
+        return TJS_E_BADPARAMCOUNT;
+
+    auto* self = ncbInstanceAdaptor<TextRenderBase>::GetNativeInstance(objthis);
+    if (!self)
+        return TJS_E_NATIVECLASSCRASH;
+
+    const auto intParam = [&](tjs_int index, int fallback) {
+        return index < numparams && param[index] && param[index]->Type() != tvtVoid
+                   ? static_cast<int>(static_cast<tjs_int>(*param[index]))
+                   : fallback;
+    };
+    const bool rendered = self->render(ttstr(*param[0]), intParam(1, 0), intParam(2, 0),
+                                       intParam(3, 0), intParam(4, 0) != 0);
+    if (result)
+        *result = rendered;
+    return TJS_S_OK;
+}
+
+void TextRenderBase::redraw()
+{
+    done();
+}
+
+tTJSVariant TextRenderBase::renderText(tTJSString text)
+{
+    clear();
+    render(text, 0, 0, 0, false);
+    done();
+    return getCharacters(0, 0);
+}
+
+tTJSVariant TextRenderBase::getRect()
+{
+    iTJSDispatch2* rect = TVPCreateRectObject(m_renderLeft, m_renderTop,
+                                              m_renderRight, m_renderBottom);
+    tTJSVariant result(rect, rect);
+    rect->Release();
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Layer.EdgeShadowDrawText / Layer.EdgeShadowDrawTextKinsokuRect
+// 移植自 AetherKiri plugins/textrender.cpp（适配本项目 Layer API：
+// 无 DrawTextVerticalGradient / FontBaseline.h，改用 DrawText 与本地基线夹取）
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using TextColor = uint64_t;
+
+static bool textRenderVariantIsString(const tTJSVariant& value)
+{
+    return value.Type() == tvtString || value.Type() == tvtOctet;
+}
+
+static bool textRenderVariantIsNumeric(const tTJSVariant& value)
+{
+    const tTJSVariantType type = value.Type();
+    return type != tvtVoid && type != tvtString && type != tvtObject;
+}
+
+static TextColor textRenderColorRaw(const tTJSVariant& value, TextColor fallback)
+{
+    if (!textRenderVariantIsNumeric(value))
+        return fallback;
+    return static_cast<TextColor>((tjs_int64)value);
+}
+
+static tjs_uint32 textRenderColor24(const tTJSVariant& value, tjs_uint32 fallback)
+{
+    return static_cast<tjs_uint32>(textRenderColorRaw(value, fallback)) & 0x00ffffff;
+}
+
+static tjs_uint32 textRenderColorBottom24(TextColor color)
+{
+    return static_cast<tjs_uint32>(color) & 0x00ffffff;
+}
+
+static bool textRenderTryObjectProp(iTJSDispatch2* object, const tjs_char* name, tTJSVariant& value)
+{
+    return object &&
+           TJS_SUCCEEDED(object->PropGet(0, name, nullptr, &value, object)) &&
+           value.Type() != tvtVoid;
+}
+
+static bool textRenderTryNumericObjectProp(iTJSDispatch2* object, const tjs_char* name,
+                                           TextColor& value)
+{
+    tTJSVariant prop;
+    if (!textRenderTryObjectProp(object, name, prop) || !textRenderVariantIsNumeric(prop))
+        return false;
+    value = textRenderColorRaw(prop, value);
+    return true;
+}
+
+static bool textRenderTryIntObjectProp(iTJSDispatch2* object, const tjs_char* name, tjs_int& value)
+{
+    tTJSVariant prop;
+    if (!textRenderTryObjectProp(object, name, prop) || !textRenderVariantIsNumeric(prop))
+        return false;
+    value = static_cast<tjs_int>(prop);
+    return true;
+}
+
+static bool textRenderTryIntArg(tjs_int numparams, tTJSVariant** param, tjs_int index,
+                                tjs_int& value)
+{
+    if (index < 0 || index >= numparams || !param || !param[index] ||
+        !textRenderVariantIsNumeric(*param[index]))
+        return false;
+    value = static_cast<tjs_int>(*param[index]);
+    return true;
+}
+
+static tjs_int textRenderFindStringArg(tjs_int numparams, tTJSVariant** param)
+{
+    for (tjs_int i = 0; i < numparams; ++i)
+    {
+        if (param && param[i] && textRenderVariantIsString(*param[i]))
+            return i;
+    }
+    return -1;
+}
+
+static ttstr textRenderVariantToText(const tTJSVariant& value)
+{
+    if (value.Type() == tvtOctet)
+    {
+        auto* octet = value.AsOctetNoAddRef();
+        if (!octet || !octet->GetData())
+            return ttstr();
+        return ttstr(reinterpret_cast<const tjs_char*>(octet->GetData()),
+                     static_cast<int>(octet->GetLength()));
+    }
+    return ttstr(value);
+}
+
+static tTJSNI_BaseLayer* textRenderGetNativeLayer(iTJSDispatch2* obj)
+{
+    if (!obj)
+        return nullptr;
+    tTJSNI_BaseLayer* layer = nullptr;
+    if (TJS_SUCCEEDED(obj->NativeInstanceSupport(
+            TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+            reinterpret_cast<iTJSNativeInstance**>(&layer))))
+    {
+        return layer;
+    }
+    return nullptr;
+}
+
+static tTJSNI_BaseLayer* textRenderFindLayerArg(tjs_int numparams, tTJSVariant** param,
+                                                iTJSDispatch2* objthis)
+{
+    if (auto* layer = textRenderGetNativeLayer(objthis))
+        return layer;
+    for (tjs_int i = 0; i < numparams; ++i)
+    {
+        if (!param || !param[i] || param[i]->Type() != tvtObject)
+            continue;
+        iTJSDispatch2* obj = param[i]->AsObjectNoAddRef();
+        if (auto* layer = textRenderGetNativeLayer(obj))
+            return layer;
+    }
+    return nullptr;
+}
+
+// 与 AetherKiri core/visual/FontBaseline.h 相同语义：仅在显式贴顶的绘制上
+// 把基线向下移，避免大升部字体的墨迹/描边被裁剪丢掉。
+static int clampTextOriginToClipTop(int originY, int glyphTop, int outlineWidth, int clipTop)
+{
+    if (originY != clipTop)
+        return originY;
+    const int inkTop = originY + glyphTop - std::max(0, outlineWidth);
+    return inkTop < clipTop ? originY + (clipTop - inkTop) : originY;
+}
+
+static void textRenderDrawTextWithColor(tTJSNI_BaseLayer* layer, tjs_int x, tjs_int y,
+                                        const tTJSVariant& text, TextColor color, tjs_int opacity)
+{
+    if (opacity <= 0)
+        return;
+    opacity = std::clamp<tjs_int>(opacity, 0, 255);
+    layer->DrawText(x, y, textRenderVariantToText(text), textRenderColorBottom24(color), opacity,
+                    true, 0, 0, 0, 0, 0);
+}
+
+static tjs_error TJS_INTF_METHOD EdgeShadowDrawTextCompat(tTJSVariant* result, tjs_int numparams,
+                                                          tTJSVariant** param,
+                                                          iTJSDispatch2* objthis)
+{
+    if (!objthis || numparams < 3)
+        return TJS_E_BADPARAMCOUNT;
+
+    const tjs_int textIndex = textRenderFindStringArg(numparams, param);
+    if (textIndex < 0)
+        return TJS_E_BADPARAMCOUNT;
+
+    // KAG 的消息辅助函数会传入原始 drawText 回调、目标 layer、x/y/text/color/
+    // opacity/AA，以及独立的阴影与描边设置。
+    if (textIndex == 4 && numparams >= 8 && param[0] && param[0]->Type() == tvtObject &&
+        param[1] && param[1]->Type() == tvtObject)
+    {
+        const auto callback = param[0]->AsObjectClosureNoAddRef();
+        auto* target = param[1]->AsObjectNoAddRef();
+        if (!callback.Object || !target)
+            return TJS_E_INVALIDPARAM;
+        const tjs_int x = *param[2];
+        const tjs_int y = *param[3];
+        const TextColor color = textRenderColorRaw(*param[5], 0xffffff);
+        const tjs_int opacity = std::clamp<tjs_int>(*param[6], 0, 255);
+        const bool antialiased = param[7]->Type() == tvtVoid || param[7]->operator bool();
+        auto draw = [&](tjs_int dx, tjs_int dy, tjs_uint32 ink, tjs_int opa, tjs_int emphasis = 0,
+                        tjs_uint32 edge = 0, tjs_int width = 0) -> tjs_error {
+            tTJSVariant values[] = { dx,
+                                     dy,
+                                     *param[4],
+                                     static_cast<tjs_int64>(ink),
+                                     opa,
+                                     antialiased,
+                                     emphasis,
+                                     static_cast<tjs_int64>(edge),
+                                     width,
+                                     0,
+                                     0 };
+            tTJSVariant* args[11];
+            for (int i = 0; i < 11; ++i)
+                args[i] = &values[i];
+            return callback.FuncCall(0, nullptr, nullptr, nullptr, 11, args, target);
+        };
+        tjs_error status = TJS_S_OK;
+        if (numparams >= 13 && param[8]->operator bool())
+        {
+            const tjs_int width = *param[10];
+            const tjs_uint32 shadow = textRenderColor24(*param[9], 0);
+            status = draw(x + static_cast<tjs_int>(*param[11]), y + static_cast<tjs_int>(*param[12]),
+                          shadow, 255, width > 0 ? 255 * width : 0, shadow, width);
+            if (TJS_FAILED(status))
+                return status;
+        }
+        if (numparams >= 17 && param[13]->operator bool())
+        {
+            const tjs_uint32 edge = textRenderColor24(*param[14], 0);
+            status = draw(x, y, edge, 255, *param[15], edge, *param[16]);
+            if (TJS_FAILED(status))
+                return status;
+        }
+        if (opacity > 0)
+        {
+            status = draw(x, y, textRenderColorBottom24(color), opacity);
+        }
+        if (result)
+            *result = TJS_SUCCEEDED(status);
+        return status;
+    }
+
+    tTJSNI_BaseLayer* layer = textRenderFindLayerArg(numparams, param, objthis);
+    if (!layer)
+    {
+        if (result)
+            *result = true;
+        return TJS_S_OK;
+    }
+
+    tjs_int x = 0;
+    tjs_int y = 0;
+    bool haveX = false;
+    bool haveY = false;
+    for (tjs_int i = 0; i < textIndex; ++i)
+    {
+        tjs_int value = 0;
+        if (!textRenderTryIntArg(numparams, param, i, value))
+            continue;
+        if (!haveX)
+        {
+            x = value;
+            haveX = true;
+        }
+        else if (!haveY)
+        {
+            y = value;
+            haveY = true;
+            break;
+        }
+    }
+
+    const tjs_int colorIndex = textIndex + 1;
+    const bool isNameLayerTextCall = numparams == 5 && textIndex == 2;
+    TextColor color = 0xffffff;
+    if (colorIndex < numparams && param[colorIndex] &&
+        textRenderVariantIsNumeric(*param[colorIndex]))
+    {
+        color = textRenderColorRaw(*param[colorIndex], color);
+    }
+    tjs_int textOpacity = 255;
+    textRenderTryIntArg(numparams, param, colorIndex + 1, textOpacity);
+    textOpacity = std::clamp<tjs_int>(textOpacity, 0, 255);
+
+    TextColor edgeColor = 0xffffff;
+    tjs_int edgeWidth = 0;
+    if (numparams >= 15 && param[14] && textRenderVariantIsNumeric(*param[14]))
+    {
+        edgeColor = textRenderColorRaw(*param[14], 0xffffff);
+        tjs_int edgeX = 0;
+        tjs_int edgeY = 0;
+        if (textRenderTryIntArg(numparams, param, 11, edgeX) &&
+            textRenderTryIntArg(numparams, param, 12, edgeY))
+        {
+            edgeWidth = std::max(edgeX, edgeY);
+        }
+    }
+    else
+    {
+        for (tjs_int i = numparams - 1; i > colorIndex; --i)
+        {
+            if (!param[i] || !textRenderVariantIsNumeric(*param[i]))
+                continue;
+            const TextColor candidate = textRenderColorRaw(*param[i], 0);
+            if (candidate > 0xff)
+            {
+                edgeColor = candidate;
+                break;
+            }
+        }
+    }
+    for (tjs_int i = 0; i < numparams; ++i)
+    {
+        if (!param || !param[i] || param[i]->Type() != tvtObject)
+            continue;
+        iTJSDispatch2* object = param[i]->AsObjectNoAddRef();
+        if (i > textIndex)
+        {
+            if (isNameLayerTextCall)
+            {
+                textRenderTryNumericObjectProp(object, TJS_N("color"), edgeColor);
+                textRenderTryNumericObjectProp(object, TJS_N("nameLayerDefaultColor"), edgeColor);
+            }
+            else
+            {
+                textRenderTryNumericObjectProp(object, TJS_N("color"), color);
+                textRenderTryNumericObjectProp(object, TJS_N("chColor"), color);
+                textRenderTryNumericObjectProp(object, TJS_N("fontColor"), color);
+                textRenderTryNumericObjectProp(object, TJS_N("textColor"), color);
+            }
+        }
+        TextColor objectEdgeColor = edgeColor;
+        if (textRenderTryNumericObjectProp(object, TJS_N("edgeColor"), objectEdgeColor))
+            edgeColor = objectEdgeColor;
+        textRenderTryIntObjectProp(object, TJS_N("edgeExtent"), edgeWidth);
+        textRenderTryIntObjectProp(object, TJS_N("edgeWidth"), edgeWidth);
+    }
+    edgeWidth = std::clamp<tjs_int>(edgeWidth, 0, 12);
+
+    // 柚子社类五参数名字渲染在贴顶透明图层上用 y=0 绘制，大升部字体可能
+    // 产生负的墨迹顶部，导致描边被裁剪；仅对该兼容绘制做下移。
+    tTVPRect glyphBounds;
+    if (isNameLayerTextCall)
+    {
+        try
+        {
+            layer->GetFontGlyphDrawRect(textRenderVariantToText(*param[textIndex]), glyphBounds);
+            y = clampTextOriginToClipTop(y, glyphBounds.top, edgeWidth, layer->GetClipTop());
+        }
+        catch (...)
+        {
+        }
+    }
+
+    try
+    {
+        const ttstr text = textRenderVariantToText(*param[textIndex]);
+        for (tjs_int dy = -edgeWidth; dy <= edgeWidth; ++dy)
+        {
+            for (tjs_int dx = -edgeWidth; dx <= edgeWidth; ++dx)
+            {
+                if (dx == 0 && dy == 0)
+                    continue;
+                if (dx * dx + dy * dy > edgeWidth * edgeWidth + 1)
+                    continue;
+                layer->DrawText(x + dx, y + dy, text, textRenderColorBottom24(edgeColor), 255, true,
+                                0, 0, 0, 0, 0);
+            }
+        }
+        textRenderDrawTextWithColor(layer, x, y, *param[textIndex], color, textOpacity);
+    }
+    catch (...)
+    {
+        if (result)
+            *result = false;
+        return TJS_S_OK;
+    }
+
+    if (result)
+        *result = true;
+    return TJS_S_OK;
+}
+
+} // namespace
+
 // register the class
 NCB_REGISTER_CLASS(TextRenderBase)
 {
     Constructor();
 
-    NCB_METHOD(render);
+    NCB_METHOD_RAW_CALLBACK(render, &TextRenderBase::renderCallback, 0);
     NCB_METHOD(setRenderSize);
     NCB_METHOD(setDefault);
     NCB_METHOD(setOption);
@@ -1371,15 +1812,20 @@ NCB_REGISTER_CLASS(TextRenderBase)
     NCB_METHOD(getKeyWait);
     NCB_METHOD(calcShowCount);
     NCB_METHOD(newline);
+    NCB_METHOD(redraw);
+    NCB_METHOD(renderText);
+    NCB_METHOD(setFontScale);
+    NCB_METHOD(getRect);
     Property(TJS_N("keyWait"), &Class::getKeyWait, &Class::setKeyWait);
     property_delegate(renderCount);
     property_delegate(renderOver);
     property_delegate(renderDelay);
-    property_delegate(renderText);
     property_delegate(renderLeft);
     property_delegate(renderRight);
     property_delegate(renderTop);
     property_delegate(renderBottom);
+    NCB_PROPERTY_RO(renderWidth, get_renderWidth);
+    NCB_PROPERTY_RO(renderHeight, get_renderHeight);
 
     property_delegate(vertical);
     property_delegate(bold);
@@ -1391,10 +1837,17 @@ NCB_REGISTER_CLASS(TextRenderBase)
     property_delegate(rubySize);
     property_delegate(rubyOffset);
     property_delegate(shadow);
+    property_delegate(shadowColor);
     property_delegate(edge);
+    property_delegate(edgeColor);
+    property_delegate(edgeExtent);
+    property_delegate(edgeEmphasis);
     property_delegate(lineSpacing);
     property_delegate(pitch);
     property_delegate(lineSize);
+    property_delegate(align);
+    property_delegate(valign);
+    property_delegate(timeScale);
 
     property_delegate(defaultBold);
     property_delegate(defaultItalic);
@@ -1405,9 +1858,17 @@ NCB_REGISTER_CLASS(TextRenderBase)
     property_delegate(defaultRubySize);
     property_delegate(defaultRubyOffset);
     property_delegate(defaultShadow);
+    property_delegate(defaultShadowColor);
     property_delegate(defaultEdge);
+    property_delegate(defaultEdgeColor);
+    property_delegate(defaultEdgeExtent);
+    property_delegate(defaultEdgeEmphasis);
     property_delegate(defaultLineSpacing);
     property_delegate(defaultPitch);
     property_delegate(defaultLineSize);
+    property_delegate(defaultAlign);
     property_delegate(defaultValign);
 };
+
+NCB_ATTACH_FUNCTION(EdgeShadowDrawText, Layer, EdgeShadowDrawTextCompat);
+NCB_ATTACH_FUNCTION(EdgeShadowDrawTextKinsokuRect, Layer, EdgeShadowDrawTextCompat);

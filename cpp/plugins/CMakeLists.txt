@@ -6,6 +6,7 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/AlphaMovie.cpp
     ${KRKRSDL_PLUGINS_PATH}/csvParser.cpp
     ${KRKRSDL_PLUGINS_PATH}/compatSystemPlugins.cpp
+    ${KRKRSDL_PLUGINS_PATH}/compatLegacyPlugins.cpp
     ${KRKRSDL_PLUGINS_PATH}/base64.cpp
     ${KRKRSDL_PLUGINS_PATH}/binaryStream.cpp
     ${KRKRSDL_PLUGINS_PATH}/encode.cpp
@@ -15,6 +16,12 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/dirlist.cpp
     ${KRKRSDL_PLUGINS_PATH}/clipboardEx.cpp
     ${KRKRSDL_PLUGINS_PATH}/menuExt.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/LexicalAnalyzer.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/MDKMessages.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/MDKParser.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/Parser.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/ReservedWord.cpp
+    ${KRKRSDL_PLUGINS_PATH}/mdkparser/plugin.cpp
     ${KRKRSDL_PLUGINS_PATH}/qrcode.cpp
     ${KRKRSDL_PLUGINS_PATH}/qrcode/QR_Encode.cpp
     ${KRKRSDL_PLUGINS_PATH}/layerExLongExposure.cpp
@@ -90,6 +97,7 @@ set(KRKRSDL_PLUGINS_SRC
 	${KRKRSDL_PLUGINS_PATH}/sqlite3/sqlite3.cpp
 	${KRKRSDL_PLUGINS_PATH}/sqlite3/xp3_vfs.cpp
     ${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/kirikiroid2.cpp
+    ${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/kirikiroid2Streams.cpp
     ${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/minizip/unzip.c
 	${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/minizip/ioapi.cpp
     ${KRKRSDL_PLUGINS_PATH}/Kirikiroid2/TARArchive.cpp

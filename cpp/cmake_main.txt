@@ -87,6 +87,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE WebP::webp WebP::webpdecoder WebP:
 find_package(oniguruma CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE oniguruma::onig)
 
+find_package(expat CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE expat::expat)
+
 find_package(Opus CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE Opus::opus)
 

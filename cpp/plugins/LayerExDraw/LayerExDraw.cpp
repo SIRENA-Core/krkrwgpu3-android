@@ -8,6 +8,8 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <map>
+#include <utility>
 
 #define NCB_MODULE_NAME TJS_N("layerExDraw.dll")
 
@@ -2082,6 +2084,84 @@ bool LayerExDraw::loadRecord(const tjs_char* filename)
     return false; // TODO
 }
 
+// 按颜色返回像素区域的矩形列表（每项为 [x, y, width, height] 数组）。
+// 等价 AetherKiri GDI+ 版 getColorRegionRects：逐行找同色像素段，再把相邻行
+// 列范围一致的段纵向合并为矩形（对应 GDI+ Region 扫描的条带合并结果）。
+tTJSVariant LayerExDraw::getColorRegionRects(tjs_uint32 color)
+{
+    iTJSDispatch2* array = TJSCreateArrayObject();
+    if (buffer && width > 0 && height > 0 && pitch > 0)
+    {
+        struct PixelRect
+        {
+            tjs_int x, y, w, h;
+        };
+        std::vector<PixelRect> rects;
+        std::map<std::pair<tjs_int, tjs_int>, PixelRect> active;
+        for (tjs_int y = 0; y < height; ++y)
+        {
+            const tjs_uint32* row =
+                reinterpret_cast<const tjs_uint32*>(buffer + static_cast<size_t>(y) * pitch);
+            std::map<std::pair<tjs_int, tjs_int>, PixelRect> next;
+            tjs_int x = 0;
+            while (x < width)
+            {
+                if (row[x] != color)
+                {
+                    ++x;
+                    continue;
+                }
+                const tjs_int x0 = x;
+                while (++x < width && row[x] == color)
+                {
+                }
+                const std::pair<tjs_int, tjs_int> key(x0, x - x0);
+                auto it = active.find(key);
+                if (it != active.end())
+                {
+                    it->second.h += 1;
+                    next.emplace(key, it->second);
+                    active.erase(it);
+                }
+                else
+                {
+                    next.emplace(key, PixelRect{ x0, y, x - x0, 1 });
+                }
+            }
+            for (const auto& entry : active)
+                rects.push_back(entry.second);
+            active.swap(next);
+        }
+        for (const auto& entry : active)
+            rects.push_back(entry.second);
+        std::sort(rects.begin(), rects.end(),
+                  [](const PixelRect& a, const PixelRect& b)
+                  {
+                      return a.y != b.y ? a.y < b.y : a.x < b.x;
+                  });
+
+        for (size_t i = 0; i < rects.size(); ++i)
+        {
+            const PixelRect& r = rects[i];
+            iTJSDispatch2* rarray = TJSCreateArrayObject();
+            tTJSVariant vx(static_cast<tjs_int>(r.x));
+            tTJSVariant vy(static_cast<tjs_int>(r.y));
+            tTJSVariant vw(static_cast<tjs_int>(r.w));
+            tTJSVariant vh(static_cast<tjs_int>(r.h));
+            rarray->PropSetByNum(TJS_MEMBERENSURE, 0, &vx, rarray);
+            rarray->PropSetByNum(TJS_MEMBERENSURE, 1, &vy, rarray);
+            rarray->PropSetByNum(TJS_MEMBERENSURE, 2, &vw, rarray);
+            rarray->PropSetByNum(TJS_MEMBERENSURE, 3, &vh, rarray);
+            tTJSVariant rectVar(rarray, rarray);
+            rarray->Release();
+            array->PropSetByNum(TJS_MEMBERENSURE, static_cast<tjs_int>(i), &rectVar, array);
+        }
+    }
+    tTJSVariant ret(array, array);
+    array->Release();
+    return ret;
+}
+
 // ============================================================
 // NCB Registration
 // ============================================================
@@ -2845,6 +2925,8 @@ NCB_ATTACH_CLASS_WITH_HOOK(LayerExDraw, Layer)
     NCB_METHOD(redrawRecord);
     NCB_METHOD(saveRecord);
     NCB_METHOD(loadRecord);
+
+    NCB_METHOD(getColorRegionRects);
 }
 
 NCB_PRE_REGIST_CALLBACK(initGdiPlus);
