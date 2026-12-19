@@ -60,8 +60,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE PNG::PNG)
 find_package(Freetype REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE Freetype::Freetype) # since CMake 3.10
 
-find_package(glad CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE glad::glad)
+if(KR_ENABLE_GL_RENDERER)
+    find_package(glad CONFIG REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE glad::glad)
+endif()
 
 find_package(glm CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE glm::glm-header-only)
@@ -107,8 +109,10 @@ endif()
 find_package(plutovg CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE plutovg::plutovg)
 
-# egl
-target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)
+# egl/GLES renderer: legacy A/B Android builds only.
+if(KR_ENABLE_GL_RENDERER)
+    target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)
+endif()
 # System video player (MediaCodec)
 target_link_libraries(${PROJECT_NAME} PRIVATE android mediandk)
 # Android logcat (__android_log_print)

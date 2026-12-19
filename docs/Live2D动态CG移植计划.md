@@ -20,7 +20,7 @@
 | 2 | 游戏目录存在 `live2d.xp3`（440MB），自带 PC 插件 `krkrlive2d.dll`(1.7MB)、`krkrgles.dll`、`libGLESv2.dll` 等 | 设备 `/storage/emulated/0/galgame/yanyun6krkr/`（adb 实查） |
 | 3 | 游戏脚本 `AffineSourceLive2D.tjs` 字符串表：`Live2DModel`、`Live2DDevice`、`Live2DAdaptor`、`createModel`、`device.render`、`drawAffineGLES`、`getExpressionCount`、`getMotionGroupCount`、`setParameterValue`、`progress` 等全套 Live2D API | 设备 savedata 的 TJS 字节码转储（UTF-16 字符串表） |
 | 4 | 脚本 `d_057_live2d.tjs` 字符串表：`Plugins.link("krkrlive2d.dll")` | 同上 |
-| 5 | 本工程 `krkrgles.dll` 为空壳注册（`REGISTER_EMPTY_PLUGIN(krkrgles)`，注释"见移植计划 Phase 6"）；`krkrlive2d.dll` **完全未注册** | [dummyPluginStubs.cpp#L69-L71](../../cpp/plugins/dummyPluginStubs.cpp) |
+| 5 | 本工程 `krkrgles.dll` 为空壳注册（`REGISTER_EMPTY_PLUGIN(krkrgles)`，注释"见移植计划 Phase 6"）；`krkrlive2d.dll` **完全未注册** | [dummyPluginStubs.cpp](../cpp/plugins/dummyPluginStubs.cpp) |
 | 6 | 上游 krkrsdl3 / RinneMobile / 本工程均无任何 Live2D 实现（`grep live2d` 无命中） | 代码库全量检索 |
 | 7 | **PC 版 `krkrlive2d.dll` 链接 Cubism 4 Core**（`csmGetMocVersion`、`csmHasMocConsistency`、`csmReviveMocInPlace`、`MOC3` 等字符串）→ 游戏模型为 **.moc3 / Cubism 3/4**，非老式 v2 `.moc` | DLL 字符串分析（从设备 pull 后 `strings`） |
 | 8 | `krkrgles.dll` 注册类：`GLESAdaptor`（ncbind） | 同上 |
@@ -55,7 +55,7 @@
 
 1. **模型是 Cubism 4（.moc3），已实测坐实**：PC 插件链接 `csm`（Cubism Core）运行库；`live2d.xp3` 抽样文件魔数为 `MOC3`（版本 4），动画为 `.motion3.json`（Cubism 4 JSON 格式），无任何 v2（`.moc/.mtn/.exp`）资产。→ **Cubism Core 4 与 CubismNativeFramework 官方免费提供，含 Android arm64 预编译库，无需自行解析 moc 二进制**。
 2. **贴图以 KTX1 打包（4096²）**：`.l2d` = zip（KTX 贴图 + .moc3 + model3.json + motion3.json）。渲染前需做 KTX1 解析/上传（GL 压缩格式直传或解码），并注意 4096² 的显存/内存占用。
-3. **渲染本质 = 带纹理网格**：Cubism 模型由若干 drawable（顶点/UV/索引 + part 透明度 + multiply color）构成，与我们 GL 后端已有的 **`DrawMesh`**（emote 播放器同款管线，[TVPCompositor.cpp#L1380](../../cpp/core/render/TVPCompositor.cpp)）高度契合，无需新渲染器。
+3. **渲染本质 = 带纹理网格**：Cubism 模型由若干 drawable（顶点/UV/索引 + part 透明度 + multiply color）构成，与我们 GL 后端已有的 **`DrawMesh`**（emote 播放器同款管线，[TVPCompositor.cpp](../cpp/core/render/TVPCompositor.cpp)）高度契合，无需新渲染器。
 4. **TJS 绑定面已知**：AetherKiri 提供了与我们 ncbind 完全同构的 `krkrlive2d_stub.cpp`（Live2DModel/Live2DDevice/Live2DMatrix 的全部方法签名）与 `krkrgles.cpp`（GLESModule/GLESAdaptor/OGLDrawDevice），且本工程与 PC 版 DLL 的 ncb 符号（`ncbInstanceAdaptor@VLive2DModel@@` 等）一一对应——类方法清单 = PC DLL 的 RTTI 字符串表可直接核对。
 5. **风险主要在动画/集成细节，不在格式解析**：格式解析交给官方 Core，我们只做：.l2d 容器解包、模型加载、参数驱动、KTX 贴图上传、**把 Core 输出的 drawable 网格喂给 DrawMesh**、以及 KAG 图层交互。
 

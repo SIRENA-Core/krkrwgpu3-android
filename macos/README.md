@@ -12,8 +12,8 @@ Rust 会话/调度器与 C++ TVP/TJS2/KAG 核心与 Android 版本共用。macOS
 需要 Xcode Command Line Tools（本机 Xcode 27.0 / SDK 27.0）、Rust 1.96.0 与
 Homebrew 依赖：`ffmpeg`、`freetype`、`libpng`、`jpeg-turbo`、`libvorbis`、
 `opusfile`、`webp`、`oniguruma`、`plutovg`、`glm`。链接 Cocoa/Metal/QuartzCore/
-OpenGL/AudioToolbox/CoreAudio/CoreGraphics/ImageIO/CoreVideo/Foundation/IOKit，
-不链接任何窗口或音频第三方运行库。`macos_platform.mm` 以 ARC 编译。
+AudioToolbox/CoreAudio/CoreGraphics/ImageIO/CoreVideo/Foundation/IOKit，
+不链接 SDL3、OpenGL 或任何窗口/音频第三方运行库。`macos_platform.mm` 以 ARC 编译。
 
 ```sh
 cmake -S . -B ../../krsdl3-build/S9/macos -DCMAKE_BUILD_TYPE=Release

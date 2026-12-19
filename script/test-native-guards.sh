@@ -187,4 +187,40 @@ rm -f "$dir/libkrkrsdl3.so"
 ln -s "$(cd "$dist" && pwd)/libkrkrsdl3.so" "$dir/libkrkrsdl3.so"
 reject_case symlink "$dir"
 
+# 8. Stale EGL/GLES NEEDED entries must be rejected.
+dir="$tmp/gl-needed"
+cp -R "$dist" "$dir"
+ndk_bin=""
+for ((i=0; i<${#dist_args[@]}; i++)); do
+  arg=${dist_args[$i]}
+  if [[ "$arg" == --bin ]]; then
+    ndk_bin=${dist_args[$((i + 1))]}
+  elif [[ "$arg" == --bin=* ]]; then
+    ndk_bin=${arg#--bin=}
+  fi
+done
+compiler=""
+for candidate in \
+  "${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/"*/bin/aarch64-linux-android28-clang \
+  "${ndk_bin:+$ndk_bin/aarch64-linux-android28-clang}"; do
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    compiler=$candidate
+    break
+  fi
+done
+if [[ -z "$compiler" ]]; then
+  echo "SKIP gl-needed: aarch64-linux-android28-clang not found"
+else
+  cat > "$tmp/gl_probe.c" <<'C'
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+void kr_gl_guard_probe(void) { (void)eglGetDisplay(EGL_DEFAULT_DISPLAY); glClear(0); }
+C
+  "$compiler" -shared -fPIC -O2 -Wl,-soname,libkrkrsdl3.so \
+    -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 \
+    "$tmp/gl_probe.c" -lEGL -lGLESv3 -o "$dir/libkrkrsdl3.so"
+  write_sums "$dir"
+  reject_case gl-needed "$dir"
+fi
+
 echo "native package guard checks passed"

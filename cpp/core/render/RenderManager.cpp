@@ -12,9 +12,7 @@
 #include "TVPSettings.h"
 #include "TVPDebug.h"
 
-#ifdef _KRKRSDL3_GL
-#include "glad/glad.h"
-#else
+#if defined(KR_ENABLE_GL_RENDERER)
 #include <GLES3/gl3.h>
 #endif
 
@@ -4989,6 +4987,7 @@ public:
 // actually asks for the pixels; unsupported operations use the inherited
 // software implementation and synchronize automatically.
 //---------------------------------------------------------------------------
+#if defined(KR_ENABLE_GL_RENDERER)
 class tTVPGLTexture2D : public iTVPTexture2D
 {
     TVPTextureFormat::e Format;
@@ -5553,6 +5552,7 @@ static iTVPRenderManager* TVPGetOpenGLRenderManager()
 {
     return new tTVPOpenGLRenderManager();
 }
+#endif
 
 static std::map<ttstr, std::pair<iTVPRenderManager* (*)(), iTVPRenderManager*>>*
     _RenderManagerFactory;
@@ -5628,6 +5628,7 @@ public:
     }
 } __tTVPSoftwareRenderManagerAutoReigster_instance;
 
+#if defined(KR_ENABLE_GL_RENDERER)
 static class __tTVPOpenGLRenderManagerAutoRegister
 {
 public:
@@ -5636,3 +5637,4 @@ public:
         TVPRegisterRenderManager("opengl", TVPGetOpenGLRenderManager);
     }
 } __tTVPOpenGLRenderManagerAutoRegister_instance;
+#endif

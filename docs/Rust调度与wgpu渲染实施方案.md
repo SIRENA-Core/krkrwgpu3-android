@@ -1,5 +1,7 @@
 # Rust 调度、跨平台 wgpu 渲染与 SDL3 退出方案（Android 首站）
 
+> 历史快照：本文记录当时的实施方案与路径；其中 `Platform.cpp`、`KRKRCall.java`、`sdl3_dialog.cpp`、`tyn-runtime.yml` 等文件已删除或迁移，当前交付路线见 [README](../README.md) 与 [原生单库发布与运行时收尾清单](原生单库发布与运行时收尾清单.md)。
+
 **状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。宿主渲染契约已收窄为 wgpu（arm64 wgpu 构建默认，启动失败回退 software）与 software，SDK AAR 接入 wgpu 与 Java 自动绑定，旧 GL 参数与未知值只记警告并落到默认，SDL_GPU Vulkan 仅保留为内部实验构建。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。对宿主只提供 wgpu 与 software 两个渲染入口：arm64 wgpu 构建默认 wgpu、启动失败回退 software，其他构建仅 software；早期 GLES 默认选择与旧 GL/未知参数不再对宿主开放，仅 `KR_ENABLE_VULKAN` 内部实验构建保留既有 GLES/Vulkan 对照。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
@@ -66,7 +68,7 @@ R6A 可立即实施。R6B、R6C 仍按瓶颈决定，不要求把 CPU 图层重�
 
 **依赖清单**　[环境清单](../cpp/environ/CMakeLists.txt)实际编入 SDL 文件、线程、工具、对话框、
 音频、入口与会话，另有 Unix 文件适配。`sdl3_input.cpp` 未列入 Android 构建。
-[平台层](../cpp/environ/Platform.cpp)读取 SDL CPU 信息，[Android 适配](../cpp/environ/android/android_core.cpp)
+`Platform.cpp`（已移除）读取 SDL CPU 信息，[Android 适配](../cpp/environ/android/android_core.cpp)
 通过 SDL 获得 JNIEnv，[链接清单](../cpp/cmake_main.txt)依赖 SDL3 和 SDL3_ttf。
 [合成器](../cpp/core/render/TVPCompositor.cpp)的软件网格可复用，软件窗口纹理与 SDL 呈现器需分离。
 每轮按源清单及产物重核，文件名包含 sdl3 不能作为依赖判据。
@@ -111,7 +113,7 @@ SDLThread 驱动唯一主循环。C++ 持有脚本、插件和图层对象。R2 
 | --- | --- | --- |
 | [System.exit](../cpp/core/script/tjsNativeSystem.cpp#L65) | 保留 `TVPStartupSuccess` 守卫。生效后同步终止，不得让后续脚本继续执行 | 用退出后的哨兵写入检查。未验证安全退栈前保留现有同步终止路径 |
 | [System.terminate 与关窗](../cpp/core/main/TVPSystem.cpp#L1418) | [terminate 和 exit](../cpp/core/script/tjsNativeSystem.cpp#L49) 都检查 `TVPStartupSuccess`。保留 terminate 的异步退出和退出码，关窗另受 `TVPTerminateOnWindowClose` 控制 | 在启动脚本内及启动完成后的定时器中分别调用。后者覆盖后台、重试、模态窗口。[Run](../cpp/core/main/TVPApplication.cpp#L170) 可直接进入进程退出 |
-| 脚本异常、输出失败、紧急终止 | 分开记录静默中止、可重试错误和致命错误。保留 [紧急退出](../cpp/environ/Platform.cpp#L14) 对全局析构竞态的规避 | 不依赖 Rust Drop、Java finally 或异步通知必达。另测进程退出后重开 |
+| 脚本异常、输出失败、紧急终止 | 分开记录静默中止、可重试错误和致命错误。保留原 `Platform.cpp`（已移除）的紧急退出对全局析构竞态的规避 | 不依赖 Rust Drop、Java finally 或异步通知必达。另测进程退出后重开 |
 
 可正常返回的路径在最外层统一清理。停止接收任务、取消等待、停止资源生产者，在后端有效时释放插件、图层与纹理，再释放呈现器、上下文、窗口及 SDL。按已完成的初始化步骤逆序清理。核对 [OnExit](../cpp/core/main/TVPApplication.cpp#L262) 和 [SDL_AppQuit](../cpp/environ/sdl3/EngineSession.cpp) 的职责。[TVPSystemUninit](../cpp/core/main/TVPSystem.cpp#L354) 的标志会复位，须另设会话级清理守卫。记录退出期限与超时后行为，覆盖 SDK [等待 SDLThread 最多 1000 ms](../android/sdk/java/org/libsdl3/app/SDLActivity.java#L703) 后仍调用 nativeQuit 的场景。
 
@@ -129,9 +131,9 @@ R2、R3 先保持以下行为，并记录各轮 `Run`、消息、定时器和呈
 | 现有等待点 | 改造要求 |
 | --- | --- |
 | [菜单 JNI 与递归循环](../cpp/environ/android/android_core.cpp#L193) | 由会话 ID、菜单请求 ID、条目 ID 替代 JNI 读取全局菜单和事件携带裸指针。仅 SDLThread 解析有效对象。QUIT 向外传播，避免其他事件反复入队。测试子菜单、迟到点击与重复关闭 |
-| [输入框](../android/sdk/java/org/tvp/krkrsdl3/KRKRCall.java#L25) | 替换无期限轮询共享标志。无 Activity、确认、取消、销毁及迟到结果都只能完成请求一次 |
-| [SDL 消息框](../cpp/environ/sdl3/sdl3_dialog.cpp#L32) | `FailOutput` 和 [ShowException](../cpp/core/main/TVPApplication.cpp#L162) 都会走此路径。[SDLActivity](../android/sdk/java/org/libsdl3/app/SDLActivity.java#L1586) 先投递 UI 任务，再无期限等待 dismiss 通知。覆盖通知先到、无法显示、宿主销毁和重复关闭。错误提示不得卡住退出，保留正常脚本弹框的按钮返回值 |
-| [文件和目录选择](../cpp/environ/sdl3/sdl3_dialog.cpp#L95) | 回调不持有可提前返回的栈地址。独立请求对象同步发布结果，取消后保留安全的回调上下文直到能确认不再回调。测试无响应、超时、销毁与下一次请求 |
+| 输入框（原 `KRKRCall.java`，已删除） | 替换无期限轮询共享标志。无 Activity、确认、取消、销毁及迟到结果都只能完成请求一次 |
+| SDL 消息框（原 `sdl3_dialog.cpp`，已删除） | `FailOutput` 和 [ShowException](../cpp/core/main/TVPApplication.cpp#L162) 都会走此路径。[SDLActivity](../android/sdk/java/org/libsdl3/app/SDLActivity.java#L1586) 先投递 UI 任务，再无期限等待 dismiss 通知。覆盖通知先到、无法显示、宿主销毁和重复关闭。错误提示不得卡住退出，保留正常脚本弹框的按钮返回值 |
+| 文件和目录选择（原 `sdl3_dialog.cpp`，已删除） | 回调不持有可提前返回的栈地址。独立请求对象同步发布结果，取消后保留安全的回调上下文直到能确认不再回调。测试无响应、超时、销毁与下一次请求 |
 
 ## 4. R4 输出、资源与首帧
 
@@ -220,10 +222,10 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 
 - 首轮采用分开的 Vulkan 构建，同时启用两个 Vulkan 实现时在配置阶段明确拒绝。先按 ABI 计算实际开关，再在 [project() 之前](../CMakeLists.txt#L66)为任一 Vulkan 路径启用 [vcpkg 的 vulkan feature](../vcpkg.json)，核对 [SDL3 port](../vcpkg/ports/sdl3/portfile.cmake#L1) 实际应用补丁。仅 SDL_GPU 组合编译现有 [Presenter 与 sharpen.inc](../cpp/core/CMakeLists.txt#L103)。现有 `KR_ENABLE_VULKAN` 宏按源文件设置，wgpu 的参数选择、SDL 入口与合成工厂须同时拿到独立宏。[打包脚本](../script/package-tyn.sh#L15) 目前仅识别 SDL_GPU 开关，需按实际构建标识实现。
 - 任一 Rust 开关启用时，以 NDK 28.0.13004108、android-28 和固定 Rust 工具链构建 `aarch64-linux-android` staticlib，按 Cargo feature 分离调度与渲染。使用 `--locked`，关闭渲染时检查依赖树不引入 wgpu。在 [CMake 链接目标](../cpp/cmake_main.txt#L29)声明输入、输出和依赖，按 ABI、配置及 features 隔离产物。静态链接进 `libkrkrsdl3.so`，沿用动态 `libSDL3.so`。
-- [SDK](../android/sdk/build.gradle#L19) 的 armeabi-v7a 保持纯 C++，配置日志明确实际生效的开关。保留 SDK 双 ABI AAR 校验，按阶段验证 arm64 六组原生构建。若停止 R3，跳过后续依赖调度的组合并注明原因。[现有 CI](../.github/workflows/tyn-runtime.yml) 仅构建 arm64，扩展时保持实验任务默认不发布。私有 Cubism 原件与中间产物不得进入公开缓存或附件。
+- [SDK](../android/sdk/build.gradle#L19) 的 armeabi-v7a 保持纯 C++，配置日志明确实际生效的开关。保留 SDK 双 ABI AAR 校验，按阶段验证 arm64 六组原生构建。若停止 R3，跳过后续依赖调度的组合并注明原因。原 `tyn-runtime.yml`（已删除）仅构建 arm64，扩展时保持实验任务默认不发布。私有 Cubism 原件与中间产物不得进入公开缓存或附件。
 - 对比两库 SHA-256、Build ID、架构、各 LOAD 段 16 KiB 对齐、NEEDED、`_Unwind_*`、动态符号和体积。保留 JNI、SDL_main、Stage V1 及既有必要 C++ 导出，不新增 `libc++_shared`。编译并实机执行 [C 契约测试](../tests/render/stage_contract.c)。记录依赖许可，段对齐与 16 KiB 页设备实测分别报告。
 
-**宿主配套**　仅更新两份库不会同步 Java 或资源。R2 若调整请求 ID、菜单或输入签名，逐项对齐 [android_core.cpp](../cpp/environ/android/android_core.cpp)、[KRKRCall](../android/sdk/java/org/tvp/krkrsdl3/KRKRCall.java)、[KRKRActivity](../android/sdk/java/org/tvp/krkrsdl3/KRKRActivity.java) 和[混淆规则](../android/sdk/consumer-rules.pro)。R2 消息框和 R4 Surface 若改 Java，另列 SDLActivity、SDLSurface、SDL JNI 注册及销毁顺序。R6A 单列新参数、实际后端、首帧确认和滤镜能力。TYN 需单独同步对应宿主、必要资源及双库身份，在混淆包验证。未同步前保持旧入口可用，不向旧库传 `wgpu`。
+**宿主配套**　仅更新两份库不会同步 Java 或资源。R2 若调整请求 ID、菜单或输入签名，逐项对齐 [android_core.cpp](../cpp/environ/android/android_core.cpp)、`KRKRCall`（已删除）、[KRKRActivity](../android/sdk/java/org/tvp/krkrsdl3/KRKRActivity.java) 和[混淆规则](../android/sdk/consumer-rules.pro)。R2 消息框和 R4 Surface 若改 Java，另列 SDLActivity、SDLSurface、SDL JNI 注册及销毁顺序。R6A 单列新参数、实际后端、首帧确认和滤镜能力。TYN 需单独同步对应宿主、必要资源及双库身份，在混淆包验证。未同步前保持旧入口可用，不向旧库传 `wgpu`。
 
 ### 6.2 运行对照与故障测试
 

@@ -478,15 +478,15 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   `cancelAll`/`cancelRequest` 完成 -1 且仅一次。`KRKRActivity` 在 `stopSession`
   与 `onDestroy` 调用 `HostUiBridge.cancelAll(this)`，`onDestroy` 调用
   `nativeReleaseHost()`（旧库缺符号时捕获 `UnsatisfiedLinkError`），并覆盖
-  `onActivityResult` 先转发 `HostUiBridge.onActivityResult`；不再调用 `KRKRCall`
-  （保留其类文件避免破坏外部引用）。`tests/session/host/.../Probe.java` 仅让点击
+  `onActivityResult` 先转发 `HostUiBridge.onActivityResult`；`KRKRCall.java` 已删除。
+  `tests/session/host/.../Probe.java` 仅让点击
   文本匹配兼容子菜单 `" ▸"` 后缀；`consumer-rules.pro` 的
   `org.tvp.krkrsdl3.**` 已覆盖新类。
 - 残留与兼容：A/B 仍保留 `SDLActivity`、SDL 窗口/输入与 SDL 事件泵（B 组
   Rust 循环除外；音频已由 S6 AAudio 后端替代），但 `android_core.cpp` 已无 `SDL_GetAndroidJNIEnv`、
   `SDL_ShowMessageBox`、`SDL_ShowOpenFolderDialog`、`SDL_ShowSaveFileDialog`
   引用；`nm -D` 应无这些 SDL UI/JNI 符号导入。SDK Java 有新增类与行为变更，TYN
-  需单独同步宿主与混淆规则后再接入；C 组无 SDL 依赖。`KRKRCall`/`DialogResult`
+  需单独同步宿主与混淆规则后再接入；C 组无 SDL 依赖。`DialogResult`
   仍保留供旧宿主/引用与既有单测使用。
 
 主机请求表契约（仅编译纯请求表部分，桩 `krkrsdl3::CancelDialogWait`）：

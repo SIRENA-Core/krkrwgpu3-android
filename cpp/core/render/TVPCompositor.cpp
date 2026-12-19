@@ -16,9 +16,7 @@
 #include <unordered_map>
 #endif
 
-#ifdef _KRKRSDL3_GL
-#include "glad/glad.h"
-#else
+#if defined(KR_ENABLE_GL_RENDERER)
 #include <GLES3/gl3.h>
 #endif
 
@@ -88,6 +86,7 @@ bool TVPConsumePresentRequest()
 }
 
 // base
+#if defined(KR_ENABLE_GL_RENDERER)
 static std::unordered_set<std::string> sTVPGLExtensions;
 static void GL_FetchInfo()
 {
@@ -248,6 +247,12 @@ bool CheckWindowProgram()
     krkrsdl3_program = createProgram();
     return krkrsdl3_program != 0;
 }
+#else
+bool CheckWindowProgram()
+{
+    return false;
+}
+#endif
 
 namespace
 {
@@ -258,6 +263,7 @@ thread_local void* stageMain = nullptr;
 
 class StageFrame
 {
+#if defined(KR_ENABLE_GL_RENDERER)
     bool owner = false;
     bool accepted = false;
 
@@ -297,6 +303,11 @@ public:
     }
 
     ~StageFrame() { Finish(false); }
+#else
+public:
+    StageFrame(int, int, bool) {}
+    void Finish(bool) {}
+#endif
 };
 } // namespace
 
@@ -314,6 +325,7 @@ int32_t krkrsdl3_register_stage(const KrStageHost* host)
     return 1;
 }
 
+#if defined(KR_ENABLE_GL_RENDERER)
 static void BindWindowOutput(int width, int height)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, stageTarget.framebuffer);
@@ -414,6 +426,7 @@ static void GL_DrawTexture(TVPSprite* sp, int w, int h)
     glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), scaledW / w, scaledH / h);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
+#endif
 
 class TVPSoftwareRenderBackend : public iTVPRenderBackend
 {
@@ -1353,6 +1366,7 @@ public:
     }
 };
 
+#if defined(KR_ENABLE_GL_RENDERER)
 #if _KRKRSDL3_GL
 static const char* meshVertexShaderSrc = R"(
 #version 330 core
@@ -1529,6 +1543,7 @@ void main()
 }
 )";
 #endif
+#endif
 
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Backend.inc"
@@ -1536,6 +1551,7 @@ void main()
 #include "wgpu/Backend.inc"
 #endif
 
+#if defined(KR_ENABLE_GL_RENDERER)
 class TVPOpenGLRenderBackend : public iTVPRenderBackend
 {
     struct Texture
@@ -2513,6 +2529,7 @@ public:
         GL_BaseShutdown();
     }
 };
+#endif
 
 static iTVPRenderBackend* TVPCurrentRenderBackend = nullptr;
 static std::string TVPCurrentRenderBackendName;
@@ -2542,16 +2559,20 @@ void TVPInitializeRenderBackend()
         return;
 
     TVPShutdownRenderBackend();
+#if defined(KR_ENABLE_GL_RENDERER)
     if (TVPSettings.renderer == "opengl")
         TVPCurrentRenderBackend = new TVPOpenGLRenderBackend();
-#ifdef KR_ENABLE_VULKAN
-    else if (TVPSettings.renderer == "vulkan")
-        TVPCurrentRenderBackend = new TVPVulkanRenderBackend();
-#elif defined(KR_ENABLE_WGPU)
-    else if (TVPSettings.renderer == "wgpu")
-        TVPCurrentRenderBackend = new TVPWgpuBackend();
-#endif
     else
+#endif
+#ifdef KR_ENABLE_VULKAN
+    if (TVPSettings.renderer == "vulkan")
+        TVPCurrentRenderBackend = new TVPVulkanRenderBackend();
+    else
+#elif defined(KR_ENABLE_WGPU)
+    if (TVPSettings.renderer == "wgpu")
+        TVPCurrentRenderBackend = new TVPWgpuBackend();
+    else
+#endif
         TVPCurrentRenderBackend = new TVPSoftwareRenderBackend();
     TVPCurrentRenderBackendName = TVPCurrentRenderBackend->GetName();
     TVPAddImportantLog(ttstr(TJS_N("Render backend initialized: ")) +

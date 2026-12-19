@@ -18,7 +18,7 @@
 | C 组原生单库 | `KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`、`KR_ENABLE_RUST=ON`、`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_WGPU=ON`、`KR_ENABLE_VULKAN=OFF`、`KR_RUST_LOOP=OFF`；Rust 会话/调度 + wgpu 默认 + 原生软件回退 | 仅 `libkrkrsdl3.so`；当前 JNI 绑定测试宿主 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.EngineOutput`/`OutputLayer`/`SoftwareOutput` | Android 首选目标；API 29+；TYN 接入待单独授权；未发布 |
 | D 组原生单库 | 同上但 `KR_ENABLE_WGPU=OFF`；仅原生软件输出，不编入 wgpu presenter | 仅 `libkrkrsdl3.so`；同一套测试宿主 JNI | 仅独立验证；API 26+ 测试宿主（`NATIVE_HOST_MIN_SDK=26`）；不上传、不发布 |
 | 旧 A/B 双库 | `KR_NATIVE_HOST=OFF`、`USE_SDL3=ON`；旧 SDK/AAR 与兼容构建，默认 OpenGL ES/软件，`KR_ENABLE_RUST=ON` 可选 | `libSDL3.so` + `libkrkrsdl3.so`；旧 `KRKRActivity`/SDLActivity 宿主 | 仅本地回归与历史 `tyn-arm64-*` 资产；CI/CD 停发；不得与原生单库混装 |
-| macOS Metal 宿主 | 根 CMake Apple 分支与 `macos/`；SDL3 提供 Cocoa 窗口/输入/音频，共享 Rust 会话/调度 + wgpu Metal presenter | 单一可执行文件 `krkrsdl3_macos` | 第二平台开发/测试；不编入 Live2D/Cubism 与 krkrgles；无签名/公证/打包 |
+| macOS Metal 宿主 | 根 CMake Apple 分支与 `macos/`；AppKit/Cocoa 提供窗口、输入与系统 UI，CoreAudio 输出音频，共享 Rust 会话/调度 + wgpu Metal presenter 输出到 `CAMetalLayer` | 单一可执行文件 `krkrsdl3_macos` | 第二平台开发/测试；不编入 Live2D/Cubism 与 krkrgles；无签名/公证/打包 |
 
 ## TYN 如何使用本仓库（当前待接入）
 
@@ -31,7 +31,7 @@ TYN 既有流程按 `gradle/krkrsdl3.properties` 锁定的历史 Release 版本�
 
 新的 Android 首选目标是由 C 组提供的原生单库：唯一运行库 `libkrkrsdl3.so`，不依赖 `libSDL3.so`，使用独立原生宿主循环与测试宿主 JNI。**当前单库的 JNI 导出名仍绑定测试宿主 `org.tvp.nativehost.NativeEngineActivity` 以及 `org.tvp.wgpu.*`，不包含生产 TYN JNI 桥，不能直接替换 TYN 旧宿主双库。** TYN 新宿主、版本锁、打包、图形桥校验、混淆规则与 APK 检查由用户后续单独授权接入；交接约束、JNI 清单、资源/资产要求与待办验收见[原生宿主交接清单](docs/原生宿主交接清单.md)及[原生单库发布与运行时收尾清单](docs/原生单库发布与运行时收尾清单.md)。
 
-下文的 AAR、`KRKRActivity`/`KRKRCall` 与宿主示例均为 legacy A/B SDK 用法，仅用于旧双库兼容和本地回归，不适用于原生单库 C/D。
+下文的 AAR、`KRKRActivity`/`HostUiBridge` 与宿主示例均为 legacy A/B SDK 用法，仅用于旧双库兼容和本地回归，不适用于原生单库 C/D。
 
 ## 通过 GitHub Actions 验证与发布内核
 
@@ -97,8 +97,8 @@ bash script/test-native-guards.sh "$BUILD" dist-c \
 产物与检查：
 
 - `dist-c/` 只允许 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三个普通文件；`package-native.sh` 会拒绝额外文件、符号链接、残留 `libSDL*`、缺少 AArch64/Build ID/16 KB 对齐、`DT_NEEDED libSDL*`/`libaaudio`、泄漏的 `SDL_*`/`krwg_`/`kr_rust_` 动态符号以及缺失 JNI 契约符号的包。
-- `check-native.py` 检查 CMakeCache（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`、`KR_ENABLE_RUST=ON`、`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_VULKAN=OFF`、`KR_ENABLE_WGPU=ON`、Release）、`vcpkg_installed` 无任何 SDL 包/路径、`compile_commands.json` 仅原生源、链接输入与 map 无 SDL、dist 白名单与 `SHA256SUMS`/`runtime.md` 标记、隔离 APK（仅 `lib/arm64-v8a/libkrkrsdl3.so`、DEX/资产无 SDL）及 ELF/JNI 符号。`--dist-only` 可在没有构建目录时复核下载产物。
-- `test-native-guards.sh` 对 dist 副本注入额外文件、旧 `libSDL3.so`、错误哈希、额外校验行、错误 ABI、缺失 `runtime.md` 标记和符号链接，要求 `check-native.py` 全部拒绝。
+- `check-native.py` 检查 CMakeCache（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`、`KR_ENABLE_RUST=ON`、`KR_RUST_SCHEDULER=ON`、`KR_ENABLE_VULKAN=OFF`、`KR_ENABLE_WGPU=ON`、Release）、`vcpkg_installed` 无任何 SDL/glad 包/路径、`compile_commands.json` 仅原生源、链接输入与 map 无 SDL、dist 白名单与 `SHA256SUMS`/`runtime.md` 标记、隔离 APK（仅 `lib/arm64-v8a/libkrkrsdl3.so`、DEX/资产无 SDL）以及 ELF/JNI 符号（额外拒绝 `libEGL`/`libGLES*` 依赖和 `gl*`/`egl*` 动态符号）。`--dist-only` 可在没有构建目录时复核下载产物。
+- `test-native-guards.sh` 对 dist 副本注入额外文件、旧 `libSDL3.so`、伪造的 `libEGL`/`libGLESv3` 依赖、错误哈希、额外校验行、错误 ABI、缺失 `runtime.md` 标记和符号链接，要求 `check-native.py` 全部拒绝。
 
 ### 原生单库 D 组（仅验证）
 
@@ -140,11 +140,11 @@ out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libSDL3.so
 out/android/sdk/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libkrkrsdl3.so
 ```
 
-AAR 是 legacy A/B 兼容 SDK：包含 SDL3 Java glue、`KRKRActivity`/`KRKRCall`/`HostUiBridge`、引擎 assets 和对应 Native 库，默认声明 `minSdk 21`，原生目标为 `android-28`。双库本地打包继续使用 [script/package-tyn.sh](script/package-tyn.sh) `<build-dir> <dist-dir>`：它复制 `libkrkrsdl3.so` 并剥离 `libSDL3.so`，校验 AArch64、LOAD 对齐、Build ID、`SDL_main`、Stage V1、可选 wgpu `EngineOutput`/Rust 符号与 Vulkan 特性，并生成 `runtime.md`/`SHA256SUMS`；这与原生单库的 `package-native.sh` 及三项 dist 白名单是两套产物，不得混装或交由新工作流上传。
+AAR 是 legacy A/B 兼容 SDK：包含 SDL3 Java glue、`KRKRActivity`/`HostUiBridge`、引擎 assets 和对应 Native 库，默认声明 `minSdk 21`，原生目标为 `android-28`。双库本地打包继续使用 [script/package-tyn.sh](script/package-tyn.sh) `<build-dir> <dist-dir>`：它复制 `libkrkrsdl3.so` 并剥离 `libSDL3.so`，校验 AArch64、LOAD 对齐、Build ID、`SDL_main`、Stage V1、可选 wgpu `EngineOutput`/Rust 符号与 Vulkan 特性，并生成 `runtime.md`/`SHA256SUMS`；这与原生单库的 `package-native.sh` 及三项 dist 白名单是两套产物，不得混装或交由新工作流上传。
 
 ## 渲染兼容性、滤镜与音频边界
 
-- **原生单库 C 组**：默认 wgpu，启动初始化失败时记录日志并回退到内置原生软件输出；`-render=software` 可直接走软件输出；`-render=wgpu|software` 由宿主与内核共用同一解析规则。不编译 OpenGL ES/Vulkan SDL_GPU 后端，也不存在 GLES/OpenGL/Vulkan/SDL 回退路径。**D 组**只编入软件输出（默认即 software）。
+- **原生单库 C 组**：默认 wgpu，启动初始化失败时记录日志并回退到内置原生软件输出；`-render=software` 可直接走软件输出；`-render=wgpu|software` 由宿主与内核共用同一解析规则。不编译或链接 OpenGL ES/EGL/Vulkan SDL_GPU 后端，产物不含 `libEGL.so`/`libGLESv2.so`/`libGLESv3.so` 依赖与 GL 导入符号，也不存在 GLES/OpenGL/Vulkan/SDL 回退路径；`check-native.py` 会拒绝这些依赖。**D 组**只编入软件输出（默认即 software）。
 - **旧 A/B 双库**：默认 OpenGL ES，可用 `-render=software` 选择软件合成；软件模式的最终呈现仍可能使用 GPU。系统 ANGLE 可用于 GLES 对照测试。
 - **GLES 舞台接口 V1**：只覆盖 GLES3 后端，默认不注册，软件合成不调用；宿主未注册时内核直接显示。公开头文件与接口说明见 [tests/render/README.md](tests/render/README.md) 与 `cpp/core/render/krkrsdl3_stage.h`。**wgpu 后端不调用 GLES Stage V1 回调**，也不向宿主暴露 GLES FBO/纹理；该符号在单库中保留只为 ABI 一致，在 wgpu/software 路径不生效。旧 A/B SDK 的 GLES 舞台与滤镜路径只对 `opengl` 后端有效。
 - **Vulkan 实验对照**：仅在旧 A/B 的 `-DKR_ENABLE_VULKAN=ON` SDL_GPU 对照构建中启用（旧 SDL_GPU 管理设备与交换链，需配套同构建的两份旧双库），支持 `-render=vulkan` 与 `-vkfilter=cas`，窗口合成和锐化走 Vulkan，图层/网格/遮罩保留 CPU 实现，启动前探测失败依次尝试 GLES 和软件合成；详见[实机记录](docs/联想TB375FC渲染验证.md)。原生单库 C/D 与 macOS 都不编译该路径，**wgpu 不支持 `-vkfilter=cas`**，目前也没有 wgpu 后端滤镜桥/CAS。
@@ -173,7 +173,7 @@ Rust 工具链锁定为 1.96.0，目标 `aarch64-linux-android`（见 [rust/rust
 
 ## macOS Metal 宿主（第二平台）
 
-macOS arm64 桌面宿主位于 `macos/`，在根 `CMakeLists.txt` 的 Apple 分支进入，可按提交整体撤除，不影响 Android 构建路径。它用 SDL3 提供 Cocoa 窗口/输入/音频，由既有 Rust 会话/调度器驱动 C++ TVP 引擎，画面经共享 Rust presenter 的 wgpu Metal 后台上屏；窗口、输入、音频与自动化/限制详见 [macos/README.md](macos/README.md)。
+macOS arm64 桌面宿主位于 `macos/`，在根 `CMakeLists.txt` 的 Apple 分支进入，可按提交整体撤除，不影响 Android 构建路径。窗口与输入由 Cocoa/AppKit 提供，音频由 CoreAudio AudioUnit 输出，系统 UI 使用原生面板；Rust 会话/调度器驱动 C++ TVP 引擎，画面经共享 Rust presenter 的 wgpu Metal 后端渲染到 `CAMetalLayer`，不依赖 SDL3 或 OpenGL；窗口、输入、音频与自动化/限制详见 [macos/README.md](macos/README.md)。
 
 ```sh
 cmake -S . -B ../../krsdl3-build/S9/macos -DCMAKE_BUILD_TYPE=Release
@@ -181,7 +181,7 @@ cmake --build ../../krsdl3-build/S9/macos --target krkrsdl3_macos -j 8
 ./krkrsdl3_macos <game-dir-or-xp3> [-render=wgpu] -savedir=/path/to/savedata/
 ```
 
-需要 Xcode Command Line Tools、Rust 1.96.0 与 Homebrew 依赖（`sdl3`、`ffmpeg`、`freetype` 等，完整列表与自动化开关见 [macos/README.md](macos/README.md)）。macOS 不编入 `krkrlive2d.cpp`、Live2D/Cubism 绑定与 `krkrgles.cpp`，仅支持 wgpu Metal（`-render=software` 不支持），未做签名、公证、app bundle 与发布打包。
+需要 Xcode Command Line Tools、Rust 1.96.0 与 Homebrew 依赖（`ffmpeg`、`freetype`、`libpng`、`jpeg-turbo`、`libvorbis`、`opusfile`、`webp`、`oniguruma`、`plutovg`、`glm`，完整列表与自动化开关见 [macos/README.md](macos/README.md)）。macOS 不编入 `krkrlive2d.cpp`、Live2D/Cubism 绑定与 `krkrgles.cpp`，仅支持 wgpu Metal（`-render=software` 不支持），未做签名、公证、app bundle 与发布打包。
 
 ## legacy A/B SDK 宿主示例与会话约定
 
@@ -198,7 +198,7 @@ val args = arrayListOf(
 intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 ```
 
-文件访问权限、存档目录策略、Activity 导出状态、屏幕方向和进程隔离均由宿主应用管理。旧 SDK 的既有会话约束：同一进程只启动一次内核，失败后也需新进程重开，SDLThread 负责脚本、输入与绘制；修改 `KRKRActivity`/`KRKRCall`/`HostUiBridge`/`android/sdk/java/org/libsdl3/app/` 时同步输入等待、菜单请求、暂停/销毁停止、消息框退出逻辑与 `consumer-rules.pro`（保留 `org.tvp.krkrsdl3.**`、`org.tvp.wgpu.**`、`org.libsdl3.app.**` 及菜单嵌套类），并在混淆宿主复测。Res 无变更时仍需按 [tests/session/README.md](tests/session/README.md) 的独立验证步骤核对。
+文件访问权限、存档目录策略、Activity 导出状态、屏幕方向和进程隔离均由宿主应用管理。旧 SDK 的既有会话约束：同一进程只启动一次内核，失败后也需新进程重开，SDLThread 负责脚本、输入与绘制；修改 `KRKRActivity`/`HostUiBridge`/`android/sdk/java/org/libsdl3/app/` 时同步输入等待、菜单请求、暂停/销毁停止、消息框退出逻辑与 `consumer-rules.pro`（保留 `org.tvp.krkrsdl3.**`、`org.tvp.wgpu.**`、`org.libsdl3.app.**` 及菜单嵌套类），并在混淆宿主复测。Res 无变更时仍需按 [tests/session/README.md](tests/session/README.md) 的独立验证步骤核对。
 
 ## 当前限制与交接
 
@@ -213,7 +213,7 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 
 ```
 📁android/             # Android 工程
-├── 📁sdk/             # legacy A/B SDK：SDL3 Java glue、KRKRActivity/KRKRCall/HostUiBridge
+├── 📁sdk/             # legacy A/B SDK：SDL3 Java glue、KRKRActivity/HostUiBridge
 ├── 📁native/java/     # 原生单库共享 Java：org.tvp.wgpu.EngineOutput/OutputLayer/SoftwareOutput、RendererArgs
 📁cpp/                 # 主要 C/C++ 源码
 ├── 📁core/            # 核心代码
@@ -224,7 +224,7 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 │   ├── 📁render/      # 渲染代码（含 wgpu/GLES Stage 接口）
 │   ├── 📁script/      # TJS2 native 绑定
 │   └── 📁utils/       # 工具包
-├── 📁environ/         # Android/Unix/SDL3 适配、common 公共服务、android/native 原生宿主、AAudio 与软件输出
+├── 📁environ/         # Android 原生宿主、Unix 文件、common 公共服务、legacy SDL3 适配、AAudio 与软件输出
 ├── 📁plugins/         # 扩展插件
 ├── 📁tjs2/            # TJS2 语言内核
 ├── 📄cmake_main.txt   # Android native 源清单与链接
@@ -252,7 +252,7 @@ intent.putStringArrayListExtra(KRKRActivity.EXTRA_GAME_ARGS, args)
 - libvorbis/opusfile：音频解码
 - freetype：字体渲染
 - plutovg：2D 矢量图绘制
-- glad：EGL/GLES 支持
+- glad：仅 legacy A/B 兼容构建的 EGL/GLES 支持；原生单库 C/D 不安装、不链接
 - sdl3/sdl3-ttf：仅 legacy A/B 兼容构建的窗口/输入/音频与 SDL3 Java glue；原生单库 C/D 不安装、不链接
 - Rust（`rust/`、`rust/presenter/`）：原生 C/D 与 macOS 的会话/调度和 wgpu 呈现静态库
 - AAudio：Android 系统音频库，运行期 `dlopen`，不直接链接

@@ -56,7 +56,6 @@ set_source_files_properties(${MACOS_SOURCE_DIR}/macos_platform.mm PROPERTIES
 
 target_include_directories(krkrsdl3_macos PRIVATE
     ${MACOS_SOURCE_DIR}
-    ${MACOS_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/archive
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/main
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/media/font
@@ -80,13 +79,11 @@ target_include_directories(krkrsdl3_macos PRIVATE
 
 target_compile_definitions(krkrsdl3_macos PRIVATE
     _KRKRSDL3_LIB=1
-    _KRKRSDL3_GL=1
     KR_ENABLE_WGPU=1
     KR_WGPU_GPU_MESH=1
     KR_ENABLE_RUST=1
     KR_RUST_SCHEDULER=1
-    _KRKRSDL3_USE_FFMPEG=1
-    GL_SILENCE_DEPRECATION=1)
+    _KRKRSDL3_USE_FFMPEG=1)
 
 # Build the Rust runtime+presenter staticlib for macOS arm64.
 set(MAC_PRESENTER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter)
@@ -119,7 +116,6 @@ add_dependencies(krkrsdl3_macos mac_presenter_build)
 find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
 find_library(METAL_FRAMEWORK Metal REQUIRED)
 find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
-find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
 find_library(AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)
 find_library(COREAUDIO_FRAMEWORK CoreAudio REQUIRED)
 find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -139,7 +135,6 @@ target_link_libraries(krkrsdl3_macos PRIVATE
     ${COCOA_FRAMEWORK}
     ${METAL_FRAMEWORK}
     ${QUARTZCORE_FRAMEWORK}
-    ${OPENGL_FRAMEWORK}
     ${AUDIOTOOLBOX_FRAMEWORK}
     ${COREAUDIO_FRAMEWORK}
     ${COREGRAPHICS_FRAMEWORK}

@@ -11,22 +11,22 @@
         "opusfile",
         "freetype",
         "plutovg",
-        "glm",
-        {
-            "name": "glad",
-            "features": [
-                "egl",
-                "loader"
-            ],
-            "platform": "android"
-        }
+        "glm"
     ],
     "features": {
         "sdl": {
-            "description": "SDL3 host window/input for legacy-compatible A/B builds",
+            "description": "SDL3 host window/input and GLES renderer for legacy-compatible A/B builds",
             "dependencies": [
                 "sdl3",
-                "sdl3-ttf"
+                "sdl3-ttf",
+                {
+                    "name": "glad",
+                    "features": [
+                        "egl",
+                        "loader"
+                    ],
+                    "platform": "android"
+                }
             ]
         },
         "vulkan": {

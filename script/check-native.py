@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S8 checks for the Android native host single-library package (no SDL).
+"""S8 checks for the Android native host single-library package (no SDL/GL).
 
 Usage: check-native.py --build BUILD --dist DIST [--apk APK] [--map MAP] [--bin NDK_BIN]
        check-native.py --dist-only --dist DIST [--bin NDK_BIN] [--expect-wgpu on|off|any]
@@ -11,7 +11,7 @@ from pathlib import Path
 
 KRSDL3_RE = re.compile(r"krsdl3", re.IGNORECASE)
 FORBIDDEN_SOURCES = {
-    "sdl3_entry.cpp", "sdl3_platform.cpp", "sdl3_pump.cpp", "sdl3_input.cpp",
+    "sdl3_entry.cpp", "sdl3_platform.cpp", "sdl3_pump.cpp",
     "EngineSession.cpp", "android_core.cpp", "android_host_ui.cpp",
 }
 FORBIDDEN_DEX = (b"Lorg/libsdl3/", b"SDLActivity", b"SDLThread", b"SDLSurface",
@@ -156,32 +156,39 @@ def check_vcpkg(build):
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = os.path.relpath(dirpath, root)
         for name in dirnames + filenames:
-            if "sdl" in name.lower():
+            lower = name.lower()
+            if "sdl" in lower or "glad" in lower:
                 bad.append(name if rel_dir == "." else os.path.join(rel_dir, name))
     if bad:
-        fail("vcpkg_installed contains SDL paths: " + ", ".join(sorted(bad)[:6]))
+        fail("vcpkg_installed contains SDL/GL paths: " + ", ".join(sorted(bad)[:6]))
     info = root / "vcpkg" / "info"
     if info.is_dir():
-        sdl_info = sorted(p.name for p in info.iterdir() if "sdl" in p.name.lower())
+        sdl_info = sorted(p.name for p in info.iterdir()
+                          if "sdl" in p.name.lower() or "glad" in p.name.lower())
         if sdl_info:
-            fail("vcpkg/info still lists SDL ports: " + ", ".join(sdl_info))
+            fail("vcpkg/info still lists SDL/GL ports: " + ", ".join(sdl_info))
     status = root / "vcpkg" / "status"
     if not status.is_file():
         fail(f"missing vcpkg status file: {status}")
     packages = set()
     for block in re.split(r"\r?\n\s*\r?\n", status.read_text(encoding="utf-8", errors="replace")):
-        for line in block.splitlines():
-            if line.startswith("Package:"):
-                pkg = line.split(":", 1)[1].strip()
-                if pkg:
-                    packages.add(pkg)
-                    if pkg.lower().startswith("sdl"):
-                        fail(f"vcpkg status contains SDL package: {pkg}")
-            elif line.startswith("Depends:"):
+        lines = block.splitlines()
+        pkg = next((line.split(":", 1)[1].strip()
+                    for line in lines if line.startswith("Package:")), "")
+        state = next((line.split(":", 1)[1].strip()
+                      for line in lines if line.startswith("Status:")), "")
+        if not pkg or "not-installed" in state:
+            continue
+        packages.add(pkg)
+        if pkg.lower().startswith(("sdl", "glad")):
+            fail(f"vcpkg status contains SDL/GL package: {pkg}")
+        for line in lines:
+            if line.startswith("Depends:"):
                 for dep in line.split(":", 1)[1].split(","):
                     token = dep.strip().split()[0] if dep.strip() else ""
-                    if token.split(":", 1)[0].split("[", 1)[0].lower().startswith("sdl"):
-                        fail(f"vcpkg status has SDL dependency: {dep.strip()}")
+                    if token.split(":", 1)[0].split("[", 1)[0].lower().startswith(
+                            ("sdl", "glad")):
+                        fail(f"vcpkg status has SDL/GL dependency: {dep.strip()}")
     if not packages:
         fail("vcpkg status lists no packages")
     if not packages & {"ffmpeg", "freetype"}:
@@ -313,7 +320,8 @@ def needed_libraries(info):
 
 
 def forbidden_needed(needed):
-    return [n for n in needed if n.lower().startswith(("libsdl", "libaaudio"))]
+    return [n for n in needed
+            if n.lower().startswith(("libsdl", "libaaudio", "libegl", "libgles"))]
 
 
 def check_build_lib_needed(build, llvm_bin):
@@ -355,6 +363,9 @@ def check_elf_and_symbols(llvm_bin, elf_path, wgpu, label=None):
     bad_sdl = [n for n in defined + undefined if n.startswith("SDL_")]
     if bad_sdl:
         fail(f"{label}: SDL dynamic symbols present: {', '.join(sorted(set(bad_sdl))[:6])}")
+    bad_gl = [n for n in defined + undefined if re.match(r"^(?:gl[A-Z]|egl[A-Z])", n)]
+    if bad_gl:
+        fail(f"{label}: GL dynamic symbols present: {', '.join(sorted(set(bad_gl))[:6])}")
     leaked = [n for n in defined if n.startswith(("krwg_", "kr_rust_"))]
     if leaked:
         fail(f"{label}: internal symbols exported: {', '.join(sorted(set(leaked))[:6])}")
@@ -494,7 +505,7 @@ def check_apk(apk_path, wgpu, llvm_bin):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Check that an S8 native single-library package has no SDL dependency")
+        description="Check that an S8 native single-library package has no SDL/GL dependency")
     parser.add_argument("--build", help="native host CMake build directory (required unless --dist-only)")
     parser.add_argument("--dist", required=True, help="packaged dist directory")
     parser.add_argument("--apk", help="optional native host APK to inspect")

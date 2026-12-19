@@ -181,7 +181,7 @@ bool TVPParseArguments(int argc, char* argv[])
     // check CPU type
     TVPDetectCPU();
 
-    // Renderer driver enumeration is deferred until after SDL_INIT_VIDEO.
+    // 渲染器由 TVPSelectRenderer() 在启动参数解析后确定；原生宿主只开放 wgpu/software。
     TVPSettings.renderer = "software";
 
     // 其他设置

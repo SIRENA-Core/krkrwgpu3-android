@@ -153,11 +153,14 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_definitions(
     -D_KRKRSDL3_ANDROID=1
-    -D_KRKRSDL3_EGL=1
     -D_KRKRSDL3_LIB=1
 )
+set(KR_ENABLE_GL_RENDERER OFF)
 if(KR_NATIVE_HOST_ACTIVE)
     add_definitions(-DKR_NATIVE_HOST=1)
+else()
+    set(KR_ENABLE_GL_RENDERER ON)
+    add_definitions(-DKR_ENABLE_GL_RENDERER=1)
 endif()
 
 # Android 16 KB page size 兼容：NDK 构建默认可能按 4 KB 对齐，
