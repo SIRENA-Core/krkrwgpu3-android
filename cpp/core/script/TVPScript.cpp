@@ -11,6 +11,7 @@
 
 #include "tjsCommHead.h"
 #include "TVPScript.h"
+#include "tjsHostDebug.h"
 
 #include "tjs.h"
 #include "tjsDebug.h"
@@ -28,6 +29,8 @@
 #include "tjsRandomGenerator.h"
 #include "TVPApplication.h"
 #include "WindowIntf.h"
+#include "tjsInterCodeGen.h"
+#include "tjsObject.h"
 #ifdef _KRKRSDL3_ANDROID
 #include <android/log.h>
 #endif
@@ -484,6 +487,223 @@ psexcl		:%[type:ltPsExclusion		],\
 //---------------------------------------------------------------------------
 tTJS* TVPScriptEngine = NULL;
 ttstr TVPStartupScriptName(TJS_N("startup.tjs"));
+
+static bool TVPStartupPatchPending = false;
+static ttstr TVPDeferredStartupPatchPath;
+
+namespace
+{
+struct StartupBinding
+{
+    ttstr Name;
+    tjs_uint32 Flags = 0;
+    tTJSVariant Value;
+};
+
+class StartupBindingCollector final : public tTJSDispatch
+{
+public:
+    explicit StartupBindingCollector(std::vector<StartupBinding>& out)
+      : out_(out)
+    {
+    }
+
+    tjs_error FuncCall(tjs_uint32,
+                       const tjs_char*,
+                       tjs_uint32*,
+                       tTJSVariant* result,
+                       tjs_int numparams,
+                       tTJSVariant** param,
+                       iTJSDispatch2*) override
+    {
+        if (numparams < 3)
+            return TJS_E_BADPARAMCOUNT;
+        StartupBinding binding;
+        binding.Name = ttstr(*param[0]);
+        binding.Flags = static_cast<tjs_uint32>(static_cast<tjs_int>(*param[1]));
+        binding.Value = *param[2];
+        out_.push_back(binding);
+        if (result)
+            *result = true;
+        return TJS_S_OK;
+    }
+
+private:
+    std::vector<StartupBinding>& out_;
+};
+
+bool TVPReadStartupBindings(iTJSDispatch2* object, std::vector<StartupBinding>& out)
+{
+    if (!object)
+        return false;
+    StartupBindingCollector* collector = new StartupBindingCollector(out);
+    tTJSVariant callback(collector, collector);
+    collector->Release();
+    tTJSVariantClosure closure = callback.AsObjectClosureNoAddRef();
+    return TJS_SUCCEEDED(object->EnumMembers(TJS_IGNOREPROP, &closure, object));
+}
+
+bool TVPIsScriptFunction(iTJSDispatch2* object)
+{
+    return object && dynamic_cast<tTJSInterCodeContext*>(object) != nullptr;
+}
+
+bool TVPIsNoOpFunction(iTJSDispatch2* object)
+{
+    tTJSInterCodeContext* context = dynamic_cast<tTJSInterCodeContext*>(object);
+    return context && context->IsNoOpFunctionExpression();
+}
+
+struct StartupPatchSnapshot
+{
+    tTJSVariant scripts;
+    tTJSVariant execStorage;
+    bool hasExecStorage = false;
+    tTJSVariant layer;
+    std::vector<StartupBinding> layerNativeMethods;
+};
+
+void TVPCaptureStartupPatchSnapshot(StartupPatchSnapshot& snapshot)
+{
+    snapshot = StartupPatchSnapshot();
+    iTJSDispatch2* global = TVPScriptEngine ? TVPScriptEngine->GetGlobalNoAddRef() : nullptr;
+    if (!global)
+        return;
+
+    tTJSVariant scripts;
+    if (TJS_SUCCEEDED(global->PropGet(TJS_IGNOREPROP, TJS_N("Scripts"), nullptr, &scripts,
+                                      global)) &&
+        scripts.Type() == tvtObject && scripts.AsObjectNoAddRef())
+    {
+        snapshot.scripts = scripts;
+        iTJSDispatch2* object = scripts.AsObjectNoAddRef();
+        if (TJS_SUCCEEDED(object->PropGet(TJS_IGNOREPROP, TJS_N("execStorage"), nullptr,
+                                          &snapshot.execStorage, object)))
+            snapshot.hasExecStorage = true;
+    }
+
+    tTJSVariant layer;
+    if (TJS_SUCCEEDED(global->PropGet(TJS_IGNOREPROP, TJS_N("Layer"), nullptr, &layer, global)) &&
+        layer.Type() == tvtObject && layer.AsObjectNoAddRef())
+    {
+        snapshot.layer = layer;
+        std::vector<StartupBinding> bindings;
+        if (TVPReadStartupBindings(layer.AsObjectNoAddRef(), bindings))
+        {
+            for (const StartupBinding& binding : bindings)
+            {
+                if (binding.Value.Type() == tvtObject &&
+                    dynamic_cast<tTJSNativeClassMethod*>(binding.Value.AsObjectNoAddRef()) !=
+                        nullptr)
+                    snapshot.layerNativeMethods.push_back(binding);
+            }
+        }
+    }
+}
+
+bool TVPRestoreScriptLoader(StartupPatchSnapshot& snapshot, bool onlyNoOp)
+{
+    if (!snapshot.hasExecStorage || snapshot.scripts.Type() != tvtObject ||
+        !snapshot.scripts.AsObjectNoAddRef())
+        return false;
+    iTJSDispatch2* scripts = snapshot.scripts.AsObjectNoAddRef();
+    tTJSVariant current;
+    const bool exists = TJS_SUCCEEDED(scripts->PropGet(
+        TJS_IGNOREPROP, TJS_N("execStorage"), nullptr, &current, scripts));
+    if (exists)
+    {
+        if (current.DiscernCompare(snapshot.execStorage))
+            return false;
+        if (onlyNoOp)
+        {
+            if (!TVPIsNoOpFunction(current.AsObjectNoAddRef()))
+                return false;
+        }
+        else if (!TVPIsScriptFunction(current.AsObjectNoAddRef()))
+        {
+            return false;
+        }
+    }
+    return TJS_SUCCEEDED(scripts->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_N("execStorage"),
+                                          nullptr, &snapshot.execStorage, scripts));
+}
+
+size_t TVPRestoreNativeLayerEffects(StartupPatchSnapshot& snapshot)
+{
+    if (snapshot.layer.Type() != tvtObject || !snapshot.layer.AsObjectNoAddRef())
+        return 0;
+    iTJSDispatch2* layer = snapshot.layer.AsObjectNoAddRef();
+    size_t restored = 0;
+    for (const StartupBinding& saved : snapshot.layerNativeMethods)
+    {
+        tTJSVariant current;
+        if (TJS_FAILED(layer->PropGet(TJS_IGNOREPROP, saved.Name.c_str(), nullptr, &current,
+                                      layer)))
+            continue;
+        if (current.Type() != tvtObject || !TVPIsNoOpFunction(current.AsObjectNoAddRef()))
+            continue;
+        if (TJS_SUCCEEDED(layer->PropSet(saved.Flags | TJS_IGNOREPROP | TJS_MEMBERENSURE,
+                                         saved.Name.c_str(), nullptr, &saved.Value, layer)))
+            ++restored;
+    }
+    return restored;
+}
+
+bool TVPIsMissingGlobalError(const TJS::eTJSScriptError& error, ttstr& name)
+{
+    const std::string message = error.GetMessage().AsStdString();
+    static const char prefix[] = "Member \"";
+    static const char suffix[] = "\" does not exist";
+    const size_t begin = message.find(prefix);
+    if (begin == std::string::npos)
+        return false;
+    const size_t start = begin + sizeof(prefix) - 1;
+    const size_t end = message.find(suffix, start);
+    if (end == std::string::npos || end <= start)
+        return false;
+    name = ttstr(message.substr(start, end - start).c_str());
+    return !name.IsEmpty();
+}
+
+bool TVPTryDeferStartupPatch(const TJS::eTJSScriptError& error,
+                             const ttstr& patchPath,
+                             StartupPatchSnapshot& snapshot)
+{
+    if (!TVPIsExistentStorage(TJS_N("System/Initialize.tjs")))
+        return false;
+    ttstr missing;
+    if (!TVPIsMissingGlobalError(error, missing))
+        return false;
+    iTJSDispatch2* global = TVPScriptEngine ? TVPScriptEngine->GetGlobalNoAddRef() : nullptr;
+    if (global)
+    {
+        tTJSVariant existing;
+        if (TJS_SUCCEEDED(global->PropGet(TJS_IGNOREPROP, missing.c_str(), nullptr, &existing,
+                                          global)))
+            return false;
+    }
+
+    TVPRestoreScriptLoader(snapshot, false);
+    TVPRestoreNativeLayerEffects(snapshot);
+    TVPDeferredStartupPatchPath = TVPGetPlacedPath(patchPath);
+    if (TVPDeferredStartupPatchPath.IsEmpty())
+        TVPDeferredStartupPatchPath = TVPNormalizeStorageName(patchPath);
+    TVPStartupPatchPending = true;
+    TVPAddLog(ttstr(TJS_N("(info) Deferred startup patch until framework load: ")) +
+              TVPDeferredStartupPatchPath);
+    return true;
+}
+
+struct StartupPatchDeferralScope
+{
+    ~StartupPatchDeferralScope()
+    {
+        TVPStartupPatchPending = false;
+        TVPDeferredStartupPatchPath.Clear();
+    }
+};
+} // namespace
+
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
@@ -664,6 +884,7 @@ void TVPUninitScriptEngine()
         return;
     TVPScriptEngineUninit = true;
 
+    TJS::TJSClearHostDebugLineHook();
     // TVPScriptEngine->Shutdown();
     TVPScriptEngine->Release();
     /*
@@ -889,6 +1110,19 @@ void TVPExecuteStorage(const ttstr& name,
     // execute storage which contains script
     if (!TVPScriptEngine)
         TVPThrowInternalError;
+
+    if (TVPStartupPatchPending && !context && !isexpression)
+    {
+        const ttstr placed = TVPGetPlacedPath(name);
+        if (!placed.IsEmpty() && placed == TVPDeferredStartupPatchPath)
+        {
+            TVPAddLog(ttstr(TJS_N("(info) Skipping deferred startup patch until replay: ")) +
+                      placed);
+            if (result)
+                result->Clear();
+            return;
+        }
+    }
 
 #ifdef _KRKRSDL3_ANDROID
     // 诊断：打印 win32dialog.tjs 的实际加载路径（区分根目录明文版 vs xp3 内字节码版）
@@ -1314,43 +1548,75 @@ void TVPExecuteStartupScript()
     // 使汉化补丁（patch.xp3 等）的覆盖脚本/文本在 startup.tjs 执行前即可按名命中。
     TVPAddAllProjectArchivesToAutoPath();
 
+    TVPStartupPatchPending = false;
+    TVPDeferredStartupPatchPath.Clear();
+    StartupPatchDeferralScope deferralScope;
+
     // execute "patch.tjs"
     ttstr strPatchError;
+    const ttstr patchPath = TVPProjectDir + TJS_N("patch.tjs");
+    StartupPatchSnapshot patchSnapshot;
+    bool patchThrew = false;
+    bool patchDeferred = false;
     try
     {
-        ttstr patch = TVPProjectDir + "patch.tjs";
-        TVPAddLog(TJS_N("(info) Loading patch script : ") + patch);
-        if (TVPIsExistentStorageNoSearch(patch))
-            TVPExecuteStorage(patch);
+        TVPAddLog(TJS_N("(info) Loading patch script : ") + patchPath);
+        if (TVPIsExistentStorageNoSearch(patchPath))
+        {
+            TVPCaptureStartupPatchSnapshot(patchSnapshot);
+            TVPExecuteStorage(patchPath);
+            if (TVPRestoreScriptLoader(patchSnapshot, true))
+                TVPAddLog(TJS_N("(info) Restored Scripts.execStorage over no-op startup patch"));
+            const size_t restored = TVPRestoreNativeLayerEffects(patchSnapshot);
+            if (restored)
+                TVPAddLog(ttstr(TJS_N("(info) Kept ")) + ttstr((tjs_int)restored) +
+                          TJS_N(" native Layer effects over empty patch methods"));
+        }
     }
     catch (const TJS::eTJSScriptError& e)
     {
-        ttstr& msg = strPatchError;
-        msg += e.GetMessage();
-        const tjs_char* pszBlockName = e.GetBlockName();
-        if (pszBlockName && *pszBlockName)
+        patchThrew = true;
+        if (TVPTryDeferStartupPatch(e, patchPath, patchSnapshot))
         {
-            msg += TJS_N("\n@line(");
-            tjs_char tmp[34];
-            msg += TJS_int_to_str(e.GetSourceLine(), tmp);
-            msg += TJS_N(") ");
-            msg += pszBlockName;
+            patchDeferred = true;
         }
-        msg += TJS_N("\n");
-        msg += e.GetTrace();
+        else
+        {
+            ttstr& msg = strPatchError;
+            msg += e.GetMessage();
+            const tjs_char* pszBlockName = e.GetBlockName();
+            if (pszBlockName && *pszBlockName)
+            {
+                msg += TJS_N("\n@line(");
+                tjs_char tmp[34];
+                msg += TJS_int_to_str(e.GetSourceLine(), tmp);
+                msg += TJS_N(") ");
+                msg += pszBlockName;
+            }
+            msg += TJS_N("\n");
+            msg += e.GetTrace();
+        }
     }
     catch (const TJS::eTJS& e)
     {
+        patchThrew = true;
         if (!TVPSystemUninitCalled)
             strPatchError = e.GetMessage();
     }
     catch (const std::exception& e)
     {
+        patchThrew = true;
         strPatchError = e.what();
     }
     catch (const tjs_char* e)
     {
+        patchThrew = true;
         strPatchError = e;
+    }
+    if (patchThrew && !patchDeferred)
+    {
+        TVPRestoreScriptLoader(patchSnapshot, false);
+        TVPRestoreNativeLayerEffects(patchSnapshot);
     }
 
     if (!strPatchError.IsEmpty())
@@ -1417,6 +1683,35 @@ void TVPExecuteStartupScript()
             // try direct execute initialize.tjs to compatible for some patch
             TVPExecuteStorage(TJS_N("System/Initialize.tjs"));
             TVPStartupSuccess = true;
+        }
+        if (TVPStartupPatchPending && !TVPDeferredStartupPatchPath.IsEmpty())
+        {
+            const ttstr deferredPath = TVPDeferredStartupPatchPath;
+            TVPStartupPatchPending = false;
+            TVPDeferredStartupPatchPath.Clear();
+            StartupPatchSnapshot replaySnapshot;
+            TVPCaptureStartupPatchSnapshot(replaySnapshot);
+            try
+            {
+                TVPExecuteStorage(deferredPath);
+                TVPRestoreScriptLoader(replaySnapshot, true);
+                TVPRestoreNativeLayerEffects(replaySnapshot);
+                TVPAddLog(ttstr(TJS_N("(info) Deferred startup patch replayed: ")) +
+                          deferredPath);
+            }
+            catch (const TJS::eTJS& e)
+            {
+                TVPRestoreScriptLoader(replaySnapshot, false);
+                TVPRestoreNativeLayerEffects(replaySnapshot);
+                TVPAddLog(ttstr(TJS_N("[diag] deferred startup patch failed: ")) +
+                          e.GetMessage());
+            }
+            catch (...)
+            {
+                TVPRestoreScriptLoader(replaySnapshot, false);
+                TVPRestoreNativeLayerEffects(replaySnapshot);
+                TVPAddLog(TJS_N("[diag] deferred startup patch failed non-TJS exception"));
+            }
         }
         TVPAddLog(TJS_N("(info) Startup script ended."));
         try

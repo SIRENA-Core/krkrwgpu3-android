@@ -885,104 +885,116 @@ static tjs_uint TVPRebuildAutoPathTable()
 
     tjs_uint totalcount = 0;
 
-    std::vector<ttstr>::iterator it;
-    for (it = TVPAutoPathList.begin(); it != TVPAutoPathList.end(); it++)
+    // Register root-level entries before nested entries so a helper such as
+    // tools/startup.tjs cannot shadow the package's root startup.tjs. Within
+    // each pass, auto path registration order still decides priority (patch
+    // archives before data archives).
+    for (int pass = 0; pass < 2; ++pass)
     {
-        const ttstr& path = *it;
-        tjs_uint count = 0;
-
-        const tjs_char* sharp_pos = TJS_strchr(path.c_str(), TVPArchiveDelimiter);
-        if (sharp_pos)
+        std::vector<ttstr>::iterator it;
+        for (it = TVPAutoPathList.begin(); it != TVPAutoPathList.end(); it++)
         {
-            // this storagename indicates a file in an archive
+            const ttstr& path = *it;
+            tjs_uint count = 0;
 
-            ttstr arcname(path, (int)(sharp_pos - path.c_str()));
-            ttstr in_arc_name(sharp_pos + 1);
-            tTVPArchive::NormalizeInArchiveStorageName(in_arc_name);
-            // Archive normalization removes the trailing slash. Restore it before prefix
-            // matching so that "main/" cannot be mistaken for the start of "main2/...",
-            // and so relative subdirectories are measured from after the delimiter.
-            if (!in_arc_name.IsEmpty() && in_arc_name.GetLastChar() != TJS_N('/'))
-                in_arc_name += TJS_N('/');
-            tjs_int in_arc_name_len = in_arc_name.GetLen();
-
-            tTVPArchive* arc;
-            arc = TVPArchiveCache.Get(arcname);
-
-            try
+            const tjs_char* sharp_pos = TJS_strchr(path.c_str(), TVPArchiveDelimiter);
+            if (sharp_pos)
             {
-                tjs_uint storagecount = arc->GetCount();
+                // this storagename indicates a file in an archive
 
-                // get first index which the item has 'in_arc_name' as its start
-                // of the string.
-                tjs_int i = arc->GetFirstIndexStartsWith(in_arc_name);
-                if (i != -1)
+                ttstr arcname(path, (int)(sharp_pos - path.c_str()));
+                ttstr in_arc_name(sharp_pos + 1);
+                tTVPArchive::NormalizeInArchiveStorageName(in_arc_name);
+                // Archive normalization removes the trailing slash. Restore it before prefix
+                // matching so that "main/" cannot be mistaken for the start of "main2/...",
+                // and so relative subdirectories are measured from after the delimiter.
+                if (!in_arc_name.IsEmpty() && in_arc_name.GetLastChar() != TJS_N('/'))
+                    in_arc_name += TJS_N('/');
+                tjs_int in_arc_name_len = in_arc_name.GetLen();
+
+                tTVPArchive* arc;
+                arc = TVPArchiveCache.Get(arcname);
+
+                try
                 {
-                    for (; i < (tjs_int)storagecount; i++)
-                    {
-                        ttstr name = arc->GetName(i);
+                    tjs_uint storagecount = arc->GetCount();
 
-                        if (name.StartsWith(in_arc_name))
+                    // get first index which the item has 'in_arc_name' as its start
+                    // of the string.
+                    tjs_int i = arc->GetFirstIndexStartsWith(in_arc_name);
+                    if (i != -1)
+                    {
+                        for (; i < (tjs_int)storagecount; i++)
                         {
-                            // 归档内子目录文件也要进入 AutoPath 表，才能让 KAG 的裸名加载
-                            // （如 "UpdateConfig.tjs"）在纯归档模式下解析到
-                            // "启动游戏.xp3>system/UpdateConfig.tjs"。
-                            // 关键：value 必须保留子目录前缀，否则合并路径会丢失 "system/"。
-                            ttstr relative_name(name.c_str() + in_arc_name_len);
-                            ttstr subdir_prefix = TVPExtractStoragePath(relative_name);
-                            ttstr sname = TVPExtractStorageName(name);
-                            // `path` is the caller-provided auto-path and may be
-                            // "archive.xp3>main" without a trailing delimiter.
-                            // Build the value from the normalized archive prefix;
-                            // otherwise a child such as common/override.tjs becomes
-                            // "archive.xp3>maincommon/override.tjs".
-                            // 已存在则不覆盖：auto path 按注册顺序遍历，先注册的
-                            // （patch.xp3 优先于 data.xp3）胜出，对齐原版 krkr2 的
-                            // "首个 wins" 补丁覆盖语义；否则后遍历的 data.xp3 会
-                            // 覆盖 patch.xp3 的汉化版脚本导致补丁失效。
-                            if (!TVPAutoPathTable.Find(sname))
-                                TVPAutoPathTable.Add(
-                                    sname,
-                                    arcname + TVPArchiveDelimiter + in_arc_name + subdir_prefix);
-                            count++;
-                        }
-                        else
-                        {
-                            // no need to check more;
-                            // because the list is sorted by the name.
-                            break;
+                            ttstr name = arc->GetName(i);
+
+                            if (name.StartsWith(in_arc_name))
+                            {
+                                // 归档内子目录文件也要进入 AutoPath 表，才能让 KAG 的裸名加载
+                                // （如 "UpdateConfig.tjs"）在纯归档模式下解析到
+                                // "启动游戏.xp3>system/UpdateConfig.tjs"。
+                                // 关键：value 必须保留子目录前缀，否则合并路径会丢失 "system/"。
+                                ttstr relative_name(name.c_str() + in_arc_name_len);
+                                ttstr subdir_prefix = TVPExtractStoragePath(relative_name);
+                                const bool nested = !subdir_prefix.IsEmpty();
+                                if (nested == (pass == 1))
+                                {
+                                    ttstr sname = TVPExtractStorageName(name);
+                                    // `path` is the caller-provided auto-path and may be
+                                    // "archive.xp3>main" without a trailing delimiter.
+                                    // Build the value from the normalized archive prefix;
+                                    // otherwise a child such as common/override.tjs becomes
+                                    // "archive.xp3>maincommon/override.tjs".
+                                    // 已存在则不覆盖：auto path 按注册顺序遍历，先注册的
+                                    // （patch.xp3 优先于 data.xp3）胜出，对齐原版 krkr2 的
+                                    // "首个 wins" 补丁覆盖语义；否则后遍历的 data.xp3 会
+                                    // 覆盖 patch.xp3 的汉化版脚本导致补丁失效。
+                                    if (!TVPAutoPathTable.Find(sname))
+                                        TVPAutoPathTable.Add(
+                                            sname, arcname + TVPArchiveDelimiter + in_arc_name +
+                                                       subdir_prefix);
+                                    count++;
+                                }
+                            }
+                            else
+                            {
+                                // no need to check more;
+                                // because the list is sorted by the name.
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            catch (...)
-            {
+                catch (...)
+                {
+                    arc->Release();
+                    throw;
+                }
                 arc->Release();
-                throw;
             }
-            arc->Release();
-        }
-        else
-        {
-            // normal folder
-            class tLister : public iTVPStorageLister
+            else if (pass == 0)
             {
-            public:
-                std::vector<ttstr> list;
-                void Add(const ttstr& file) { list.push_back(file); }
-            } lister;
+                // normal folder
+                class tLister : public iTVPStorageLister
+                {
+                public:
+                    std::vector<ttstr> list;
+                    void Add(const ttstr& file) { list.push_back(file); }
+                } lister;
 
-            TVPStorageMediaManager.GetListAt(path, &lister);
-            for (std::vector<ttstr>::iterator i = lister.list.begin(); i != lister.list.end(); i++)
-            {
-                // 同归档分支：已存在则不覆盖，先注册者（补丁）胜出
-                if (!TVPAutoPathTable.Find(*i))
-                    TVPAutoPathTable.Add(*i, path);
-                count++;
+                TVPStorageMediaManager.GetListAt(path, &lister);
+                for (std::vector<ttstr>::iterator i = lister.list.begin();
+                     i != lister.list.end(); i++)
+                {
+                    // 同归档分支：已存在则不覆盖，先注册者（补丁）胜出
+                    if (!TVPAutoPathTable.Find(*i))
+                        TVPAutoPathTable.Add(*i, path);
+                    count++;
+                }
             }
-        }
 
-        totalcount += count;
+            totalcount += count;
+        }
     }
 
     tjs_uint64 endtick = TVPGetTickCount();

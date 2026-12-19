@@ -34,6 +34,14 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/debug_contract.cpp")
     target_compile_options(debug_contract PRIVATE -UNDEBUG)
     target_link_libraries(debug_contract PRIVATE krkrsdl3)
+    add_executable(archive_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/archive_contract.cpp")
+    target_compile_options(archive_contract PRIVATE -UNDEBUG)
+    target_link_libraries(archive_contract PRIVATE krkrsdl3)
+    add_executable(startup_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/startup_contract.cpp")
+    target_compile_options(startup_contract PRIVATE -UNDEBUG)
+    target_link_libraries(startup_contract PRIVATE krkrsdl3)
     if(KR_NATIVE_HOST)
         add_executable(pump_contract EXCLUDE_FROM_ALL
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../nativehost/pump_contract.cpp"

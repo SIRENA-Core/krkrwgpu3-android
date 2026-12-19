@@ -88,9 +88,11 @@ public:
     struct tArchiveItem
     {
         ttstr Name;
+        ttstr StoredDigest;
         tjs_uint32 FileHash;
         tjs_uint64 OrgSize; // original ( uncompressed ) size
         tjs_uint64 ArcSize; // in-archive size
+        bool HasMappedName = false;
         std::vector<tTVPXP3ArchiveSegment> Segments;
         bool operator<(const tArchiveItem& rhs) const { return this->Name < rhs.Name; }
     };

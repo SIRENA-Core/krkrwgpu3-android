@@ -65,6 +65,13 @@ public:
 private:
     void AddToHash();
 
+protected:
+    // Canonical names are indexed on first lookup and take priority over aliases.
+    void AddLookupAlias(const ttstr& normalizedName, tjs_uint index)
+    {
+        Hash.Add(normalizedName, index);
+    }
+
 public:
     tTJSBinaryStream* CreateStream(const ttstr& name);
     bool IsExistent(const ttstr& name);

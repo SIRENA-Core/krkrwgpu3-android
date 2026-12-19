@@ -23,7 +23,13 @@
 #include "UtilStreams.h"
 #include "TVPArchive.h"
 #include "PlatformMutex.h"
+#include "md5.h"
 
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <set>
+#include <vector>
 #include <zlib.h>
 
 //---------------------------------------------------------------------------
@@ -171,6 +177,66 @@ static bool TVPIsXP3Archive(const ttstr& name)
     }
 }
 
+namespace
+{
+ttstr ReadXP3MappedName(const tjs_uint8* record, tjs_uint size)
+{
+    if (!record || size < 6)
+        return {};
+    const tjs_uint length = static_cast<tjs_uint>(record[4]) |
+                            (static_cast<tjs_uint>(record[5]) << 8);
+    if (!length || length > (size - 6) / 2)
+        return {};
+    std::vector<tjs_uint16> units(length + 1, 0);
+    const tjs_uint8* utf16 = record + 6;
+    for (tjs_uint i = 0; i < length; ++i)
+    {
+        units[i] = static_cast<tjs_uint16>(utf16[2 * i]) |
+                   (static_cast<tjs_uint16>(utf16[2 * i + 1]) << 8);
+        if (!units[i] && i + 1 != length)
+            return {};
+    }
+    return TVPStringFromBMPUnicode(units.data(), static_cast<tjs_int>(length));
+}
+
+// eliF pairs the authored path with a File.info name containing the MD5 of
+// its lowercase UTF-16LE bytes. Patch archives can give every file hash zero.
+ttstr XP3PathDigest(const ttstr& name)
+{
+    const ttstr lower = name.AsLowerCase();
+    const tjs_int64 units = TVPUtf8ToWideCharString(lower.c_str(), nullptr);
+    if (units < 0)
+        return {};
+    std::vector<tjs_wchar> wide(static_cast<size_t>(units) + 1, 0);
+    if (units > 0 &&
+        TVPUtf8ToWideCharString(lower.c_str(), wide.data()) != units)
+        return {};
+    std::vector<tjs_uint8> bytes;
+    bytes.reserve(static_cast<size_t>(units) * 2);
+    for (tjs_int64 i = 0; i < units; ++i)
+    {
+        const tjs_uint16 code = static_cast<tjs_uint16>(wide[static_cast<size_t>(i)]);
+        bytes.push_back(static_cast<tjs_uint8>(code & 0xff));
+        bytes.push_back(static_cast<tjs_uint8>(code >> 8));
+    }
+
+    md5_state_t state;
+    md5_byte_t digest[16];
+    md5_init(&state);
+    md5_append(&state, bytes.data(), static_cast<int>(bytes.size()));
+    md5_finish(&state, digest);
+
+    const char hex[] = "0123456789abcdef";
+    char key[33] = {};
+    for (size_t i = 0; i < sizeof(digest); ++i)
+    {
+        key[2 * i] = hex[digest[i] >> 4];
+        key[2 * i + 1] = hex[digest[i] & 15];
+    }
+    return ttstr(key);
+}
+} // namespace
+
 //---------------------------------------------------------------------------
 void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeName)
 {
@@ -182,11 +248,24 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
     static const tjs_uint8 cn_info[] = {0x69 /*'i'*/, 0x6e /*'n'*/, 0x66 /*'f'*/, 0x6f /*'o'*/};
     static const tjs_uint8 cn_segm[] = {0x73 /*'s'*/, 0x65 /*'e'*/, 0x67 /*'g'*/, 0x6d /*'m'*/};
     static const tjs_uint8 cn_adlr[] = {0x61 /*'a'*/, 0x64 /*'d'*/, 0x6c /*'l'*/, 0x72 /*'r'*/};
+    static const tjs_uint8 cn_hnfn[] = {0x68 /*'h'*/, 0x6e /*'n'*/, 0x66 /*'f'*/, 0x6e /*'n'*/};
+    static const tjs_uint8 cn_eliF[] = {'e', 'l', 'i', 'F'};
 
     TVPAddLog(
         TVPFormatMessage(TVPInfoTryingToReadXp3VirtualFileSystemInformationFrom, ArchiveName));
 
     int segmentcount = 0;
+    // XP3 v3 stores real names in top-level hnfn chunks while File.info
+    // contains an opaque name. Different files can share the same content
+    // hash, and the mappings can span continued index blocks, so retain every
+    // name in archive order instead of overwriting it by hash.
+    struct tXP3FilenameMappings
+    {
+        std::vector<ttstr> Names;
+        size_t Next = 0;
+    };
+    std::map<tjs_uint32, tXP3FilenameMappings> filenameMap;
+    std::map<ttstr, ttstr> pathsByDigest;
     try
     {
         // retrieve archive offset
@@ -265,6 +344,26 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 TVPThrowExceptionMessage(TVPReadError);
             }
 
+            // Collect v3 hash-to-filename mappings before parsing File chunks;
+            // hnfn chunks are not guaranteed to precede File chunks.
+            tjs_uint ch_hnfn_start = 0;
+            tjs_uint ch_hnfn_size = index_size;
+            for (;;)
+            {
+                if (!FindChunk(indexdata, cn_hnfn, ch_hnfn_start, ch_hnfn_size))
+                    break;
+                const ttstr mappedName =
+                    ReadXP3MappedName(indexdata + ch_hnfn_start, ch_hnfn_size);
+                if (!mappedName.IsEmpty())
+                {
+                    const tjs_uint32 hash =
+                        static_cast<tjs_uint32>(ReadI32FromMem(indexdata + ch_hnfn_start));
+                    filenameMap[hash].Names.push_back(mappedName);
+                }
+                ch_hnfn_start += ch_hnfn_size;
+                ch_hnfn_size = index_size - ch_hnfn_start;
+            }
+
             // read index information from memory
             tjs_uint ch_file_start = 0;
             tjs_uint ch_file_size = index_size;
@@ -293,8 +392,6 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 ttstr name = TVPStringFromBMPUnicode(
                     (const tjs_uint16*)(indexdata + ch_info_start + 22), len);
                 item.Name = name;
-                if (normalizeName)
-                    NormalizeInArchiveStorageName(item.Name);
 
                 // find 'segm' sub-chunk
                 // Each of in-archive storages can be splitted into some
@@ -341,6 +438,16 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 // read 'aldr' sub-chunk
                 item.FileHash = ReadI32FromMem(indexdata + ch_adlr_start);
 
+                const auto mappedName = filenameMap.find(item.FileHash);
+                if (mappedName != filenameMap.end() &&
+                    mappedName->second.Next < mappedName->second.Names.size())
+                {
+                    item.Name = mappedName->second.Names[mappedName->second.Next++];
+                    item.HasMappedName = true;
+                }
+                if (normalizeName)
+                    NormalizeInArchiveStorageName(item.Name);
+
                 // push information
                 ItemVector.push_back(item);
 
@@ -350,13 +457,80 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 Count++;
             }
 
+            // eliF chunks map path digests to authored paths; they may appear
+            // after the File entries or in a later index block.
+            tjs_uint ch_elif_start = 0;
+            tjs_uint ch_elif_size = index_size;
+            for (;;)
+            {
+                if (!FindChunk(indexdata, cn_eliF, ch_elif_start, ch_elif_size))
+                    break;
+                const ttstr mappedName =
+                    ReadXP3MappedName(indexdata + ch_elif_start, ch_elif_size);
+                if (!mappedName.IsEmpty())
+                    pathsByDigest.emplace(XP3PathDigest(mappedName), mappedName);
+                ch_elif_start += ch_elif_size;
+                ch_elif_size = index_size - ch_elif_start;
+            }
+
             if (!(index_flag & TVP_XP3_INDEX_CONTINUE))
                 break; // continue reading index when the bit sets
         }
 
+        // Mapped files take precedence over literal placeholders with the
+        // same lookup name, including when enumerating original-case names.
+        const auto lookupName = [normalizeName](ttstr name)
+        {
+            if (!normalizeName)
+                NormalizeInArchiveStorageName(name);
+            return name;
+        };
+        std::set<ttstr> mappedNames;
+        for (auto& item : ItemVector)
+        {
+            // The eliF table can follow its File entries in a later index.
+            if (!pathsByDigest.empty() && !item.HasMappedName && item.Name.GetLen() == 32)
+            {
+                const auto found = pathsByDigest.find(item.Name.AsLowerCase());
+                if (found != pathsByDigest.end())
+                {
+                    item.StoredDigest = found->first;
+                    item.Name = found->second;
+                    if (normalizeName)
+                        NormalizeInArchiveStorageName(item.Name);
+                    item.HasMappedName = true;
+                }
+            }
+            if (item.HasMappedName)
+                mappedNames.insert(lookupName(item.Name));
+        }
+        if (!mappedNames.empty())
+        {
+            ItemVector.erase(std::remove_if(ItemVector.begin(), ItemVector.end(),
+                                            [&](const tArchiveItem& item)
+                                            {
+                                                return !item.HasMappedName &&
+                                                       mappedNames.count(
+                                                           lookupName(item.Name)) != 0;
+                                            }),
+                             ItemVector.end());
+        }
+        Count = static_cast<tjs_int>(ItemVector.size());
+
         // sort item vector by its name (required for tTVPArchive specification)
         if (normalizeName)
             std::stable_sort(ItemVector.begin(), ItemVector.end());
+
+        // Register the on-disk names against their final stream indices.
+        if (!pathsByDigest.empty())
+        {
+            for (tjs_uint i = 0; i < ItemVector.size(); ++i)
+            {
+                const ttstr& digest = ItemVector[i].StoredDigest;
+                if (!digest.IsEmpty())
+                    AddLookupAlias(digest, i);
+            }
+        }
     }
     catch (...)
     {

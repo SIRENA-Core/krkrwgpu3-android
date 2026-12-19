@@ -161,6 +161,7 @@ Rust 工具链锁定为 1.96.0，目标 `aarch64-linux-android`（见 [rust/rust
 - `pump_contract`：仅 `KR_NATIVE_HOST` 下生成，直接编译真实 `native_pump.cpp` 并链接 `kr_presenter`（C 组）或 `kr_runtime`（D 组），不依赖 SDL/JNI/`libkrkrsdl3.so`，覆盖平台泵唤醒序号与等待契约。
 - `audio_contract`：编译 `audio_aaudio.cpp` 与 fake AAudio 函数表（`KR_TEST_AAUDIO_FAKE=1`），不链接 `libkrkrsdl3.so` 或 SDL，覆盖 AAudio 生命周期、断线重开、回调退出、打开失败与格式/通道不匹配。
 - `file_contract`：平台文件契约，不依赖 SDL，可从原生构建目录构建并配合 `libkrkrsdl3.so` 运行。
+- `layer_contract`、`debug_contract`、`archive_contract`、`startup_contract`：内核表层行为契约，覆盖指针 down-owner、Layer accessibility JSON、TJS 行钩子、XP3 `hnfn`/`eliF` 别名与归档根目录优先级、启动补丁空函数保护和延迟重放；说明见 [tests/core/README.md](tests/core/README.md)。
 - 旧 A/B 渲染/会话契约：`renderer_contract`、`mesh_contract`、`stage_contract`、`session_contract`（`session_contract` 在 `KR_NATIVE_HOST` 或 `KR_RUST_LOOP` 变体跳过）；`contracts.cmake` 还提供 `KR_TEST_WGPU_RETRY`/`KR_TEST_WGPU_STARTUP_FAIL` 等测试注入选项，仅限专用测试构建。
 
 主机侧 Rust 单元测试可在 `rust/` 下执行 `cargo test --features scheduler --locked`。设备与宿主回归入口：
@@ -168,6 +169,7 @@ Rust 工具链锁定为 1.96.0，目标 `aarch64-linux-android`（见 [rust/rust
 - [tests/nativehost/README.md](tests/nativehost/README.md)：C/D 原生宿主与隔离 APK 构建、`pump_contract`、`audio_contract`、`tests/nativehost/check.py`（冷启动/触摸/UI/IME/恢复/销毁等）、`tests/nativehost/software.py`（D 显式软件与 C 启动回退）、`tests/session/audio.py` 与 `tests/session/audio_failure.py` 的 `--native-host` 用法。
 - [tests/render/README.md](tests/render/README.md)：旧 A/B 渲染/会话/调度回归、`rust_contract`、`mesh_contract`/`renderer_contract`/`stage_contract`、故障注入与 G2 完整游戏隔离验证。
 - [tests/session/README.md](tests/session/README.md)：S6 AAudio、S7 软件输出、S5d UI/JNI、S1 参数矩阵与 S3 调度等会话宿主回归脚本说明。
+- [tests/core/README.md](tests/core/README.md)：`layer_contract`、`debug_contract`、`archive_contract`、`startup_contract` 的表层行为契约与 TJS 行钩子/Layer accessibility 诊断接口。
 
 ## macOS Metal 宿主（第二平台）
 
