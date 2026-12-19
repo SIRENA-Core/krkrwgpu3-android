@@ -170,6 +170,57 @@ public:
                           float opacity,
                           const float* colorModulation = nullptr) = 0;
 
+    // ---- MotionPlayer (E-mote) 绘制能力扩展 ----
+    // 默认空实现；未调用这些接口时原有绘制行为完全不变。
+    //
+    // DrawMesh 与 MotionBlend 的约定：
+    //   Motion 兼容层把 packedColor（RGBA 各通道乘数，含 opacity 在 A 通道：
+    //   R = bits0..7, G = 8..15, B = 16..23, A = 24..31，各通道按 /255 归一化）
+    //   转成 colorModulation 传给 DrawMesh，并把 opacity 传 1.0f。纹理先按
+    //   colorModulation 各通道调制（等效 GL 着色器 `s *= color`），再参与下述
+    //   混合/alpha test；alpha test 与混合均发生在调制之后。
+    //
+    // SetMotionBlend 选择随后 DrawMesh 的混合模式（MotionBlendMode 枚举）；
+    // 调用 SetBlendMode（旧混合码）会退出 motion 混合路径，恢复旧行为。
+    // SetAlphaTest / SetStencil 状态作用于随后 DrawMesh，直到再次修改或
+    // EndStencil / BeginStencil 重置。
+    enum MotionBlendMode
+    {
+        MOTION_BLEND_ALPHA = 0,     // 参照 AlphaBlend_color_a（GL_FUNC_ADD, SRC_ALPHA,
+                                    // ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA）
+        MOTION_BLEND_ALPHA_ADD = 1, // 参照 AlphaBlend_color（GL_SRC_ALPHA, ONE_MINUS_SRC_ALPHA,
+                                    // ZERO, ONE；按需保留）
+        MOTION_BLEND_PS_ADD = 2,    // 参照 PsAddBlend_color
+        MOTION_BLEND_PS_SUB = 3,    // 参照 PsSubBlend_color
+        MOTION_BLEND_PS_MUL = 4,    // 参照 PsMulBlend_color
+        MOTION_BLEND_PS_SCREEN = 5, // 参照 PsScreenBlend_color
+    };
+    // 当前后端是否支持上述 motion 能力（软件与 wgpu 均返回 true）。
+    virtual bool SupportsMotionPipeline() const { return false; }
+    // 清空 target 的 stencil 缓冲并关闭 stencil 测试；target 为后端目标句柄
+    // （与 SetTarget 同值）。
+    virtual void BeginStencil(void* target) { (void)target; }
+    // 语义严格对应参照 MotionRenderBackend.cpp applyStencilState_guess（GL 语义）：
+    //   writeRef != 0：开启测试（LEQUAL, ref=writeRef, mask=255）；maskRef != 0 时写入掩码
+    //     maskRef（REPLACE），否则 KEEP
+    //   writeRef == 0 && maskRef != 0：开启测试（ALWAYS, ref=maskRef, mask=255），写入掩码
+    //     maskRef（REPLACE）
+    //   writeRef == 0 && maskRef == 0：关闭测试
+    // 写入按 GL 规则：(old & ~maskRef) | (value & maskRef)，测试通过才写入。
+    virtual void SetStencil(unsigned char maskRef, unsigned char writeRef)
+    {
+        (void)maskRef;
+        (void)writeRef;
+    }
+    // 结束 stencil 阶段并关闭 stencil 测试。
+    virtual void EndStencil() {}
+    // 选择 motion 混合模式（MotionBlendMode 枚举）；作用于后续 DrawMesh。
+    virtual void SetMotionBlend(int mode) { (void)mode; }
+    // <=0 关闭；否则对颜色调制后的 src.a < threshold 的片元丢弃（参照
+    // RenderManager_ogl.cpp AlphaTest：threshold 为 0..255 尺度，等价于
+    // 归一化 alpha < threshold / 255.0）。丢弃发生在 stencil/颜色写入之前。
+    virtual void SetAlphaTest(int threshold) { (void)threshold; }
+
     // ---- Layer 合成（图层合成路径，供 DrawDeviceD3D 的 GPU RenderManager 使用）----
     // 与 2D 网格（DrawMesh，emoteplayer 用）的区别：混合公式遵循软件 RenderManager
     // （gl/tvpgl.cpp 的 bm* 方法语义），而非 emoteplayer 的混合约定。GL/VK/SW

@@ -16,7 +16,7 @@ const UNIFORM_SIZE: u64 = 64;
 const UNIFORM_STRIDE: u64 = 256;
 const READBACK_ALIGN: u32 = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum MeshBlend {
     Alpha,
     MulOld,
@@ -25,6 +25,12 @@ enum MeshBlend {
     PmaAdd,
     PmaMul,
     Layer,
+    MotionAlpha,
+    MotionAlphaAdd,
+    MotionPsAdd,
+    MotionPsSub,
+    MotionPsMul,
+    MotionPsScreen,
 }
 
 impl MeshBlend {
@@ -37,6 +43,14 @@ impl MeshBlend {
             30 => Some(Self::PmaNormal),
             31 => Some(Self::PmaAdd),
             32 => Some(Self::PmaMul),
+            // Motion (E-mote) reference modes; codes 0..5 are mapped to 40..45 by
+            // the C++ wgpu backend so legacy codes keep their old meaning.
+            40 => Some(Self::MotionAlpha),
+            41 => Some(Self::MotionAlphaAdd),
+            42 => Some(Self::MotionPsAdd),
+            43 => Some(Self::MotionPsSub),
+            44 => Some(Self::MotionPsMul),
+            45 => Some(Self::MotionPsScreen),
             _ => None,
         }
     }
@@ -50,7 +64,9 @@ impl MeshBlend {
             operation: BlendOperation::Add,
         };
         let (color, alpha) = match self {
-            Self::Layer => return BlendState::REPLACE,
+            Self::Layer | Self::MotionPsAdd | Self::MotionPsSub => {
+                return BlendState::REPLACE
+            }
             Self::Alpha => (
                 add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
                 BlendComponent {
@@ -79,9 +95,39 @@ impl MeshBlend {
                 add(BlendFactor::Dst, BlendFactor::OneMinusSrcAlpha),
                 add(BlendFactor::Zero, BlendFactor::One),
             ),
+            // AlphaBlend_color_a: RGB (SRC_ALPHA, ONE_MINUS_SRC_ALPHA),
+            // alpha (ONE, ONE_MINUS_SRC_ALPHA).
+            Self::MotionAlpha => (
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+            ),
+            // AlphaBlend_color: RGB (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), alpha (ZERO, ONE).
+            Self::MotionAlphaAdd => (
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            // PsMulBlend_color: RGB (ZERO, SRC_COLOR), alpha (ZERO, ONE).
+            Self::MotionPsMul => (
+                add(BlendFactor::Zero, BlendFactor::Src),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            // PsScreenBlend_color: RGB (ONE_MINUS_DST_COLOR, ONE), alpha (ZERO, ONE).
+            Self::MotionPsScreen => (
+                add(BlendFactor::OneMinusDst, BlendFactor::One),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
         };
         BlendState { color, alpha }
     }
+}
+
+/// Pipeline key for GL-equivalent stencil states. The stencil reference value is
+/// dynamic (`pass.set_stencil_reference`); compare/replace/write-mask are baked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct StencilKey {
+    less_equal: bool,
+    replace: bool,
+    write_mask: u8,
 }
 
 struct Resource {
@@ -89,11 +135,14 @@ struct Resource {
     target: bool,
     width: u32,
     height: u32,
+    /// Lazily created depth24plus-stencil8 attachment for targets.
+    stencil: Option<TextureView>,
 }
 
 #[derive(Clone, Copy)]
 enum FrameCmd {
     Clear { target: u64, color: [f64; 4] },
+    ClearStencil { target: u64 },
     Draw(usize),
 }
 
@@ -110,6 +159,10 @@ struct DrawCmd {
     opacity: f32,
     modulation: [f32; 4],
     uniform_color: [f32; 4],
+    stencil_mode: u8,
+    stencil_ref: u32,
+    stencil_write_mask: u8,
+    alpha_threshold: f32,
     vertex_offset: u32,
     index_offset: u32,
     index_count: u32,
@@ -137,6 +190,9 @@ pub struct MeshDraw<'a> {
     pub texture: u64,
     pub mask: u64,
     /// bit0: mask_inverted, bit1: uniform_color_enable.
+    /// Motion extension bits (0 = disabled): bits 2..3 stencil mode, bits 4..11
+    /// stencil reference, bits 12..19 stencil write mask, bits 20..27 alpha test
+    /// threshold, bit 28 stencil-clear command. See rust/presenter/krwg.h.
     pub flags: u32,
     pub blend: u32,
     pub opacity: f32,
@@ -152,7 +208,9 @@ pub struct Renderer {
     texture_layout: BindGroupLayout,
     sampler: Sampler,
     mesh_layout: BindGroupLayout,
-    mesh_pipelines: Vec<(MeshBlend, RenderPipeline)>,
+    mesh_shader: ShaderModule,
+    mesh_pipeline_layout: PipelineLayout,
+    mesh_pipelines: HashMap<(MeshBlend, Option<StencilKey>), RenderPipeline>,
     dummy_mask: Image,
     layer_snapshot: Option<Image>,
     compositors: Vec<(TextureFormat, Compositor)>,
@@ -169,7 +227,29 @@ pub struct Renderer {
 
 impl DrawCmd {
     fn needs_snapshot(&self) -> bool {
-        matches!(self.layer_code, 101..=106 | 108 | 110)
+        // Layer modes that read the previous destination plus motion PsAdd/PsSub.
+        matches!(self.layer_code, 101..=106 | 108 | 110 | 200 | 201)
+    }
+
+    fn stencil_key(&self) -> Option<StencilKey> {
+        match self.stencil_mode {
+            1 => Some(StencilKey {
+                less_equal: true,
+                replace: false,
+                write_mask: 0,
+            }),
+            2 => Some(StencilKey {
+                less_equal: true,
+                replace: true,
+                write_mask: self.stencil_write_mask,
+            }),
+            3 => Some(StencilKey {
+                less_equal: false,
+                replace: true,
+                write_mask: self.stencil_write_mask,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -222,13 +302,13 @@ impl Renderer {
                 },
             ],
         });
-        let shader = device.create_shader_module(include_wgsl!("mesh.wgsl"));
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        let mesh_shader = device.create_shader_module(include_wgsl!("mesh.wgsl"));
+        let mesh_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("TVP mesh"),
             bind_group_layouts: &[Some(&mesh_layout)],
             immediate_size: 0,
         });
-        let mut mesh_pipelines = Vec::new();
+        let mut mesh_pipelines = HashMap::new();
         for blend in [
             MeshBlend::Layer,
             MeshBlend::Alpha,
@@ -238,40 +318,14 @@ impl Renderer {
             MeshBlend::PmaAdd,
             MeshBlend::PmaMul,
         ] {
-            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("TVP mesh"),
-                layout: Some(&pipeline_layout),
-                vertex: VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(VertexBufferLayout {
-                        array_stride: 16,
-                        step_mode: VertexStepMode::Vertex,
-                        attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2],
-                    })],
-                },
-                primitive: PrimitiveState {
-                    topology: PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format: TextureFormat::Rgba8Unorm,
-                        blend: Some(blend.blend_state()),
-                        write_mask: ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            mesh_pipelines.push((blend, pipeline));
+            let pipeline = Self::create_mesh_pipeline(
+                device,
+                &mesh_shader,
+                &mesh_pipeline_layout,
+                blend,
+                None,
+            );
+            mesh_pipelines.insert((blend, None), pipeline);
         }
         let dummy_mask = create_image(
             device,
@@ -302,6 +356,8 @@ impl Renderer {
             texture_layout,
             sampler,
             mesh_layout,
+            mesh_shader,
+            mesh_pipeline_layout,
             mesh_pipelines,
             dummy_mask,
             layer_snapshot: None,
@@ -316,6 +372,127 @@ impl Renderer {
             readback_buf: None,
             bind_cache: HashMap::new(),
         }
+    }
+
+    fn create_mesh_pipeline(
+        device: &Device,
+        shader: &ShaderModule,
+        pipeline_layout: &PipelineLayout,
+        blend: MeshBlend,
+        stencil: Option<StencilKey>,
+    ) -> RenderPipeline {
+        let depth_stencil = stencil.map(|key| {
+            let face = StencilFaceState {
+                compare: if key.less_equal {
+                    CompareFunction::LessEqual
+                } else {
+                    CompareFunction::Always
+                },
+                fail_op: StencilOperation::Keep,
+                depth_fail_op: StencilOperation::Keep,
+                pass_op: if key.replace {
+                    StencilOperation::Replace
+                } else {
+                    StencilOperation::Keep
+                },
+            };
+            // Depth24PlusStencil8 has a depth aspect, so wgpu requires
+            // depth_write_enabled to be Some; the depth test is always disabled
+            // for the mesh pipeline (motionplayer only uses stencil).
+            DepthStencilState {
+                format: TextureFormat::Depth24PlusStencil8,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: StencilState {
+                    front: face,
+                    back: face,
+                    read_mask: 0xFF,
+                    write_mask: u32::from(key.write_mask),
+                },
+                bias: Default::default(),
+            }
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("TVP mesh"),
+            layout: Some(pipeline_layout),
+            vertex: VertexState {
+                module: shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2],
+                })],
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: Some(blend.blend_state()),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn mesh_pipeline(&mut self, blend: MeshBlend, stencil: Option<StencilKey>) -> RenderPipeline {
+        let key = (blend, stencil);
+        if let Some(pipeline) = self.mesh_pipelines.get(&key) {
+            return pipeline.clone();
+        }
+        let pipeline = Self::create_mesh_pipeline(
+            &self.device,
+            &self.mesh_shader,
+            &self.mesh_pipeline_layout,
+            blend,
+            stencil,
+        );
+        self.mesh_pipelines.insert(key, pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_stencil(&mut self, id: u64) -> Option<TextureView> {
+        let Some(res) = self.resources.get_mut(&id) else {
+            return None;
+        };
+        if !res.target {
+            return None;
+        }
+        if let Some(view) = &res.stencil {
+            return Some(view.clone());
+        }
+        let width = res.width;
+        let height = res.height;
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("TVP target stencil"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Depth24PlusStencil8,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        res.stencil = Some(view.clone());
+        Some(view)
     }
 
     fn alloc_id(&mut self) -> Option<u64> {
@@ -351,6 +528,7 @@ impl Renderer {
                 target: false,
                 width,
                 height,
+                stencil: None,
             },
         );
         id
@@ -384,17 +562,17 @@ impl Renderer {
                 target: true,
                 width,
                 height,
+                stencil: None,
             },
         );
         id
     }
 
     fn resource_in_frame(&self, id: u64) -> bool {
-        self.frame
-            .cmds
-            .iter()
-            .any(|cmd| matches!(cmd, FrameCmd::Clear { target, .. } if *target == id))
-            || self.frame.draws.iter().any(|draw| {
+        self.frame.cmds.iter().any(|cmd| match cmd {
+            FrameCmd::Clear { target, .. } | FrameCmd::ClearStencil { target } => *target == id,
+            FrameCmd::Draw(_) => false,
+        }) || self.frame.draws.iter().any(|draw| {
                 draw.target == id || draw.texture == id || draw.mask == id
             })
     }
@@ -536,17 +714,39 @@ impl Renderer {
     pub fn draw_mesh(&mut self, draw: &MeshDraw<'_>) -> bool {
         if self.frame.draws.len() >= MAX_DRAWS
             || self.frame.cmds.len() >= MAX_COMMANDS
-            || draw.flags & !3 != 0
+            || draw.flags & 0xE000_0000 != 0
             || !draw.opacity.is_finite()
             || !draw.modulation.iter().all(|v| v.is_finite())
             || !draw.uniform_color.iter().all(|v| v.is_finite())
         {
             return false;
         }
+        let stencil_clear = draw.flags & (1 << 28) != 0;
+        if stencil_clear {
+            let Some(target) = self.resources.get(&draw.target) else {
+                return false;
+            };
+            if !target.target || self.frame.cmds.len() >= MAX_COMMANDS {
+                return false;
+            }
+            self.frame.cmds.push(FrameCmd::ClearStencil {
+                target: draw.target,
+            });
+            return true;
+        }
+        let stencil_mode = ((draw.flags >> 2) & 3) as u8;
+        let stencil_ref = (draw.flags >> 4) & 0xFF;
+        let stencil_write_mask = ((draw.flags >> 12) & 0xFF) as u8;
+        let alpha_test = (draw.flags >> 20) & 0xFF;
         let Some(blend) = MeshBlend::from_code(draw.blend) else {
             return false;
         };
-        if blend == MeshBlend::Layer && (draw.flags != 0 || draw.mask != 0) {
+        if blend == MeshBlend::Layer && (draw.flags & 3 != 0 || draw.mask != 0) {
+            return false;
+        }
+        if matches!(blend, MeshBlend::MotionPsAdd | MeshBlend::MotionPsSub) && draw.mask != 0 {
+            // PsAdd/PsSub sample the destination snapshot through the mask binding;
+            // combining them with an alpha mask is not supported and must fail loudly.
             return false;
         }
         let Some(target) = self.resources.get(&draw.target) else {
@@ -598,16 +798,23 @@ impl Renderer {
             texture: draw.texture,
             mask: draw.mask,
             blend,
-            layer_code: if blend == MeshBlend::Layer {
-                draw.blend
-            } else {
-                0
+            layer_code: match blend {
+                MeshBlend::Layer => draw.blend,
+                MeshBlend::MotionPsAdd => 200,
+                MeshBlend::MotionPsSub => 201,
+                MeshBlend::MotionPsMul => 202,
+                MeshBlend::MotionPsScreen => 203,
+                _ => 0,
             },
             mask_inverted: draw.flags & 1 != 0,
             uniform_enabled: draw.flags & 2 != 0,
             opacity: draw.opacity,
             modulation: draw.modulation,
             uniform_color: draw.uniform_color,
+            stencil_mode,
+            stencil_ref,
+            stencil_write_mask,
+            alpha_threshold: alpha_test as f32 / 255.0,
             vertex_offset,
             index_offset,
             index_count: draw.indices.len() as u32,
@@ -689,7 +896,9 @@ impl Renderer {
         }
         out[48..52].copy_from_slice(&flags.to_le_bytes());
         out[52..56].copy_from_slice(&draw.layer_code.to_le_bytes());
-        out[56..64].fill(0);
+        // pad1 slot now carries the normalized alpha-test threshold (0 = off).
+        out[56..60].copy_from_slice(&draw.alpha_threshold.to_le_bytes());
+        out[60..64].fill(0);
     }
 
     fn record_frame(
@@ -805,6 +1014,10 @@ impl Renderer {
             vertex_buf = Some(vb);
             index_buf = Some(ib);
         }
+        let mut draw_pipelines = Vec::with_capacity(frame.draws.len());
+        for draw in &frame.draws {
+            draw_pipelines.push(self.mesh_pipeline(draw.blend, draw.stencil_key()));
+        }
         let mut i = 0usize;
         while i < frame.cmds.len() {
             match frame.cmds[i] {
@@ -839,8 +1052,46 @@ impl Renderer {
                     });
                     i += 1;
                 }
+                FrameCmd::ClearStencil { target } => {
+                    let color_view = self
+                        .resources
+                        .get(&target)
+                        .ok_or("missing target")?
+                        .image
+                        .view
+                        .clone();
+                    let stencil_view = self.ensure_stencil(target).ok_or("missing stencil target")?;
+                    let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("TVP target stencil clear"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                            view: &stencil_view,
+                            depth_ops: Some(Operations {
+                                load: LoadOp::Clear(1.0),
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: Some(Operations {
+                                load: LoadOp::Clear(0),
+                                store: StoreOp::Store,
+                            }),
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    i += 1;
+                }
                 FrameCmd::Draw(slot) => {
                     let target = frame.draws[slot].target;
+                    let has_stencil = frame.draws[slot].stencil_key().is_some();
                     if frame.draws[slot].needs_snapshot() {
                         let src = &self
                             .resources
@@ -860,7 +1111,8 @@ impl Renderer {
                         match frame.cmds[end] {
                             FrameCmd::Draw(next)
                                 if frame.draws[next].target == target
-                                    && !frame.draws[next].needs_snapshot() =>
+                                    && !frame.draws[next].needs_snapshot()
+                                    && frame.draws[next].stencil_key().is_some() == has_stencil =>
                             {
                                 end += 1
                             }
@@ -874,6 +1126,23 @@ impl Renderer {
                         .image
                         .view
                         .clone();
+                    let stencil_view = if has_stencil {
+                        Some(self.ensure_stencil(target).ok_or("missing stencil target")?)
+                    } else {
+                        None
+                    };
+                    let depth_stencil_attachment =
+                        stencil_view.as_ref().map(|view| RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                        });
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("TVP mesh pass"),
                         color_attachments: &[Some(RenderPassColorAttachment {
@@ -885,7 +1154,7 @@ impl Renderer {
                                 store: StoreOp::Store,
                             },
                         })],
-                        depth_stencil_attachment: None,
+                        depth_stencil_attachment,
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,
@@ -899,14 +1168,10 @@ impl Renderer {
                             continue;
                         };
                         let draw = &frame.draws[draw_index];
-                        let pipeline = self
-                            .mesh_pipelines
-                            .iter()
-                            .find(|(blend, _)| *blend == draw.blend)
-                            .ok_or("missing pipeline")?
-                            .1
-                            .clone();
-                        pass.set_pipeline(&pipeline);
+                        if draw.stencil_mode != 0 {
+                            pass.set_stencil_reference(draw.stencil_ref);
+                        }
+                        pass.set_pipeline(&draw_pipelines[draw_index]);
                         let dynamic_offset = (draw_index as u64 * UNIFORM_STRIDE) as u32;
                         pass.set_bind_group(0, &bind_groups[draw_index], &[dynamic_offset]);
                         pass.draw_indexed(

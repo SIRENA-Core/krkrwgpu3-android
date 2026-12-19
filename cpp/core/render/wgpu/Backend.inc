@@ -35,6 +35,12 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
     bool enableUniformColor = false;
     float uniformColor[4] = {0, 0, 0, 0};
     bool skipDraw = false;
+    // Motion pipeline state forwarded to Rust via KrMeshCmd::flags/blend.
+    int motionBlend = -1; // -1 = legacy SetBlendMode path, 0..5 = MotionBlendMode
+    int alphaTestThreshold = 0;
+    int stencilMode = 0; // 0 off, 1 LEQUAL KEEP, 2 LEQUAL REPLACE, 3 ALWAYS REPLACE
+    uint8_t stencilRef = 0;
+    uint8_t stencilWriteMask = 0;
     int layerBlendMethod = 1;
     float layerOpacity = 1.0f;
     float layerColor[4] = {0, 0, 0, 0};
@@ -143,6 +149,7 @@ public:
     }
 
     const char* GetName() const override { return "wgpu"; }
+    bool SupportsMotionPipeline() const override { return true; }
     RenderCapabilities Capabilities() const override
     {
 #if defined(KR_WGPU_GPU_MESH)
@@ -486,9 +493,84 @@ public:
     {
         skipDraw = (mode == 6);
         blendMode = mode;
+        motionBlend = -1; // legacy blend code path disables motion blending
         enableUniformColor = (mode == 21 && color != nullptr);
         if (enableUniformColor)
             std::memcpy(uniformColor, color, sizeof(uniformColor));
+        // Clear the inherited motion override so fallback draws use the legacy
+        // path; inherited legacy blend state is left as it was.
+        TVPSoftwareRenderBackend::SetMotionBlend(-1);
+    }
+
+    void BeginStencil(void* target) override
+    {
+        if (auto* gpuTarget = FindGpuTarget(target))
+        {
+            // Queue a stencil-only clear; the Rust presenter lazily allocates the
+            // target's depth24plus-stencil8 attachment and clears stencil to 0.
+            KrMeshCmd cmd{};
+            cmd.target = gpuTarget->id;
+            cmd.flags = 1u << 28; // stencil-clear command
+            static const float dummyVertices[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            static const uint16_t dummyIndices[1] = {0};
+            if (!wg::DrawMesh(cmd, dummyVertices, 1, dummyIndices, 1))
+                wg::Failed();
+        }
+        stencilMode = 0;
+        stencilRef = 0;
+        stencilWriteMask = 0;
+        TVPSoftwareRenderBackend::BeginStencil(target);
+    }
+
+    void SetStencil(unsigned char maskRef, unsigned char writeRef) override
+    {
+        if (writeRef != 0)
+        {
+            stencilMode = maskRef != 0 ? 2 : 1;
+            stencilRef = writeRef;
+            stencilWriteMask = maskRef;
+        }
+        else if (maskRef != 0)
+        {
+            stencilMode = 3; // ALWAYS + REPLACE, ref = maskRef
+            stencilRef = maskRef;
+            stencilWriteMask = maskRef;
+        }
+        else
+        {
+            stencilMode = 0;
+            stencilRef = 0;
+            stencilWriteMask = 0;
+        }
+        TVPSoftwareRenderBackend::SetStencil(maskRef, writeRef);
+    }
+
+    void EndStencil() override
+    {
+        stencilMode = 0;
+        stencilRef = 0;
+        stencilWriteMask = 0;
+        TVPSoftwareRenderBackend::EndStencil();
+    }
+
+    void SetMotionBlend(int mode) override
+    {
+        if (mode < 0)
+            motionBlend = -1;
+        else if (mode <= iTVPRenderBackend::MOTION_BLEND_PS_SCREEN)
+            motionBlend = mode;
+        else
+            motionBlend = iTVPRenderBackend::MOTION_BLEND_ALPHA;
+        // Motion _color methods modulate via colorModulation; stale legacy
+        // uniform-color state from an earlier SetBlendMode(21) must not leak.
+        enableUniformColor = false;
+        TVPSoftwareRenderBackend::SetMotionBlend(mode);
+    }
+
+    void SetAlphaTest(int threshold) override
+    {
+        alphaTestThreshold = threshold > 0 ? threshold : 0;
+        TVPSoftwareRenderBackend::SetAlphaTest(threshold);
     }
 
     void DrawMesh(const float* vertices,
@@ -499,7 +581,7 @@ public:
                   float opacity,
                   const float* colorModulation = nullptr) override
     {
-        if (skipDraw)
+        if (skipDraw && motionBlend < 0)
             return;
         if (!targetIsGpu || !currentTarget)
         {
@@ -524,8 +606,19 @@ public:
         cmd.target = target->id;
         cmd.texture = texture;
         cmd.mask = mask;
-        cmd.flags = (maskInverted ? 1u : 0u) | (enableUniformColor ? 2u : 0u);
-        cmd.blend = (uint32_t)blendMode;
+        uint32_t flags = (maskInverted ? 1u : 0u) | (enableUniformColor ? 2u : 0u);
+        const uint32_t alphaTest =
+            alphaTestThreshold <= 0
+                ? 0u
+                : (alphaTestThreshold > 255 ? 255u : (uint32_t)alphaTestThreshold);
+        // Motion state shares KrMeshCmd::flags high bits (layout stays v2-compatible;
+        // see rust/presenter/krwg.h). All-zero means legacy behavior.
+        flags |= (uint32_t(stencilMode) & 3u) << 2;
+        flags |= (uint32_t(stencilRef) & 0xFFu) << 4;
+        flags |= (uint32_t(stencilWriteMask) & 0xFFu) << 12;
+        flags |= (alphaTest & 0xFFu) << 20;
+        cmd.flags = flags;
+        cmd.blend = motionBlend >= 0 ? (40u + (uint32_t)motionBlend) : (uint32_t)blendMode;
         cmd.opacity = opacity;
         const float white[4] = {1, 1, 1, 1};
         const float* modulation = colorModulation ? colorModulation : white;

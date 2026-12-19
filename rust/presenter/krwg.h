@@ -47,13 +47,26 @@ void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);
 bool krwg_target_clear(struct KrPresenter* presenter, uint64_t target, uint32_t rgba);
 
 // One indexed triangle mesh draw, queued in call order until the next present/read.
+//
+// Layout is unchanged from the legacy v2 ABI on purpose: the macOS host wrapper
+// (macos/macos_output.cpp) copies the legacy fields one by one, so new motion
+// state is packed into `flags` high bits instead of into new struct fields.
+// Values of every new bit default to 0 (= legacy behavior).
 struct KrMeshCmd
 {
     uint64_t target;
     uint64_t texture;
     uint64_t mask; // 0 = no mask
     uint32_t flags; // bit0: mask inverted, bit1: uniform_color enabled
+                    // bits 2..3 stencil mode: 0 off, 1 LEQUAL KEEP (test only),
+                    //   2 LEQUAL REPLACE, 3 ALWAYS REPLACE
+                    // bits 4..11 stencil reference value
+                    // bits 12..19 stencil write mask (maskRef, used by modes 2/3)
+                    // bits 20..27 alpha test threshold (0 = off; modulated alpha*255 < threshold discarded)
+                    // bit 28: stencil-clear command (clears target stencil only; no mesh draw)
+                    // bits 29..31 reserved (must be 0)
     uint32_t blend; // 0/3 alpha, 1/4 mul, 21 uniform color, 30 PMA normal, 31 PMA add, 32 PMA mul
+                    // 40 motion Alpha, 41 motion AlphaAdd, 42 PsAdd, 43 PsSub, 44 PsMul, 45 PsScreen
     float opacity;
     float modulation[4];
     float uniform_color[4];

@@ -433,6 +433,7 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
     struct Target
     {
         std::vector<uint8_t> pixels;
+        std::vector<uint8_t> stencil;
         int width = 0;
         int height = 0;
     };
@@ -456,6 +457,16 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
     int LayerMethod = 0;
     int LayerOpa8 = 255;
     float LayerColor[4] = {0, 0, 0, 0};
+    // Motion pipeline state. ActiveMotionBlend < 0 means legacy DrawMesh blending
+    // (SetBlendMode path); 0..5 selects iTVPRenderBackend::MotionBlendMode.
+    int ActiveMotionBlend = -1;
+    int AlphaTestThreshold = 0;
+    // GL-matching stencil state applied to CurrentTarget in DrawMesh.
+    bool StencilTest = false;
+    bool StencilLequal = true; // true: LEQUAL (ref <= stencil), false: ALWAYS
+    uint8_t StencilRef = 0;
+    uint8_t StencilWriteMask = 0;
+    bool StencilReplace = false; // REPLACE on pass when true, KEEP otherwise
     std::vector<Target*> Targets;
     std::vector<Texture*> Textures;
     std::vector<uint32_t> framePixels;
@@ -470,6 +481,85 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
         if (v > 255)
             return 255;
         return (uint8_t)v;
+    }
+    static uint8_t Roundf(float v)
+    {
+        if (v <= 0.0f)
+            return 0;
+        if (v >= 255.0f)
+            return 255;
+        return (uint8_t)(v + 0.5f);
+    }
+    // Motion (E-mote) reference blend modes from RenderManager_ogl.cpp
+    // (AlphaBlend_color[_a], PsAdd/PsSub/PsMul/PsScreen_blend_color). `src` is
+    // already modulated by colorModulation/opacity; `dst` is the destination pixel.
+    static ColorRGBA BlendMotionPixels(ColorRGBA src, ColorRGBA dst, int mode)
+    {
+        const float sa = src.a / 255.0f;
+        if (sa <= 0.0f)
+            return dst;
+        const float sr = src.r / 255.0f, sg = src.g / 255.0f, sb = src.b / 255.0f;
+        const float da = dst.a / 255.0f;
+        const float dr = dst.r / 255.0f, dg = dst.g / 255.0f, db = dst.b / 255.0f;
+        float outR = dr, outG = dg, outB = db, outA = da;
+        switch (mode)
+        {
+            case iTVPRenderBackend::MOTION_BLEND_ALPHA:
+                // AlphaBlend_color_a: gl_FragColor = s;
+                // blend RGB (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), A (ONE, ONE_MINUS_SRC_ALPHA)
+                outR = sr * sa + dr * (1.0f - sa);
+                outG = sg * sa + dg * (1.0f - sa);
+                outB = sb * sa + db * (1.0f - sa);
+                outA = sa + da * (1.0f - sa);
+                break;
+            case iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD:
+                // AlphaBlend_color: gl_FragColor = s;
+                // blend RGB (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), A (ZERO, ONE)
+                outR = sr * sa + dr * (1.0f - sa);
+                outG = sg * sa + dg * (1.0f - sa);
+                outB = sb * sa + db * (1.0f - sa);
+                outA = da;
+                break;
+            case iTVPRenderBackend::MOTION_BLEND_PS_ADD:
+                // PsAddBlend_color: d.rgb = mix(d.rgb, clamp(s.rgb + d.rgb, 0, 1), s.a)
+                outR = dr + (std::min(std::max(sr + dr, 0.0f), 1.0f) - dr) * sa;
+                outG = dg + (std::min(std::max(sg + dg, 0.0f), 1.0f) - dg) * sa;
+                outB = db + (std::min(std::max(sb + db, 0.0f), 1.0f) - db) * sa;
+                outA = da;
+                break;
+            case iTVPRenderBackend::MOTION_BLEND_PS_SUB:
+                // PsSubBlend_color: d.rgb = mix(d.rgb, clamp(d.rgb + s.rgb - 1, 0, 1), s.a)
+                outR = dr + (std::min(std::max(dr + sr - 1.0f, 0.0f), 1.0f) - dr) * sa;
+                outG = dg + (std::min(std::max(dg + sg - 1.0f, 0.0f), 1.0f) - dg) * sa;
+                outB = db + (std::min(std::max(db + sb - 1.0f, 0.0f), 1.0f) - db) * sa;
+                outA = da;
+                break;
+            case iTVPRenderBackend::MOTION_BLEND_PS_MUL:
+                // PsMulBlend_color: s.rgb = s.rgb * s.a + (1 - s.a);
+                // blend RGB (ZERO, SRC_COLOR), A (ZERO, ONE) => dst.rgb * s.rgb, dst.a
+                outR = dr * (sr * sa + (1.0f - sa));
+                outG = dg * (sg * sa + (1.0f - sa));
+                outB = db * (sb * sa + (1.0f - sa));
+                outA = da;
+                break;
+            case iTVPRenderBackend::MOTION_BLEND_PS_SCREEN:
+                // PsScreenBlend_color: s.rgb *= s.a;
+                // blend RGB (ONE_MINUS_DST_COLOR, ONE), A (ZERO, ONE)
+                // => out.rgb = s.rgb * s.a * (1 - d.rgb) + d.rgb
+                outR = dr + sr * sa * (1.0f - dr);
+                outG = dg + sg * sa * (1.0f - dg);
+                outB = db + sb * sa * (1.0f - db);
+                outA = da;
+                break;
+            default: // fallback to AlphaBlend_color_a
+                outR = sr * sa + dr * (1.0f - sa);
+                outG = sg * sa + dg * (1.0f - sa);
+                outB = sb * sa + db * (1.0f - sa);
+                outA = sa + da * (1.0f - sa);
+                break;
+        }
+        return {Roundf(outR * 255.0f), Roundf(outG * 255.0f), Roundf(outB * 255.0f),
+                Roundf(outA * 255.0f)};
     }
     static ColorRGBA BlendPixels(ColorRGBA src,
                                  ColorRGBA dst,
@@ -1027,6 +1117,7 @@ public:
         target->width = width;
         target->height = height;
         target->pixels.resize((size_t)width * height * 4, 0);
+        target->stencil.assign((size_t)width * height, 0);
         Targets.push_back(target);
         return target;
     }
@@ -1125,8 +1216,75 @@ public:
     {
         BlendMode = mode;
         SkipDraw = (mode == 6);
+        ActiveMotionBlend = -1; // legacy blend code path disables motion blending
         if (mode == 21 && uniformColor)
             std::memcpy(UniformColor, uniformColor, sizeof(UniformColor));
+    }
+    bool SupportsMotionPipeline() const override { return true; }
+    void BeginStencil(void* handle) override
+    {
+        Target* target = FindTarget(handle);
+        if (target && target->stencil.size() == (size_t)target->width * target->height)
+            std::fill(target->stencil.begin(), target->stencil.end(), (uint8_t)0);
+        // Mirrors beginStencil_guess: clear stencil, disable GL_STENCIL_TEST.
+        StencilTest = false;
+        StencilLequal = true;
+        StencilRef = 0;
+        StencilWriteMask = 0;
+        StencilReplace = false;
+    }
+    void SetStencil(unsigned char maskRef, unsigned char writeRef) override
+    {
+        // Mirrors applyStencilState_guess(maskRef, writeRef) / GL state.
+        if (writeRef != 0)
+        {
+            StencilTest = true;
+            StencilLequal = true;
+            StencilRef = writeRef;
+            if (maskRef != 0)
+            {
+                StencilWriteMask = maskRef;
+                StencilReplace = true;
+            }
+            else
+            {
+                StencilWriteMask = 0;
+                StencilReplace = false;
+            }
+        }
+        else if (maskRef != 0)
+        {
+            StencilTest = true;
+            StencilLequal = false; // GL_ALWAYS
+            StencilRef = maskRef;
+            StencilWriteMask = maskRef;
+            StencilReplace = true;
+        }
+        else
+        {
+            StencilTest = false;
+            StencilWriteMask = 0;
+            StencilReplace = false;
+        }
+    }
+    void EndStencil() override
+    {
+        StencilTest = false;
+        StencilWriteMask = 0;
+        StencilReplace = false;
+    }
+    void SetMotionBlend(int mode) override
+    {
+        if (mode < 0)
+            ActiveMotionBlend = -1;
+        else if (mode <= iTVPRenderBackend::MOTION_BLEND_PS_SCREEN)
+            ActiveMotionBlend = mode;
+        else
+            ActiveMotionBlend = iTVPRenderBackend::MOTION_BLEND_ALPHA;
+    }
+    void SetAlphaTest(int threshold) override
+    {
+        AlphaTestThreshold = threshold > 0 ? threshold : 0;
     }
 #ifdef KR_MESH_REFERENCE
 #include "mesh_reference.inc"
@@ -1142,8 +1300,8 @@ public:
 #ifdef KR_SCENE_TRACE
         kr_scene::Timer timer{kr_scene::stats.mesh};
 #endif
-        if (SkipDraw || !CurrentTarget || !vertices || !indices || vertexCount <= 0 ||
-            indexCount <= 0)
+        if ((SkipDraw && ActiveMotionBlend < 0) || !CurrentTarget || !vertices || !indices ||
+            vertexCount <= 0 || indexCount <= 0)
             return;
         Texture* texture = FindTexture(handle);
         Target* targetAsTexture = texture ? nullptr : FindTarget(handle);
@@ -1172,10 +1330,18 @@ public:
                                   (uint8_t)(UniformColor[3] * 255)};
         const float whiteModulation[4] = {1.0f, 1.0f, 1.0f, 1.0f};
         const float* modulation = colorModulation ? colorModulation : whiteModulation;
+        const bool motionActive = ActiveMotionBlend >= 0;
+        const bool stencilActive = StencilTest;
+        uint8_t* const stencilBase =
+            stencilActive && CurrentTarget->stencil.size() == (size_t)width * height
+                ? CurrentTarget->stencil.data()
+                : nullptr;
+        const bool useStencil = stencilBase != nullptr;
+        const int alphaTest = AlphaTestThreshold;
 
-        const bool plain = !maskBase && BlendMode == 0 && opacity == 1.0f &&
-                           modulation[0] == 1 && modulation[1] == 1 &&
-                           modulation[2] == 1 && modulation[3] == 1 &&
+        const bool plain = !maskBase && !useStencil && alphaTest <= 0 && !motionActive &&
+                           BlendMode == 0 && opacity == 1.0f && modulation[0] == 1 &&
+                           modulation[1] == 1 && modulation[2] == 1 && modulation[3] == 1 &&
                            targetAsTexture != CurrentTarget;
 
         for (int idx = 0; idx + 2 < indexCount; idx += 3)
@@ -1266,12 +1432,47 @@ public:
                             !maskRow || ((((maskRow[px] >> 24) & 0xFF) >= 128) != MaskInverted);
                         if (maskPass)
                         {
-                            ColorRGBA src = texData[(size_t)ty * texW + tx];
-                            src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
-                            src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
-                            src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);
-                            src.a = static_cast<uint8_t>(src.a * modulation[3] + 0.5f);
-                            row[px] = BlendPixels(src, row[px], BlendMode, opacity, uniformColor);
+                            const ColorRGBA texel = texData[(size_t)ty * texW + tx];
+                            bool keep = true;
+                            if (alphaTest > 0)
+                            {
+                                // Reference: s *= color; if (s.a < alpha_threshold) discard;
+                                // alpha_threshold is threshold / 255 in normalized units,
+                                // so compare the 0..255-scaled modulated alpha directly.
+                                const float modulatedAlpha =
+                                    (float)texel.a * modulation[3] * opacity;
+                                if (modulatedAlpha < (float)alphaTest)
+                                    keep = false;
+                            }
+                            if (keep && useStencil)
+                            {
+                                uint8_t& st = stencilBase[(size_t)py * width + px];
+                                const bool pass =
+                                    !StencilLequal || (unsigned)StencilRef <= (unsigned)st;
+                                if (!pass)
+                                    keep = false;
+                                else if (StencilReplace)
+                                    st = (uint8_t)((st & ~StencilWriteMask) |
+                                                   (StencilRef & StencilWriteMask));
+                            }
+                            if (keep)
+                            {
+                                ColorRGBA src = texel;
+                                src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
+                                src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
+                                src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);
+                                src.a = static_cast<uint8_t>(src.a * modulation[3] + 0.5f);
+                                if (motionActive)
+                                {
+                                    if (opacity != 1.0f)
+                                        src.a = static_cast<uint8_t>(src.a * opacity + 0.5f);
+                                    row[px] = BlendMotionPixels(src, row[px],
+                                                                ActiveMotionBlend);
+                                }
+                                else
+                                    row[px] = BlendPixels(src, row[px], BlendMode, opacity,
+                                                          uniformColor);
+                            }
                         }
                     }
                     f01_row += df01_dx;

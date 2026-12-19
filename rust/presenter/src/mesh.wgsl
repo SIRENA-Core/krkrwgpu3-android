@@ -6,7 +6,7 @@ struct Uniforms {
     uniform_color: vec4<f32>,
     flags: u32,
     layer_code: u32,
-    pad1: u32,
+    alpha_threshold: f32,
     pad2: u32,
 }
 
@@ -62,7 +62,7 @@ fn layer(in: VsOut) -> vec4f {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
-    if (u.layer_code != 0u) { return layer(in); }
+    if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
     if ((u.flags & 1u) != 0u) {
         var mask_value = textureSampleLevel(
@@ -79,6 +79,26 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     color.a = color.a * u.opacity;
     if ((u.flags & 4u) != 0u) {
         color = vec4f(color.rgb * color.a, color.a);
+    }
+    if (u.alpha_threshold > 0.0 && color.a < u.alpha_threshold) {
+        discard;
+    }
+    // Motion PsAdd/PsSub read the destination snapshot through mask_texture
+    // (the C++ side rejects mask + PsAdd/PsSub combinations).
+    if (u.layer_code == 200u || u.layer_code == 201u) {
+        let d = textureLoad(mask_texture, vec2i(in.position.xy), 0);
+        var blended = clamp(color.rgb + d.rgb, vec3f(0.0), vec3f(1.0));
+        if (u.layer_code == 201u) {
+            blended = clamp(d.rgb + color.rgb - vec3f(1.0), vec3f(0.0), vec3f(1.0));
+        }
+        return vec4f(mix(d.rgb, blended, color.a), d.a);
+    }
+    if (u.layer_code == 202u) {
+        // PsMulBlend_color: s.rgb *= s.a; s.rgb += 1.0 - s.a;
+        color.rgb = color.rgb * color.a + (1.0 - color.a);
+    } else if (u.layer_code == 203u) {
+        // PsScreenBlend_color: s.rgb *= s.a;
+        color.rgb = color.rgb * color.a;
     }
     return color;
 }
