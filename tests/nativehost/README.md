@@ -354,7 +354,7 @@ Video 20%；G2 清空隔离 savedata 走语言页 OK→GAME START→剧情推进
 （默认缺失即失败，`--allow-missing-l2d` 仅告警跳过该阶段）；Video 等待
 `VID-START`/`AAudio open` 并确认 `VID-TICK` 的 e/pos/frame 递增与非黑截图。
 各阶段按比例穿插 Home/同进程恢复、旋转（不支持时记录 skip，崩溃或黑屏失败）、
-音量键切换与冷启动/退出重开，其中 G2 至少一次以 `--ez destroy true` 自动 finish
+媒体音量变化与冷启动/退出重开，媒体流每次只变一档并立即恢复核对，读不到范围时跳过，恢复失败为 FAIL。音量变化不覆盖蓝牙路由或音频焦点。G2 至少一次以 `--ez destroy true` 自动 finish
 并断言 `KRKRSDL3 quit successfully!` 一次，其余为 force-stop 冷重启并验证新 pid、
 `Startup script ended.` 与 generation 1 各一次。每阶段至少 5 次 `input tap` 延迟探针；
 Live2D 阶段在 20 分钟运行中做 3 轮 60 秒 SurfaceFlinger 帧间隔采样（短跑按可用时间

@@ -11,8 +11,8 @@ files/fixture/savedata directory.
 
 Phases (fractions of --minutes): G2 new game/save/load/menu 30%, G2 Emote
 10%, Live2D 40%, Video 20%. Each phase is entered with the default launch
-arguments (no rawargs), mixed with background/resume, rotation, audio volume
-keys and cold/graceful restarts, sampled every ~5 s into a CSV (memory, RSS,
+arguments (no rawargs), mixed with background/resume, rotation, media volume
+changes and cold/graceful restarts, sampled every ~5 s into a CSV (memory, RSS,
 threads, FDs, GPU layers/output generations, AAudio opens/close underruns,
 error count, tap latency) and checked for log errors, duplicate startup/quit,
 black screenshots, save file integrity, Emote/Live2D/video markers. Live2D
@@ -118,7 +118,7 @@ METRICS_FILE = None
 METRICS_WRITER = None
 FD_STATE = {"unavailable": False}
 ORIGINAL_ROTATION = {"accel": None, "user": None}
-AUDIO_KEY_STATE = {"next": "KEYCODE_VOLUME_UP"}
+PENDING_VOLUME = None
 LAUNCH_META = {"time": 0.0}
 AUDIO = {
     "opens_base": 0, "closes_base": 0, "submitted_base": 0, "played_base": 0,
@@ -130,7 +130,7 @@ ATTACH_MARKERS = ("EngineOutput attach generation=", "SoftwareOutput attach gene
 LOG_STATE = {"startup_pid": None, "startup_seen": False}
 STATS = {
     "home_resume": 0, "rotate": 0, "audio": 0, "cold": 0, "graceful": 0,
-    "launch": 0, "errors": 0, "rotate_attempts": 0, "frame_attempts": 0,
+    "launch": 0, "errors": 0, "rotate_attempts": 0, "audio_attempts": 0, "frame_attempts": 0,
 }
 
 
@@ -1139,35 +1139,71 @@ def rotate_action(phase):
 
 
 def volume_query():
-    for args in (("cmd", "media_session", "volume", "--stream", "3", "--get"),
-                 ("media", "volume", "--stream", "3", "--get")):
-        out = shell_optional(*args, timeout=8)
-        if not out:
-            continue
-        match = re.search(r"volume is (\d+)", out, re.I)
+    for command in (("cmd", "media_session"), ("media",)):
+        args = (*command, "volume", "--stream", "3")
+        out = shell_optional(*args, "--get", timeout=8) or ""
+        match = re.search(r"volume is (\d+) in range \[(\d+)\.\.(\d+)\]", out, re.I)
         if match:
-            return match.group(1)
-        match = re.match(r"^\s*(\d+)\s*$", out)
-        if match:
-            return match.group(1)
-    return "n/a"
+            value, low, high = map(int, match.groups())
+            if low <= value <= high and low < high:
+                return args, value, low, high
+    return None
+
+
+def restore_volume():
+    global PENDING_VOLUME
+    if PENDING_VOLUME is None:
+        return
+    args, before, _, _ = PENDING_VOLUME
+    shell(*args, "--set", str(before), timeout=8)
+    current = volume_query()
+    # Some vendor builds acknowledge --set without changing the stream.
+    # Only undo a single confirmed step while the test host has focus.
+    if current and abs(current[1] - before) == 1:
+        wait_foreground("audio/restore", timeout=3)
+        key = "KEYCODE_VOLUME_UP" if current[1] < before else "KEYCODE_VOLUME_DOWN"
+        shell("input", "keyevent", key, timeout=8)
+        time.sleep(0.5)
+        current = volume_query()
+    if not current or current[1] != before:
+        raise SoakFailure(f"media volume restore unverified, expected {before}")
+    PENDING_VOLUME = None
+
+
+def volume_probe():
+    global PENDING_VOLUME
+    initial = volume_query()
+    if not initial:
+        return None
+    _, before, low, _ = initial
+    target = before - 1 if before > low else before + 1
+    PENDING_VOLUME = initial
+    try:
+        key = "KEYCODE_VOLUME_DOWN" if target < before else "KEYCODE_VOLUME_UP"
+        shell("input", "keyevent", key, timeout=8)
+        time.sleep(0.5)
+        current = volume_query()
+        if current and current[1] == target:
+            return before, target
+        return None
+    finally:
+        restore_volume()
 
 
 def audio_action(phase):
     pid = ensure_single_pid(f"audio/{phase}", CURRENT_PID)
-    before = volume_query()
-    key = AUDIO_KEY_STATE["next"]
-    AUDIO_KEY_STATE["next"] = ("KEYCODE_VOLUME_DOWN" if key == "KEYCODE_VOLUME_UP"
-                               else "KEYCODE_VOLUME_UP")
-    shell("input", "keyevent", key, timeout=15)
-    time.sleep(0.5)
-    after = volume_query()
+    STATS["audio_attempts"] += 1
+    wait_foreground(f"audio/{phase}", timeout=3)
+    change = volume_probe()
     logs = refresh_logs(pid, f"audio/{phase}")
-    opens = logs.count("AAudio open")
-    closes = logs.count("AAudio close")
+    if change is None:
+        print(f"lifecycle audio phase={phase} skip(volume unverified)", flush=True)
+        return
+    before, after = change
     STATS["audio"] += 1
-    print(f"lifecycle audio phase={phase} key={key} volume={before}->{after} "
-          f"aaudio_open={opens} aaudio_close={closes} errors=0", flush=True)
+    print(f"lifecycle audio phase={phase} volume={before}->{after}->{before} "
+          f"aaudio_open={logs.count('AAudio open')} aaudio_close={logs.count('AAudio close')} "
+          "errors=0", flush=True)
 
 
 def finalize_launch(pid, context):
@@ -1751,6 +1787,8 @@ def summary_line(success, reason=None):
             f"minutes={elapsed_minutes:.2f} phases={phases} "
             f"home_resume={STATS['home_resume']} rotate={STATS['rotate']} "
             f"audio={STATS['audio']} cold={STATS['cold']} "
+            f"audio_attempts={STATS['audio_attempts']} "
+            f"audio_skips={STATS['audio_attempts'] - STATS['audio']} "
             f"rotate_attempts={STATS['rotate_attempts']} "
             f"rotate_skips={STATS['rotate_attempts'] - STATS['rotate']} "
             f"frames={len(FRAME_RESULTS)}/{STATS['frame_attempts']} "
@@ -1827,6 +1865,11 @@ def main():
         print(f"soak error: {reason}", file=sys.stderr, flush=True)
         print_trends()
     finally:
+        try:
+            restore_volume()
+        except SoakFailure as cleanup:
+            success = False
+            reason = f"{reason or ''} volume cleanup failed: {cleanup}"
         try:
             stop_package()
         except Exception as cleanup:
