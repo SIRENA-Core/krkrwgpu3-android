@@ -57,7 +57,7 @@ XP3 参数均支持。宿主的资源查找在可执行文件目录、`Res/` 与
   写入预分配环形缓冲，实时回调按块消费并应用音量/pan，维护
   `_submittedBytes/_consumedBytes/_blocks/_processedBlocks` 以驱动
   `WaveSoundBuffer` 状态、播放位置与等待音效结束；暂停为软件静音不消费队列，
-  Stop/Reset 清队并递增代际，释放前停止并注销 AudioUnit 后等待回调退出。
+  Stop/Reset 清队并递增代际，释放时停止并注销 AudioUnit，控制线程与回调共同持有对象，最后一个回调在后台队列安排析构。
   `TVPInitDirectSound`/`TVPUninitDirectSound` 幂等；打开失败记录
   `[KRSDL3] audio open failed ...` 并返回空指针。
 - 宿主 UI：`NSAlert` 消息/输入/菜单框（按传入按钮顺序返回下标或取消 -1），

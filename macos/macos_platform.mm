@@ -3,6 +3,7 @@
 // AudioUnit for playback, and wgpu Metal through the shared Rust presenter
 // (attached to the content view's CAMetalLayer).
 #include "macos_internal.h"
+#include "AudioCallbackLifetime.h"
 #include "macos_output.h"
 
 #include "tjsCommHead.h"
@@ -2248,7 +2249,7 @@ public:
     std::mutex _mtx;
     std::atomic<bool> _playing{false};
     std::atomic<bool> _closing{false};
-    std::atomic<int> _activeCallbacks{0};
+    AudioCallbackLifetime _lifetime;
     std::atomic<float> _volume{1.0f};
     std::atomic<float> _pan{0.0f};
     uint32_t _bufCount = 0;
@@ -2419,16 +2420,10 @@ public:
             _playing.store(false, std::memory_order_release);
             DisposeUnitLocked();
         }
-        for (int i = 0; i < 2000; ++i)
-        {
-            if (_activeCallbacks.load(std::memory_order_acquire) == 0)
-            {
-                delete this;
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        TVPConsoleLog("[KRSDL3] audio release deferred (callback active)");
+        // Disposal prevents new callbacks. A callback already inside Render
+        // may still hold a reference and will arrange final destruction.
+        if (_lifetime.DropLast())
+            delete this;
     }
 
     void Play() override
@@ -2666,15 +2661,19 @@ private:
         auto* self = static_cast<tTVPSoundBufferCoreAudio*>(inRefCon);
         if (!self || !ioData)
             return noErr;
-        self->_activeCallbacks.fetch_add(1, std::memory_order_acq_rel);
+        self->_lifetime.Enter();
         if (self->_closing.load(std::memory_order_acquire))
-        {
             ZeroOutput(ioData);
-            self->_activeCallbacks.fetch_sub(1, std::memory_order_release);
-            return noErr;
+        else
+            self->Render(ioData, inNumberFrames);
+
+        if (self->_lifetime.DropLast())
+        {
+            // Keep buffer deallocation off the realtime audio thread.
+            dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), self, [](void* p) {
+                delete static_cast<tTVPSoundBufferCoreAudio*>(p);
+            });
         }
-        self->Render(ioData, inNumberFrames);
-        self->_activeCallbacks.fetch_sub(1, std::memory_order_release);
         return noErr;
     }
 
