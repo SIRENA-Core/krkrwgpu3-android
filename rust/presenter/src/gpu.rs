@@ -24,11 +24,13 @@ enum MeshBlend {
     PmaNormal,
     PmaAdd,
     PmaMul,
+    Layer,
 }
 
 impl MeshBlend {
     fn from_code(code: u32) -> Option<Self> {
         match code {
+            100..=110 => Some(Self::Layer),
             0 | 3 => Some(Self::Alpha),
             1 | 4 => Some(Self::MulOld),
             21 => Some(Self::Uniform),
@@ -48,6 +50,7 @@ impl MeshBlend {
             operation: BlendOperation::Add,
         };
         let (color, alpha) = match self {
+            Self::Layer => return BlendState::REPLACE,
             Self::Alpha => (
                 add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
                 BlendComponent {
@@ -101,6 +104,7 @@ struct DrawCmd {
     texture: u64,
     mask: u64,
     blend: MeshBlend,
+    layer_code: u32,
     mask_inverted: bool,
     uniform_enabled: bool,
     opacity: f32,
@@ -150,6 +154,7 @@ pub struct Renderer {
     mesh_layout: BindGroupLayout,
     mesh_pipelines: Vec<(MeshBlend, RenderPipeline)>,
     dummy_mask: Image,
+    layer_snapshot: Option<Image>,
     compositors: Vec<(TextureFormat, Compositor)>,
     resources: HashMap<u64, Resource>,
     retired: Vec<u64>,
@@ -160,6 +165,12 @@ pub struct Renderer {
     uniform_buf: Option<Buffer>,
     readback_buf: Option<(Buffer, u64)>,
     bind_cache: HashMap<(u64, u64), BindGroup>,
+}
+
+impl DrawCmd {
+    fn needs_snapshot(&self) -> bool {
+        matches!(self.layer_code, 101..=106 | 108 | 110)
+    }
 }
 
 impl Renderer {
@@ -219,6 +230,7 @@ impl Renderer {
         });
         let mut mesh_pipelines = Vec::new();
         for blend in [
+            MeshBlend::Layer,
             MeshBlend::Alpha,
             MeshBlend::MulOld,
             MeshBlend::Uniform,
@@ -292,6 +304,7 @@ impl Renderer {
             mesh_layout,
             mesh_pipelines,
             dummy_mask,
+            layer_snapshot: None,
             compositors: Vec::new(),
             resources: HashMap::new(),
             retired: Vec::new(),
@@ -533,6 +546,9 @@ impl Renderer {
         let Some(blend) = MeshBlend::from_code(draw.blend) else {
             return false;
         };
+        if blend == MeshBlend::Layer && (draw.flags != 0 || draw.mask != 0) {
+            return false;
+        }
         let Some(target) = self.resources.get(&draw.target) else {
             return false;
         };
@@ -582,6 +598,11 @@ impl Renderer {
             texture: draw.texture,
             mask: draw.mask,
             blend,
+            layer_code: if blend == MeshBlend::Layer {
+                draw.blend
+            } else {
+                0
+            },
             mask_inverted: draw.flags & 1 != 0,
             uniform_enabled: draw.flags & 2 != 0,
             opacity: draw.opacity,
@@ -667,7 +688,8 @@ impl Renderer {
             out[32 + i * 4..36 + i * 4].copy_from_slice(&draw.uniform_color[i].to_le_bytes());
         }
         out[48..52].copy_from_slice(&flags.to_le_bytes());
-        out[52..64].fill(0);
+        out[52..56].copy_from_slice(&draw.layer_code.to_le_bytes());
+        out[56..64].fill(0);
     }
 
     fn record_frame(
@@ -699,10 +721,34 @@ impl Renderer {
                 Self::encode_uniform(draw, &mut uniforms[offset..offset + UNIFORM_SIZE as usize]);
             }
             self.queue.write_buffer(&ub, 0, &uniforms);
+            // A layer pass samples the previous destination via the unused mask slot.
+            // Reuse one snapshot across passes. COPY, FILL and COPYOPAQUE need no destination.
+            let (w, h) = frame
+                .draws
+                .iter()
+                .filter(|d| d.needs_snapshot())
+                .fold((0, 0), |(w, h): (u32, u32), d| {
+                    (w.max(d.target_w as u32), h.max(d.target_h as u32))
+                });
+            if w > 0
+                && self
+                    .layer_snapshot
+                    .as_ref()
+                    .is_none_or(|s| s.texture.width() < w || s.texture.height() < h)
+            {
+                self.layer_snapshot = Some(create_image(
+                    &self.device,
+                    &self.texture_layout,
+                    &self.sampler,
+                    w,
+                    h,
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                )?);
+            }
             bind_groups.reserve(frame.draws.len());
             for draw in &frame.draws {
                 let key = (draw.texture, draw.mask);
-                if !self.bind_cache.contains_key(&key) {
+                if draw.needs_snapshot() || !self.bind_cache.contains_key(&key) {
                     let texture_view = self
                         .resources
                         .get(&draw.texture)
@@ -710,7 +756,9 @@ impl Renderer {
                         .image
                         .view
                         .clone();
-                    let mask_view = if draw.mask != 0 {
+                    let mask_view = if draw.needs_snapshot() {
+                        self.layer_snapshot.as_ref().unwrap().view.clone()
+                    } else if draw.mask != 0 {
                         self.resources
                             .get(&draw.mask)
                             .ok_or("missing mask")?
@@ -746,6 +794,10 @@ impl Renderer {
                             },
                         ],
                     });
+                    if draw.needs_snapshot() {
+                        bind_groups.push(group);
+                        continue;
+                    }
                     self.bind_cache.insert(key, group);
                 }
                 bind_groups.push(self.bind_cache[&key].clone());
@@ -789,10 +841,29 @@ impl Renderer {
                 }
                 FrameCmd::Draw(slot) => {
                     let target = frame.draws[slot].target;
-                    let mut end = i;
+                    if frame.draws[slot].needs_snapshot() {
+                        let src = &self
+                            .resources
+                            .get(&target)
+                            .ok_or("missing target")?
+                            .image
+                            .texture;
+                        let dst = &self.layer_snapshot.as_ref().unwrap().texture;
+                        encoder.copy_texture_to_texture(
+                            src.as_image_copy(),
+                            dst.as_image_copy(),
+                            src.size(),
+                        );
+                    }
+                    let mut end = i + 1;
                     while end < frame.cmds.len() {
                         match frame.cmds[end] {
-                            FrameCmd::Draw(next) if frame.draws[next].target == target => end += 1,
+                            FrameCmd::Draw(next)
+                                if frame.draws[next].target == target
+                                    && !frame.draws[next].needs_snapshot() =>
+                            {
+                                end += 1
+                            }
                             _ => break,
                         }
                     }

@@ -439,17 +439,13 @@ public:
                     x0, y1, u0, v1, x1, y1, u1, v1,
                 };
                 const uint16_t indices[6] = {0, 1, 2, 1, 3, 2};
-                uint32_t code = 0;
-                if (layerBlendMethod == 3)
-                    code = 3;
-                else if (layerBlendMethod == 5 || layerBlendMethod == 6)
-                    code = 1;
                 KrMeshCmd cmd{};
                 cmd.target = target->id;
                 cmd.texture = resource;
                 cmd.mask = 0;
                 cmd.flags = 0;
-                cmd.blend = code;
+                // 100..110 are TVP LayerBlendMethod values, independent of Emote mesh modes.
+                cmd.blend = 100u + static_cast<uint32_t>(layerBlendMethod);
                 cmd.opacity = layerOpacity;
                 const float white[4] = {1, 1, 1, 1};
                 std::memcpy(cmd.modulation, white, sizeof(cmd.modulation));

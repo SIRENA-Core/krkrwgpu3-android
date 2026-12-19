@@ -4,9 +4,11 @@
 
 ## 01 · P1 图层混合
 
-- [ ] 修复 `cpp/core/render/wgpu/Backend.inc`。以 DrawDeviceD3D 无矩阵矩形为入口，在有非零底色的目标绘制半透明源。原先 COPY、ADD 和 ALPHA 落到同一个网格管线，MUL 与 MUL_HDA 无法区分目标 alpha。
-- [ ] 对照 `TVPCompositor.cpp` 的软件公式，独立传递 11 个 LBM 模式，保持原 Emote 网格、遮罩和预乘路径。覆盖直写、插值、饱和加减、乘法、填充及通道保留。
-- [ ] 验收要求真实 GPU 回读与软件参考逐通道偏差 ≤1，覆盖零、部分和全不透明度，连续绘制读到上次结果。既有 presenter 测试通过。Android C 和 macOS 构建可用。
+- [x] 修复 `cpp/core/render/wgpu/Backend.inc`。以 DrawDeviceD3D 无矩阵矩形为入口，在有非零底色的目标绘制半透明源。原先 COPY、ADD 和 ALPHA 落到同一个网格管线，MUL 与 MUL_HDA 无法区分目标 alpha。
+- [x] 对照 `TVPCompositor.cpp` 的软件公式，独立传递 11 个 LBM 模式，保持原 Emote 网格、遮罩和预乘路径。覆盖直写、插值、饱和加减、乘法、填充及通道保留。
+- [x] 验收要求真实 GPU 回读与软件参考逐通道偏差 ≤1，覆盖零、部分和全不透明度，连续绘制读到上次结果。既有 presenter 测试通过。Android C 和 macOS 构建可用。
+
+验收记录（01） Apple M1 Pro Metal 实跑 presenter release 4/4。11 模式 × 3 档透明度 × 连续两次绘制，RGBA 字节完全一致。初测发现填零覆盖模式字段，修正后复测通过。读目标的模式复用 GPU 快照，额外拷贝成本待真机场景观察。Android arm64 C 和 macOS Release 均链接成功，后者有重复 rpath 警告。
 
 ## 02 · P2 离屏资源寿命
 

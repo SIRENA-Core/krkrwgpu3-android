@@ -546,3 +546,59 @@ fn layers_reference_targets() {
         .is_err()
     );
 }
+
+// Independent byte reference for TVPCompositor.cpp::LayerBlendPixel.
+#[test]
+fn layer_rect_matches_software() {
+    let (device, queue) = test_device().expect("no gpu adapter");
+    let mut r = Renderer::new(&device, &queue);
+    let texture = r.create_texture(1, 1);
+    let target = r.create_target(1, 1);
+    let src = [201, 17, 93, 128];
+    let base = [122, 234, 5, 181];
+    let fill = [31, 92, 216, 42];
+    assert!(r.upload_texture(texture, 0, 0, 1, 1, 4, &src));
+    for op in [0, 107, 255] {
+        for mode in 0..=10 {
+            assert!(r.upload_target(target, 1, 1, 4, &base));
+            let mut expected = base;
+            for _ in 0..2 {
+                assert!(r.draw_mesh(&MeshDraw {
+                    target,
+                    texture,
+                    mask: 0,
+                    flags: 0,
+                    blend: 100 + mode,
+                    opacity: op as f32 / 255.0,
+                    modulation: [1.0; 4],
+                    uniform_color: fill.map(|v| v as f32 / 255.0),
+                    vertices: &QUAD_VERTS,
+                    indices: &QUAD_INDICES,
+                }));
+                for ch in 0..4 {
+                    let d = expected[ch] as i32;
+                    let s = src[ch] as i32;
+                    let scaled = 255 - (((255 - s) * op) >> 8);
+                    expected[ch] = match (mode, ch) {
+                        (0, _) | (8 | 9, 0..=2) | (10, 3) => s,
+                        (1, _) => d + (((s - d) * ((128 * op) >> 8)) >> 8),
+                        (2, _) => d + (((s - d) * op) >> 8),
+                        (3 | 6 | 8, 3) | (10, _) => d,
+                        (3, _) => d + ((s * op) >> 8),
+                        (4, 3) => d - s,
+                        (4, _) => d - scaled,
+                        (5, 3) => 0,
+                        (5 | 6, _) => (d * scaled) >> 8,
+                        (7, _) => fill[ch],
+                        (9, 3) => 255,
+                        _ => unreachable!(),
+                    }
+                    .clamp(0, 255) as u8;
+                }
+            }
+            let mut out = [0; 4];
+            assert!(r.read_target(target, &mut out, 4));
+            assert_eq!(out, expected, "mode={mode} opacity={op}");
+        }
+    }
+}

@@ -5,7 +5,7 @@ struct Uniforms {
     modulation: vec4<f32>,
     uniform_color: vec4<f32>,
     flags: u32,
-    pad0: u32,
+    layer_code: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -28,8 +28,41 @@ fn vs(@location(0) pos: vec2f, @location(1) uv: vec2f) -> VsOut {
     return out;
 }
 
+// Match TVPSoftwareRenderBackend::LayerBlendPixel, including signed floor
+// for negative interpolation deltas and the 256 denominator.
+fn layer(in: VsOut) -> vec4f {
+    let extent = vec2f(textureDimensions(source_texture)) - 1.0;
+    let xy = vec2i(floor(clamp(in.uv, vec2f(0), vec2f(1)) * extent + 0.5));
+    let src = textureLoad(source_texture, xy, 0);
+    switch u.layer_code {
+        case 100u: { return src; }
+        case 107u: { return u.uniform_color; }
+        case 109u: { return vec4f(src.rgb, 1.0); }
+        default: {}
+    }
+    let dst = textureLoad(mask_texture, vec2i(in.position.xy), 0);
+    let s = round(src * 255.0);
+    let d = round(dst * 255.0);
+    let op = floor(clamp(u.opacity, 0.0, 1.0) * 255.0 + 0.5);
+    let scaled = 255.0 - floor((255.0 - s.rgb) * op / 256.0);
+    switch u.layer_code {
+        case 101u, 102u: {
+            let a = select(op, floor(s.a * op / 256.0), u.layer_code == 101u);
+            return (d + floor((s - d) * a / 256.0)) / 255.0;
+        }
+        case 103u: { return vec4f(d.rgb + floor(s.rgb * op / 256.0), d.a) / 255.0; }
+        case 104u: { return (d - vec4f(scaled, s.a)) / 255.0; }
+        case 105u, 106u: {
+            return vec4f(floor(d.rgb * scaled / 256.0), select(0.0, d.a, u.layer_code == 106u)) / 255.0;
+        }
+        case 108u: { return vec4f(src.rgb, dst.a); }
+        default: { return vec4f(dst.rgb, src.a); }
+    }
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
+    if (u.layer_code != 0u) { return layer(in); }
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
     if ((u.flags & 1u) != 0u) {
         var mask_value = textureSampleLevel(
