@@ -2462,7 +2462,7 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData* data,
     // tjs_uint8 *sl = (tjs_uint8*)GetScanLineForWrite(drect.top);
     tjs_int h = drect.bottom - drect.top;
     tjs_int w = drect.right - drect.left;
-    tjs_uint8* bp = data->GetData() + pitch * srect.top;
+    tjs_uint8* bp = data->GetData() + pitch * srect.top + srect.left;
 
     iTVPRenderMethod* method = nullptr;
     int opa_id, clr_id;
@@ -2479,7 +2479,7 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData* data,
     iTVPTexture2D* pTexSrc;
     if (fastGPURoute && dtdata->bltmode == bmAlphaOnAlpha && dtdata->opa > 0)
     {
-        // convert to addalpha bitmap
+        // The glyph coverage is straight alpha, as is the destination layer.
         tTVPBitmap* tmp = new tTVPBitmap(w, h, 32);
         tjs_int spitch = pitch;
         tjs_int dpitch = tmp->GetPitch();
@@ -2491,7 +2491,6 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData* data,
             {
                 ((tjs_uint32*)dst)[x] = (color & 0xFFFFFF) | (src[x] << 24);
             }
-            TVPConvertAlphaToAdditiveAlpha((tjs_uint32*)dst, w);
             dst += dpitch;
             src += spitch;
         }
@@ -2525,7 +2524,7 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData* data,
 
         tmp->Release();
 
-        GEMTHOD_OPA_CLR(AlphaBlend_a);
+        GEMTHOD_OPA_CLR(AlphaBlend_d);
         method->SetParameterOpa(opa_id, dtdata->opa);
         pTexSrc = _CharacterTextureRGBA;
     }

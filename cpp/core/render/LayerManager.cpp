@@ -215,6 +215,10 @@ void tTVPLayerManager::DetachPrimary()
         ForceMouseLeave();
         NotifyPart(Primary);
         Primary = NULL;
+        // Preserve the active-gesture marker: an ensuing release must not
+        // target a replacement primary tree, but must not retain the detached
+        // tree either.
+        LeftPointerDownOwner.Clear();
         DrawBufferUpdateRectPending = false;
         DrawBufferFullUploadPending = false;
         DrawBufferFullUploadReason = dburNone;
@@ -418,10 +422,18 @@ tTJSNI_BaseLayer* tTVPLayerManager::GetMostFrontChildAt(tjs_int x,
     return lay;
 }
 //---------------------------------------------------------------------------
+bool tTVPLayerManager::IsLeftPointerGestureTarget(tTJSNI_BaseLayer* layer) const
+{
+    if (!LeftPointerGestureActive)
+        return true;
+    return layer && LeftPointerDownOwner.Type() == tvtObject &&
+           layer->GetOwnerNoAddRef() == LeftPointerDownOwner.AsObjectNoAddRef();
+}
+//---------------------------------------------------------------------------
 void tTVPLayerManager::PrimaryClick(tjs_int x, tjs_int y)
 {
     tTJSNI_BaseLayer* l = GetMostFrontChildAt(x, y);
-    if (l && CaptureOwner == l)
+    if (l && CaptureOwner == l && IsLeftPointerGestureTarget(l))
     {
         l->FromPrimaryCoordinates(x, y);
         l->FireClick(x, y);
@@ -431,7 +443,7 @@ void tTVPLayerManager::PrimaryClick(tjs_int x, tjs_int y)
 void tTVPLayerManager::PrimaryDoubleClick(tjs_int x, tjs_int y)
 {
     tTJSNI_BaseLayer* l = GetMostFrontChildAt(x, y);
-    if (l /*&& CaptureOwner == l*/)
+    if (l && IsLeftPointerGestureTarget(l))
     {
         l->FromPrimaryCoordinates(x, y);
         l->FireDoubleClick(x, y);
@@ -440,8 +452,15 @@ void tTVPLayerManager::PrimaryDoubleClick(tjs_int x, tjs_int y)
 //---------------------------------------------------------------------------
 void tTVPLayerManager::PrimaryMouseDown(tjs_int x, tjs_int y, tTVPMouseButton mb, tjs_uint32 flags)
 {
+    if (mb == mbLeft)
+    {
+        LeftPointerGestureActive = true;
+        LeftPointerDownOwner.Clear();
+    }
     PrimaryMouseMove(x, y, flags);
     tTJSNI_BaseLayer* l = CaptureOwner ? CaptureOwner : GetMostFrontChildAt(x, y);
+    if (mb == mbLeft && l)
+        LeftPointerDownOwner = tTJSVariant(l->GetOwnerNoAddRef());
     if (l)
     {
         l->FromPrimaryCoordinates(x, y);
@@ -477,6 +496,26 @@ void tTVPLayerManager::PrimaryMouseUp(tjs_int x, tjs_int y, tTVPMouseButton mb, 
         l = CaptureOwner;
     else
         l = GetMostFrontChildAt(x, y);
+
+    const bool matching_gesture = mb != mbLeft || IsLeftPointerGestureTarget(l);
+    tTJSVariant pointer_down_owner;
+    if (mb == mbLeft)
+    {
+        // Hold the owner through dispatch, but finish bookkeeping before a
+        // script handler can start another gesture or detach the layer tree.
+        pointer_down_owner = LeftPointerDownOwner;
+        LeftPointerDownOwner.Clear();
+        LeftPointerGestureActive = false;
+    }
+    if (!matching_gesture)
+    {
+        if (!TVPIsAnyMouseButtonPressedInShiftStateFlags(flags))
+        {
+            ReleaseCapture();
+            PrimaryMouseMove(x, y, flags);
+        }
+        return;
+    }
 
     if (l)
     {
