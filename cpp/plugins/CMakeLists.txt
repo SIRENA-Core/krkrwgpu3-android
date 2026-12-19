@@ -36,7 +36,6 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/live2d/l2d_container.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D.cpp
     ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/DrawDeviceD3D_reg.cpp
-    ${KRKRSDL_PLUGINS_PATH}/DrawDeviceD3D/D3DEmotePlayer.cpp
     ${KRKRSDL_PLUGINS_PATH}/expat.cpp
     ${KRKRSDL_PLUGINS_PATH}/fftgraph.cpp
     ${KRKRSDL_PLUGINS_PATH}/fstat.cpp
@@ -55,7 +54,6 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/LayerExRaster.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExSave.cpp
     ${KRKRSDL_PLUGINS_PATH}/lzfs.cpp
-    ${KRKRSDL_PLUGINS_PATH}/motionPlayer.cpp
     ${KRKRSDL_PLUGINS_PATH}/PackinOne.cpp
     ${KRKRSDL_PLUGINS_PATH}/saveStruct.cpp
     ${KRKRSDL_PLUGINS_PATH}/scriptsEx.cpp
@@ -69,10 +67,52 @@ set(KRKRSDL_PLUGINS_SRC
     ${KRKRSDL_PLUGINS_PATH}/wutcwf.cpp
     ${KRKRSDL_PLUGINS_PATH}/wuvorbis.cpp
     ${KRKRSDL_PLUGINS_PATH}/xp3filter.cpp
-    ${KRKRSDL_PLUGINS_PATH}/emoteplayer/emotefile.cpp
-    ${KRKRSDL_PLUGINS_PATH}/emoteplayer/emoteplayer.cpp
-    ${KRKRSDL_PLUGINS_PATH}/emoteplayer/emoteplayerclass.cpp
-	${KRKRSDL_PLUGINS_PATH}/emoteplayer/emoterunner.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/main.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmotePlayer.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteEngine.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteSpring.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteVarController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteAngleController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteMeshResolver.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteBlinkController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteEyebrowController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteMouthController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteSelectorController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteLoopController.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteBlinkRng.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/EmoteWindEmitter.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerCore.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerFrameProgress.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerResource.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerMotionLoad.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerVariable.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerTimeline.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerLayerQuery.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerDrawDispatch.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerRender.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerRenderInternal.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerRenderItems.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerRenderExecute.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerRenderTargets.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateLayers.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateLayerEval.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateGeometry.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateChildMotion.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateParticles.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PlayerUpdateAnchor.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/D3DAdaptor.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/ResourceManager.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/SourceCache.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/RuntimeSupport.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/NodeTree.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/MotionNodeBridge.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/MotionRenderBackend.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/MotionLayerExtensions.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/PrivateMotionGLL.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/SeparateLayerAdaptor.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/RenderCompat.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/BackendTexture2D.cpp
+    ${KRKRSDL_PLUGINS_PATH}/motionplayer/imagepacker.cpp
     ${KRKRSDL_PLUGINS_PATH}/extrans/extrans.cpp
     ${KRKRSDL_PLUGINS_PATH}/extrans/mosaic.cpp
     ${KRKRSDL_PLUGINS_PATH}/extrans/ripple.cpp
@@ -88,7 +128,6 @@ set(KRKRSDL_PLUGINS_SRC
 	${KRKRSDL_PLUGINS_PATH}/ExtKAGParser/TJSAry.cpp
 	${KRKRSDL_PLUGINS_PATH}/ExtKAGParser/TJSDic.cpp
     ${KRKRSDL_PLUGINS_PATH}/LayerExDraw/LayerExDraw.cpp
-    ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBData.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBFile.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBMedia.cpp
     ${KRKRSDL_PLUGINS_PATH}/psbfile/PSBMediaRegistry.cpp

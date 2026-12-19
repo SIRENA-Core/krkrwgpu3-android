@@ -1,7 +1,6 @@
 #include "tjsCommHead.h"
 #include "ncbind/ncbind.hpp"
 #include "DrawDeviceD3D.h"
-#include "D3DEmotePlayer.h"
 
 #define NCB_MODULE_NAME TJS_N("drawdeviceD3D.dll")
 
@@ -140,50 +139,9 @@ NCB_REGISTER_CLASS(D3DPicture)
 }
 
 //---------------------------------------------------------------------------
-// D3DEmotePlayer 脚本类（包装 emoteplayer 的 GPU 直通播放器）
+// D3DEmotePlayer 脚本类：Phase 3 W2 已移除旧 drawdevice::D3DEmotePlayer 包装；
+// Phase 4 以 motion::D3DEmotePlayer / motion::D3DEmoteModule 恢复注册。
 //---------------------------------------------------------------------------
-NCB_REGISTER_CLASS(D3DEmotePlayer)
-{
-    NCB_CONSTRUCTOR((iTJSDispatch2*));
-    RawCallback("load", &Class::load, 0); // 可变参数函数
-    NCB_METHOD(show);
-    NCB_METHOD(clone);
-    NCB_METHOD(skip);
-    NCB_METHOD(pass);
-    NCB_METHOD(progress);
-    NCB_METHOD(setCoord);
-    NCB_METHOD(setRot);
-    NCB_METHOD(setScale);
-    NCB_METHOD(setColor);
-    NCB_METHOD(setVariable);
-    NCB_METHOD(getVariable);
-    // contains(label, x, y)：触摸命中判定，脚本侧对层做触摸检测时调用；
-    // RawCallback 以兼容 contains(x, y) 两参形式
-    NCB_METHOD_RAW_CALLBACK(contains, &D3DEmotePlayer::cb_contains, 0);
-    NCB_METHOD_RAW_CALLBACK(hitTest, &D3DEmotePlayer::cb_hitTest, 0);
-    NCB_METHOD(startWind);
-    NCB_METHOD(stopWind);
-    NCB_METHOD(playTimeline);
-    NCB_METHOD(stopTimeline);
-    NCB_METHOD(fadeOutTimeline);
-    NCB_METHOD(setTimelineBlendRatio);
-    NCB_METHOD(isTimelinePlaying);
-    NCB_METHOD(getTimelineBlendRatio);
-    NCB_METHOD(countMainTimelines);
-    NCB_METHOD(getMainTimelineLabelAt);
-    NCB_METHOD(countDiffTimelines);
-    NCB_METHOD(getDiffTimelineLabelAt);
-    NCB_METHOD(countPlayingTimelines);
-    NCB_METHOD(getPlayingTimelineLabelAt);
-    NCB_METHOD(getPlayingTimelineFlagsAt);
-    NCB_METHOD(finalize);
-    NCB_PROPERTY(animating, getAnimating, setAnimating);
-    NCB_PROPERTY(smoothing, getSmoothing, setSmoothing);
-    NCB_PROPERTY(meshDivisionRatio, getMeshDivisionRatio, setMeshDivisionRatio);
-    NCB_PROPERTY(bustScale, getBustScale, setBustScale);
-    NCB_PROPERTY(hairScale, getHairScale, setHairScale);
-    NCB_PROPERTY(partsScale, getPartsScale, setPartsScale);
-}
 
 //---------------------------------------------------------------------------
 // Layer 附加属性：drawPlane / frontIndex / backIndex

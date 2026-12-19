@@ -1,7 +1,6 @@
 #include "DrawDeviceD3D.h"
 
 #include "Platform.h"
-#include "D3DEmotePlayer.h"
 #include "LayerManager.h"
 #include "WindowIntf.h"
 #include "tjsNativeLayer.h"
