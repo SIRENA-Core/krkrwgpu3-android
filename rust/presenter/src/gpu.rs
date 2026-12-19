@@ -967,6 +967,7 @@ impl Renderer {
         let frame = std::mem::take(&mut self.frame);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if self.record_frame(&mut encoder, frame).is_err() {
+            self.release_retired();
             return false;
         }
         encoder.copy_texture_to_buffer(
@@ -985,7 +986,10 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let Some(index) = self.queue.submit([encoder.finish()]) else {
+        let submitted = self.queue.submit([encoder.finish()]);
+        // The queue owns submitted references, even when mapping later fails.
+        self.release_retired();
+        let Some(index) = submitted else {
             return false;
         };
         let slice = buffer.slice(0..size);

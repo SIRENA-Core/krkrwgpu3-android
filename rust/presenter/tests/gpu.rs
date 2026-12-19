@@ -602,3 +602,33 @@ fn layer_rect_matches_software() {
         }
     }
 }
+
+#[test]
+fn readback_retires_in_flight_sources_without_present() {
+    let (device, queue) = test_device().expect("no gpu adapter");
+    let mut r = Renderer::new(&device, &queue);
+    let target = r.create_target(1, 1);
+    for i in 0..64 {
+        let texture = r.create_texture(1, 1);
+        let pixel = [i, 42, 123, 255];
+        assert!(r.upload_texture(texture, 0, 0, 1, 1, 4, &pixel));
+        assert!(r.draw_mesh(&MeshDraw {
+            target,
+            texture,
+            mask: 0,
+            flags: 0,
+            blend: 100,
+            opacity: 1.0,
+            modulation: [1.0; 4],
+            uniform_color: [0.0; 4],
+            vertices: &QUAD_VERTS,
+            indices: &QUAD_INDICES,
+        }));
+        r.destroy_resource(texture);
+        assert!(!r.read_target(target, &mut [], 4));
+        let mut out = [0; 4];
+        assert!(r.read_target(target, &mut out, 4));
+        assert_eq!(out, pixel);
+        assert!(!r.upload_texture(texture, 0, 0, 1, 1, 4, &pixel));
+    }
+}
