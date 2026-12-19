@@ -19,6 +19,10 @@ struct KrSurface;
 uint32_t krwg_abi_version(void); // 2
 struct KrPresenter* krwg_presenter_create(void);
 void krwg_presenter_destroy(struct KrPresenter* presenter);
+// Copies the last presenter/surface creation error detail into dst and
+// NUL-terminates it (truncated to capacity - 1 bytes). Returns true when a
+// non-empty error detail is available.
+bool krwg_last_error(char* dst, size_t capacity);
 
 // Surface can be closed and reopened (new generation) on the same presenter;
 // GPU textures and targets survive. The caller retains nativeWindow until the

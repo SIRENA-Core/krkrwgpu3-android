@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace krkrsdl3::wg
@@ -53,6 +54,27 @@ std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
 const char* lastError = nullptr;
+std::string lastErrorText;
+
+void SetStartupError(bool startup, const char* reason, bool includeDetail)
+{
+    if (!startup)
+    {
+        lastError = nullptr;
+        lastErrorText.clear();
+        return;
+    }
+    char detail[1024] = {};
+    if (includeDetail && krwg_last_error(detail, sizeof(detail)) && detail[0] != '\0')
+    {
+        lastErrorText = std::string(reason) + ": " + detail;
+        lastError = lastErrorText.c_str();
+    }
+    else
+    {
+        lastError = reason;
+    }
+}
 
 bool Active()
 {
@@ -137,10 +159,12 @@ uint64_t Prepare(bool startup)
     {
         error = false;
         lastError = nullptr;
+        lastErrorText.clear();
     }
     if (surface && Active())
     {
         lastError = nullptr;
+        lastErrorText.clear();
         return current->id;
     }
     CloseSurface();
@@ -165,17 +189,18 @@ uint64_t Prepare(bool startup)
         presenter = krwg_presenter_create();
         if (!presenter)
         {
-            lastError = startup ? "presenter create failed" : nullptr;
+            SetStartupError(startup, "presenter create failed", true);
             return 0;
         }
     }
     surface = krwg_surface_open(presenter, current->window, current->width, current->height);
     if (!surface)
     {
-        lastError = startup ? "surface open failed" : nullptr;
+        SetStartupError(startup, "surface open failed", true);
         return 0;
     }
     lastError = nullptr;
+    lastErrorText.clear();
     return current->id;
 }
 

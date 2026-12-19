@@ -4,6 +4,13 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/mesh_contract.cpp")
     target_compile_options(mesh_contract PRIVATE -UNDEBUG)
     target_link_libraries(mesh_contract PRIVATE krkrsdl3)
+    if(KR_WGPU_ACTIVE)
+        add_executable(wgpu_shader_contract EXCLUDE_FROM_ALL
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/wgpu_shader_contract.cpp")
+        target_include_directories(wgpu_shader_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+        target_link_libraries(wgpu_shader_contract PRIVATE kr_presenter log)
+    endif()
     add_executable(renderer_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renderer_contract.cpp")
     if(KR_WGPU_ACTIVE)

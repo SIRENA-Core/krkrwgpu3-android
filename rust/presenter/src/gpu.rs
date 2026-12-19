@@ -677,12 +677,31 @@ impl Renderer {
         let Some(bytes) = data.get(..span) else {
             return false;
         };
+        // Target textures are stored bottom-up (the renderer maps logical row 0
+        // to the physical bottom row and read_target flips the rows back), so a
+        // top-down target upload must be flipped into physical row order.
+        let row_bytes = width as usize * 4;
+        let rows = height as usize;
+        let mut flipped = vec![0u8; row_bytes * rows];
+        for row in 0..rows {
+            let src_start = row * pitch as usize;
+            let dst_row = rows - 1 - row;
+            flipped[dst_row * row_bytes..(dst_row + 1) * row_bytes]
+                .copy_from_slice(&bytes[src_start..src_start + row_bytes]);
+        }
         self.queue.write_texture(
-            res.image.texture.as_image_copy(),
-            bytes,
+            TexelCopyTextureInfo {
+                origin: Origin3d {
+                    x: 0,
+                    y: res.height - height,
+                    z: 0,
+                },
+                ..res.image.texture.as_image_copy()
+            },
+            &flipped,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(pitch),
+                bytes_per_row: Some(width * 4),
                 rows_per_image: None,
             },
             Extent3d {

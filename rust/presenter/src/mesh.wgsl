@@ -95,10 +95,10 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     }
     if (u.layer_code == 202u) {
         // PsMulBlend_color: s.rgb *= s.a; s.rgb += 1.0 - s.a;
-        color.rgb = color.rgb * color.a + (1.0 - color.a);
+        color = vec4f(color.rgb * color.a + vec3f(1.0 - color.a), color.a);
     } else if (u.layer_code == 203u) {
         // PsScreenBlend_color: s.rgb *= s.a;
-        color.rgb = color.rgb * color.a;
+        color = vec4f(color.rgb * color.a, color.a);
     }
     return color;
 }

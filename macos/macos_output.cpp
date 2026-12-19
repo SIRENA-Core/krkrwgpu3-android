@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace krkrsdl3::wg
@@ -25,6 +26,27 @@ KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
 bool error = false;
 const char* lastError = nullptr;
+std::string lastErrorText;
+
+void SetStartupErrorLocked(bool startup, const char* reason, bool includeDetail)
+{
+    if (!startup)
+    {
+        lastError = nullptr;
+        lastErrorText.clear();
+        return;
+    }
+    char detail[1024] = {};
+    if (includeDetail && krwg_last_error(detail, sizeof(detail)) && detail[0] != '\0')
+    {
+        lastErrorText = std::string(reason) + ": " + detail;
+        lastError = lastErrorText.c_str();
+    }
+    else
+    {
+        lastError = reason;
+    }
+}
 
 void CloseSurfaceLocked()
 {
@@ -75,12 +97,14 @@ uint64_t Prepare(bool startup)
     {
         error = false;
         lastError = nullptr;
+        lastErrorText.clear();
     }
     std::lock_guard<std::mutex> lock(mutex);
     commands.clear();
     if (surface && generation != 0)
     {
         lastError = nullptr;
+        lastErrorText.clear();
         return generation;
     }
     if (!view || width <= 0 || height <= 0)
@@ -93,7 +117,7 @@ uint64_t Prepare(bool startup)
         presenter = krwg_presenter_create();
         if (!presenter)
         {
-            lastError = startup ? "presenter create failed" : nullptr;
+            SetStartupErrorLocked(startup, "presenter create failed", true);
             return 0;
         }
     }
@@ -101,12 +125,13 @@ uint64_t Prepare(bool startup)
                                 static_cast<uint32_t>(height));
     if (!surface)
     {
-        lastError = startup ? "surface open failed" : nullptr;
+        SetStartupErrorLocked(startup, "surface open failed", true);
         return 0;
     }
     generation = nextGeneration++;
     submitted = 0;
     lastError = nullptr;
+    lastErrorText.clear();
     return generation;
 }
 

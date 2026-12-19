@@ -6,13 +6,62 @@ use pollster::block_on;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
 #[cfg(target_os = "macos")]
 use raw_window_handle::{AppKitDisplayHandle, AppKitWindowHandle};
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use wgpu::*;
+
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_last_error(message: impl Into<String>) {
+    if let Ok(mut slot) = LAST_ERROR.lock() {
+        *slot = Some(message.into());
+    }
+}
+
+fn clear_last_error() {
+    if let Ok(mut slot) = LAST_ERROR.lock() {
+        *slot = None;
+    }
+}
+
+fn error_detail() -> Option<String> {
+    LAST_ERROR.lock().ok().and_then(|slot| slot.clone())
+}
+
+fn summarize_wgpu_error(error: &Error) -> String {
+    let text = format!("{:?}", error);
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 640 {
+        return text;
+    }
+    let head: String = chars[..360].iter().collect();
+    let tail: String = chars[chars.len() - 260..].iter().collect();
+    format!("{} ... {}", head, tail)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_last_error(dst: *mut c_char, capacity: usize) -> bool {
+    let Some(message) = error_detail() else {
+        if !dst.is_null() && capacity > 0 {
+            unsafe { *dst = 0 };
+        }
+        return false;
+    };
+    if dst.is_null() || capacity == 0 {
+        return true;
+    }
+    let bytes = message.as_bytes();
+    let copy_len = bytes.len().min(capacity - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, dst, copy_len);
+        *dst.add(copy_len) = 0;
+    }
+    true
+}
 
 pub struct Presenter {
     instance: Instance,
@@ -60,6 +109,7 @@ pub unsafe extern "C" fn krwg_abi_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_presenter_create() -> *mut Presenter {
+    clear_last_error();
     #[cfg(target_os = "android")]
     let backends = Backends::VULKAN;
     #[cfg(target_os = "macos")]
@@ -70,26 +120,50 @@ pub unsafe extern "C" fn krwg_presenter_create() -> *mut Presenter {
         backends,
         ..InstanceDescriptor::new_without_display_handle()
     });
-    let Ok(adapter) =
-        block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-    else {
-        return std::ptr::null_mut();
+    let adapter = match block_on(
+        instance.request_adapter(&RequestAdapterOptions::default()),
+    ) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            set_last_error(format!("request_adapter failed: {:?}", error));
+            return std::ptr::null_mut();
+        }
     };
-    let Ok((device, queue)) = block_on(adapter.request_device(&DeviceDescriptor::default())) else {
-        return std::ptr::null_mut();
+    let (device, queue) = match block_on(
+        adapter.request_device(&DeviceDescriptor::default()),
+    ) {
+        Ok(pair) => pair,
+        Err(error) => {
+            set_last_error(format!("request_device failed: {:?}", error));
+            return std::ptr::null_mut();
+        }
     };
     let failed = Arc::new(AtomicBool::new(false));
     let errors = failed.clone();
-    device.on_uncaptured_error(Arc::new(move |_: Error| {
+    device.on_uncaptured_error(Arc::new(move |error: Error| {
+        set_last_error(format!(
+            "uncaptured wgpu error: {}",
+            summarize_wgpu_error(&error)
+        ));
         errors.store(true, Ordering::Release)
     }));
     let lost = failed.clone();
     device.set_device_lost_callback(move |reason, _| {
         if reason != DeviceLostReason::Destroyed {
+            set_last_error(format!("wgpu device lost: {:?}", reason));
             lost.store(true, Ordering::Release)
         }
     });
+    let validation = device.push_error_scope(ErrorFilter::Validation);
     let renderer = Renderer::new(&device, &queue);
+    if let Some(error) = block_on(validation.pop()) {
+        set_last_error(format!(
+            "presenter validation failed: {}",
+            summarize_wgpu_error(&error)
+        ));
+        return std::ptr::null_mut();
+    }
+    clear_last_error();
     Box::into_raw(Box::new(Presenter {
         instance,
         adapter,
@@ -154,19 +228,30 @@ pub unsafe extern "C" fn krwg_surface_open(
     height: u32,
 ) -> *mut SurfaceHandle {
     let Some(p) = (unsafe { ptr.as_mut() }) else {
+        set_last_error("invalid presenter handle");
         return std::ptr::null_mut();
     };
     let Some(window) = NonNull::new(native_window) else {
+        set_last_error("invalid native window handle");
         return std::ptr::null_mut();
     };
-    if width == 0 || height == 0 || p.failed.load(Ordering::Acquire) {
+    if width == 0 || height == 0 {
+        set_last_error(format!("invalid surface size {}x{}", width, height));
+        return std::ptr::null_mut();
+    }
+    if p.failed.load(Ordering::Acquire) {
+        if error_detail().is_none() {
+            set_last_error("presenter is in a failed state");
+        }
         return std::ptr::null_mut();
     }
     let Some(surface) = (unsafe { create_platform_surface(&p.instance, window) }) else {
+        set_last_error("create_surface failed");
         return std::ptr::null_mut();
     };
     let caps = surface.get_capabilities(&p.adapter);
     let Some(mut config) = surface.get_default_config(&p.adapter, width, height) else {
+        set_last_error("surface has no default configuration");
         return std::ptr::null_mut();
     };
     let Some(format) = caps
@@ -175,6 +260,10 @@ pub unsafe extern "C" fn krwg_surface_open(
         .copied()
         .find(|f| matches!(f, TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm))
     else {
+        set_last_error(format!(
+            "no supported surface format (available: {:?})",
+            caps.formats
+        ));
         return std::ptr::null_mut();
     };
     let Some(alpha_mode) = caps
@@ -183,19 +272,40 @@ pub unsafe extern "C" fn krwg_surface_open(
         .copied()
         .find(|m| matches!(m, CompositeAlphaMode::Opaque | CompositeAlphaMode::Inherit))
     else {
+        set_last_error(format!(
+            "no supported alpha mode (available: {:?})",
+            caps.alpha_modes
+        ));
         return std::ptr::null_mut();
     };
     config.format = format;
     config.present_mode = PresentMode::Fifo;
     config.alpha_mode = alpha_mode;
     if width.max(height) > p.device.limits().max_texture_dimension_2d {
+        set_last_error(format!(
+            "surface size {}x{} exceeds max texture dimension {}",
+            width,
+            height,
+            p.device.limits().max_texture_dimension_2d
+        ));
         return std::ptr::null_mut();
     }
     let validation = p.device.push_error_scope(ErrorFilter::Validation);
     surface.configure(&p.device, &config);
-    if block_on(validation.pop()).is_some() || p.failed.load(Ordering::Acquire) {
+    if let Some(error) = block_on(validation.pop()) {
+        set_last_error(format!(
+            "surface configure validation failed: {}",
+            summarize_wgpu_error(&error)
+        ));
         return std::ptr::null_mut();
     }
+    if p.failed.load(Ordering::Acquire) {
+        if error_detail().is_none() {
+            set_last_error("presenter failed during surface configure");
+        }
+        return std::ptr::null_mut();
+    }
+    clear_last_error();
     Box::into_raw(Box::new(SurfaceHandle {
         surface,
         config,
