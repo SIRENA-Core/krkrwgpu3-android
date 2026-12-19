@@ -18,6 +18,7 @@ error count, tap latency) and checked for log errors, duplicate startup/quit,
 black screenshots, save file integrity, Emote/Live2D/video markers. Live2D
 phase also samples SurfaceFlinger presentation intervals when available.
 
+Incomplete coverage exits 2 (PARTIAL), runtime failures exit 1 (FAIL).
 Exits 0 with a final `soak: PASS ...` line only when no fatal/ShowException/
 TJS script/Unhandled exception/ANR/AAudio error or unexpected process death
 was observed; on failure it prints diagnostics, cleans up with force-stop and
@@ -117,7 +118,6 @@ METRICS_FILE = None
 METRICS_WRITER = None
 FD_STATE = {"unavailable": False}
 ORIGINAL_ROTATION = {"accel": None, "user": None}
-ROTATE_STATE = {"next": 1}
 AUDIO_KEY_STATE = {"next": "KEYCODE_VOLUME_UP"}
 LAUNCH_META = {"time": 0.0}
 AUDIO = {
@@ -130,7 +130,7 @@ ATTACH_MARKERS = ("EngineOutput attach generation=", "SoftwareOutput attach gene
 LOG_STATE = {"startup_pid": None, "startup_seen": False}
 STATS = {
     "home_resume": 0, "rotate": 0, "audio": 0, "cold": 0, "graceful": 0,
-    "launch": 0, "errors": 0,
+    "launch": 0, "errors": 0, "rotate_attempts": 0, "frame_attempts": 0,
 }
 
 
@@ -1030,6 +1030,7 @@ def measure_frame_intervals(seconds):
 def frame_probe(phase, pid, seconds):
     ensure_single_pid(f"frames/{phase}", pid)
     print(f"frame_probe phase={phase} seconds={seconds:.0f} start", flush=True)
+    STATS["frame_attempts"] += 1
     result = measure_frame_intervals(seconds)
     if result is None:
         print(f"frame_probe phase={phase} skipped", flush=True)
@@ -1073,8 +1074,8 @@ def home_resume_action(phase):
 def read_rotation_settings():
     accel = shell_optional("settings", "get", "system", "accelerometer_rotation", timeout=10)
     user = shell_optional("settings", "get", "system", "user_rotation", timeout=10)
-    accel = accel.strip() if accel and accel.strip().isdigit() else "1"
-    user = user.strip() if user and user.strip().isdigit() else "0"
+    if accel not in ("0", "1") or user not in ("0", "1", "2", "3"):
+        return None
     if ORIGINAL_ROTATION["accel"] is None:
         ORIGINAL_ROTATION["accel"] = accel
     if ORIGINAL_ROTATION["user"] is None:
@@ -1096,9 +1097,13 @@ def rotate_action(phase):
     logs_before = refresh_logs(pid, f"rotate/{phase}/before")
     gen_before = max_generation(logs_before)
     resizes_before = logs_before.count("Resize")
-    read_rotation_settings()
-    target = str(ROTATE_STATE["next"])
-    ROTATE_STATE["next"] = 0 if target == "1" else 1
+    STATS["rotate_attempts"] += 1
+    settings = read_rotation_settings()
+    if not settings:
+        print(f"lifecycle rotate phase={phase} skip(settings unreadable)", flush=True)
+        return
+    before_size = parse_wm_size()
+    target = str((int(settings[1]) + 1) % 4)
     applied = False
     logs_mid = logs_before
     try:
@@ -1108,6 +1113,7 @@ def rotate_action(phase):
             applied = True
         time.sleep(2.0)
         ensure_single_pid(f"rotate/{phase}/mid", pid)
+        mid_size = parse_wm_size()
         logs_mid = refresh_logs(pid, f"rotate/{phase}/mid")
         screenshot_nonblack(f"rotate/{phase}/mid", retries=3)
     finally:
@@ -1118,14 +1124,17 @@ def rotate_action(phase):
     logs_after = refresh_logs(pid, f"rotate/{phase}/end")
     gen_after = max_generation(logs_after)
     resizes_after = logs_after.count("Resize")
+    if parse_wm_size() != before_size:
+        raise SoakFailure("display size did not recover after rotation")
     if not applied:
         result = "skip(rotation settings unavailable)"
-    elif gen_after > gen_before or resizes_after > resizes_before:
+    elif (mid_size == before_size[::-1] and mid_size != before_size
+          and (max_generation(logs_mid) > gen_before or logs_mid.count("Resize") > resizes_before)):
+        STATS["rotate"] += 1
         result = f"changed(gen {gen_before}->{gen_after}, resize {resizes_before}->{resizes_after})"
     else:
         result = f"skip(no change gen={gen_after}, resize={resizes_after})"
     screenshot_nonblack(f"rotate/{phase}/end", retries=2)
-    STATS["rotate"] += 1
     print(f"lifecycle rotate phase={phase} {result} pid={pid} shot=ok errors=0", flush=True)
 
 
@@ -1721,17 +1730,37 @@ def print_trends():
               f"max={max(AUDIO['latencies']):.2f}", flush=True)
 
 
+def coverage_gaps():
+    gaps = [name for name, _ in PHASES_ORDER if (name, "ok") not in PHASE_RESULTS]
+    expected = max(1, int(round(10 * TOTAL_SECONDS / 1200.0)))
+    for name in ("rotate", "audio", "home_resume"):
+        if STATS[name] < expected:
+            gaps.append(f"{name}={STATS[name]}/{expected}")
+    required = max(STATS["frame_attempts"], 3 if TOTAL_SECONDS >= 1199 else 0)
+    if len(FRAME_RESULTS) < required:
+        gaps.append(f"frames={len(FRAME_RESULTS)}/{required}")
+    return gaps
+
+
 def summary_line(success, reason=None):
+    gaps = coverage_gaps()
+    status = "FAIL" if not success else ("PARTIAL" if gaps else "PASS")
     elapsed_minutes = (time.monotonic() - RUN_START) / 60.0 if RUN_START else 0.0
     phases = ",".join(f"{name}={status}" for name, status in PHASE_RESULTS) or "none"
-    line = (f"soak: {'PASS' if success else 'FAIL'} group={GROUP} "
+    line = (f"soak: {status} group={GROUP} "
             f"minutes={elapsed_minutes:.2f} phases={phases} "
             f"home_resume={STATS['home_resume']} rotate={STATS['rotate']} "
             f"audio={STATS['audio']} cold={STATS['cold']} "
+            f"rotate_attempts={STATS['rotate_attempts']} "
+            f"rotate_skips={STATS['rotate_attempts'] - STATS['rotate']} "
+            f"frames={len(FRAME_RESULTS)}/{STATS['frame_attempts']} "
             f"errors={STATS['errors']}")
+    if gaps:
+        line += " missing=" + ",".join(gaps)
     if not success and reason:
         line += " reason=" + " ".join(str(reason).split())
     print(line, flush=True)
+    return {"PASS": 0, "PARTIAL": 2, "FAIL": 1}[status]
 
 
 def main():
@@ -1811,8 +1840,7 @@ def main():
                 METRICS_FILE.close()
             except OSError:
                 pass
-    summary_line(success, reason)
-    return 0 if success else 1
+    return summary_line(success, reason)
 
 
 if __name__ == "__main__":

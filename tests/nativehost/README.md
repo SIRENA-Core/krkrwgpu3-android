@@ -308,6 +308,13 @@ BACK 后 `KRKRSDL3 quit successfully!` 一次且无 FATAL/脚本错误。显式�
 
 ### 真机长稳混合脚本 soak.py（06）
 
+构建测试 APK 时设置 `NATIVE_HOST_ROTATION=1` 即可跟随用户方向，默认仍固定横屏。
+开始前将设备锁定横屏。旋转必须观测到横竖尺寸互换、输出代际或 Resize 更新、恢复原尺寸与非黑画面。
+跳过旋转、阶段、音量验证或已安排的帧探针均输出 PARTIAL（退出码 2），
+完整 20 分钟要求三轮帧探针。运行错误为 FAIL（1），全部通过为 PASS（0）。
+短跑只代表实际安排的覆盖量，不能代替 20 分钟验收。
+可用 `python3 -B -m unittest discover -s tests/nativehost -p test_soak.py` 离线自测。
+
 `soak.py` 只使用已安装的 `org.tvp.nativehost`（不安装/卸载 APK，结束时
 force-stop 且不清除 fixture），需要通过 `run-as` 移动隔离夹具：
 `files/fixture/other/g2`（《猫娘乐园1》XP3/patch.tjs/plugin/voice 等）、
@@ -351,7 +358,7 @@ Video 20%；G2 清空隔离 savedata 走语言页 OK→GAME START→剧情推进
 并断言 `KRKRSDL3 quit successfully!` 一次，其余为 force-stop 冷重启并验证新 pid、
 `Startup script ended.` 与 generation 1 各一次。每阶段至少 5 次 `input tap` 延迟探针；
 Live2D 阶段在 20 分钟运行中做 3 轮 60 秒 SurfaceFlinger 帧间隔采样（短跑按可用时间
-缩短或跳过，采样失败仅告警）。每约 5 秒写入 CSV（阶段/pid/PSS/RSS/线程数/FD 数/
+缩短或跳过，采样失败计入覆盖缺口）。每约 5 秒写入 CSV（阶段/pid/PSS/RSS/线程数/FD 数/
 `TVP wgpu` 层数/输出 generation 计数、AAudio open/close 与欠载、错误计数、tap 延迟、
 帧间隔）并打印趋势摘要；任一 FATAL/ShowException/TJS script error/Unhandled
 exception/ANR/AAudio error/非预期进程死亡/重复启动或退出/黑屏/存档异常即非零退出并
