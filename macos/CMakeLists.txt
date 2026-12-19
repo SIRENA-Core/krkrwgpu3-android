@@ -9,6 +9,8 @@ set(CMAKE_OBJCXX_STANDARD 17)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 enable_language(OBJCXX)
 
+option(KR_BUILD_PLUGIN_TESTS "Build host plugin tests" ON)
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/CMakeLists.txt)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/plugins/CMakeLists.txt)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/tjs2/CMakeLists.txt)
@@ -29,6 +31,11 @@ list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "psdfile/.*\\.cpp$")
 
 set(MACOS_CORE_SRC ${KRKRSDL_CORE_SRC} ${KRKRSDL_CORE_FFMPEG_SRC})
 
+# The application entry point is kept out of the shared object library so the
+# host plugin tests can reuse every core/plugin/TJS2 object without colliding
+# with the macOS `main`.
+set(MACOS_MAIN_SRC ${MACOS_SOURCE_DIR}/macos_main.cpp)
+
 set(MACOS_ENVIRON_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/common/FileStream.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/common/Threads.cpp
@@ -42,10 +49,9 @@ set(MACOS_ENVIRON_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/unix/unix_file.cpp
     ${MACOS_SOURCE_DIR}/macos_output.cpp
     ${MACOS_SOURCE_DIR}/macos_platform.mm
-    ${MACOS_SOURCE_DIR}/macos_entry.cpp
-    ${MACOS_SOURCE_DIR}/macos_main.cpp)
+    ${MACOS_SOURCE_DIR}/macos_entry.cpp)
 
-add_executable(krkrsdl3_macos
+add_library(krkrsdl3_macos_core OBJECT
     ${MACOS_CORE_SRC}
     ${MACOS_PLUGINS_SRC}
     ${KRKRSDL_TJS2_SRC}
@@ -57,7 +63,7 @@ add_executable(krkrsdl3_macos
 set_source_files_properties(${MACOS_SOURCE_DIR}/macos_platform.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
 
-target_include_directories(krkrsdl3_macos PRIVATE
+set(MACOS_INCLUDE_DIRS
     ${MACOS_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/archive
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/main
@@ -80,13 +86,25 @@ target_include_directories(krkrsdl3_macos PRIVATE
     /opt/homebrew/include/webp
     /opt/homebrew/include/plutovg)
 
-target_compile_definitions(krkrsdl3_macos PRIVATE
+set(MACOS_COMPILE_DEFINITIONS
     _KRKRSDL3_LIB=1
     KR_ENABLE_WGPU=1
     KR_WGPU_GPU_MESH=1
     KR_ENABLE_RUST=1
     KR_RUST_SCHEDULER=1
     _KRKRSDL3_USE_FFMPEG=1)
+
+target_include_directories(krkrsdl3_macos_core PRIVATE ${MACOS_INCLUDE_DIRS})
+target_compile_definitions(krkrsdl3_macos_core PRIVATE ${MACOS_COMPILE_DEFINITIONS})
+
+add_executable(krkrsdl3_macos
+    $<TARGET_OBJECTS:krkrsdl3_macos_core>
+    ${MACOS_MAIN_SRC})
+
+# macos_main.cpp is compiled directly by the executable; give it the same
+# header search paths and feature definitions as the object library.
+target_include_directories(krkrsdl3_macos PRIVATE ${MACOS_INCLUDE_DIRS})
+target_compile_definitions(krkrsdl3_macos PRIVATE ${MACOS_COMPILE_DEFINITIONS})
 
 # Build the Rust runtime+presenter staticlib for macOS arm64.
 set(MAC_PRESENTER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter)
@@ -127,7 +145,7 @@ find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
 find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
 find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
 
-target_link_libraries(krkrsdl3_macos PRIVATE
+set(MACOS_LINK_LIBRARIES
     ${MAC_PRESENTER_LIB}
     avformat avcodec avutil swresample swscale
     png freetype jpeg turbojpeg
@@ -146,6 +164,8 @@ target_link_libraries(krkrsdl3_macos PRIVATE
     ${FOUNDATION_FRAMEWORK}
     ${IOKIT_FRAMEWORK}
     iconv)
+
+target_link_libraries(krkrsdl3_macos PRIVATE ${MACOS_LINK_LIBRARIES})
 target_link_directories(krkrsdl3_macos PRIVATE /opt/homebrew/lib)
 target_link_options(krkrsdl3_macos PRIVATE
     -Wl,-rpath,/opt/homebrew/lib
@@ -153,3 +173,12 @@ target_link_options(krkrsdl3_macos PRIVATE
 
 # Copy runtime resources next to the executable for GetResourceStream().
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/Res DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+
+# Host plugin unit tests (Phase 6). They link the same core objects as the
+# macOS executable so the ported kirikiroid2-web plugin tests exercise the
+# real core/plugin code without duplicating compilation.
+if(KR_BUILD_PLUGIN_TESTS)
+    enable_testing()
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin-tests
+                     ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests)
+endif()

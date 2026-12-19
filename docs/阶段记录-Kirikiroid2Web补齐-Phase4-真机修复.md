@@ -29,7 +29,8 @@
 | macOS 宿主构建（`S9/macos`） | PASS |
 | Android C 组（wgpu，`S12/C-inject`） | PASS |
 | Android D 组（软件，`S12/D-api26`） | PASS |
-| 真机验收（TB375FC，C 组构建） | PASS：加载存档后背景、对话框、Chocola 与 Vanilla 立绘均正确显示，角色表情/姿势与 UI 正常；无脚本异常，日志无临时 DBG 输出 |
+| 真机验收（TB375FC，C 组构建） | PASS：加载存档后背景、对话框、Chocola 与 Vanilla 立绘均正确显示，角色表情/姿势与 UI 正常；无脚本异常，日志无临时 DBG 输出（当前会话 wgpu 回退软件输出） |
+| 真机验收（TB375FC，D 组软件构建） | PASS：`Selected Render: software`，同样的读档场景立绘/UI 正确，无脚本异常 |
 
 ## 遗留
 

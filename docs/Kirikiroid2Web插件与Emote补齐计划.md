@@ -273,12 +273,12 @@
 
 | 阶段 | 内容 | 状态 | 备注 |
 |---|---|---|---|
-| Phase 0 | 准备与基线 | 未开始 | |
-| Phase 1.1 | 核心 KAGParser emb escape | 未开始 | |
-| Phase 1.2 | lzfs.dll（LZ4F） | 未开始 | 需合并 vcpkg.json lz4 依赖 |
-| Phase 1.3 | psdfile（psd.dll） | 未开始 | 需合并 vcpkg.json boost-spirit/phoenix（可选 iostreams） |
-| Phase 2 | psbfile 替换 | 未开始 | Emote 前置 |
-| Phase 3 | motionplayer 全量替换 + 渲染适配 | 未开始 | 核心；旧 emoteplayer 移除在 Phase 3 末 |
-| Phase 4 | DrawDeviceD3D / D3DEmote 面适配 | 未开始 | |
-| Phase 5 | TextRender / AlphaMovie / LayerExDraw | 未开始 | |
-| Phase 6 | 测试体系与收尾 | 未开始 | |
+| Phase 0 | 准备与基线 | 完成 | `e8bb0dc` |
+| Phase 1.1 | 核心 KAGParser emb escape | 完成 | `69a3608` |
+| Phase 1.2 | lzfs.dll（LZ4F） | 完成 | `69a3608`；合并 vcpkg.json lz4 依赖 |
+| Phase 1.3 | psdfile（psd.dll） | 完成 | `69a3608`；合并 vcpkg.json boost-spirit/phoenix（Android C/D）；macOS 宿主因无 Boost 过滤 |
+| Phase 2 | psbfile 替换 | 完成 | `69a3608`；Emote 前置 |
+| Phase 3 | motionplayer 全量替换 + 渲染适配 | 完成 | W1 `0ee64d8`，W2 `44cb350`；旧 emoteplayer 已移除；真机修复 `7e5e64b`（meshCopy 代理目标回读/重载，猫娘乐园1 Emote 立绘恢复） |
+| Phase 4 | DrawDeviceD3D / D3DEmote 面适配 | 完成 | `683d27f`；真机修复 `7e5e64b`；D3DEmote 游戏场景待专项验证 |
+| Phase 5 | TextRender / AlphaMovie / LayerExDraw | 完成 | `6e51d89` |
+| Phase 6 | 测试体系与收尾 | 完成 | host `plugin_tests` 目标与全部 398 用例移植（359 passed / 0 failed / 39 skipped）；清理与三端构建矩阵通过；详见 `docs/阶段记录-Kirikiroid2Web补齐-Phase6.md` |

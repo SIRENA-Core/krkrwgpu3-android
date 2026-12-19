@@ -60,7 +60,9 @@ namespace {
 namespace motion::internal {
 
     double initialNonChainEvaluationTime_guess(double totalFrames) {
-        return std::min(0.0, totalFrames);
+        if (totalFrames == 0.0)
+            return 0.0;
+        return totalFrames < 0.0 ? totalFrames : 0.0;
     }
 
 }

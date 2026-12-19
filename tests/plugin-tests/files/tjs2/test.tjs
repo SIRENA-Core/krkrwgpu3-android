@@ -1,0 +1,3 @@
+// Synthetic fixture used by the lzfs storage test (never a game asset).
+var test_value = 40 + 2;
+test_value;
