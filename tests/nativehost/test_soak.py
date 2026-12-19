@@ -72,3 +72,13 @@ class VolumeTest(unittest.TestCase):
             soak.volume_probe()
         soak.restore_volume()
         self.assertIsNone(soak.PENDING_VOLUME)
+
+
+class FrameLayerTest(unittest.TestCase):
+    def test_select_active_child(self):
+        layers = ("RequestedLayerState{TVP wgpu#1 parentId=0}\n"
+                  "RequestedLayerState{[BBQ] TVP wgpu#1#2 parentId=1}\n"
+                  "RequestedLayerState{TVP wgpu#3 parentId=0}")
+        with patch.object(soak, "shell_optional", return_value=layers), \
+                patch.object(soak, "latency_sample", side_effect=[None, {5, 10}, {3}]):
+            self.assertEqual(soak.find_frame_layer(), "[BBQ] TVP wgpu#1#2")

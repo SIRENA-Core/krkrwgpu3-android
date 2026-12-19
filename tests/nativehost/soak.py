@@ -956,7 +956,11 @@ def find_frame_layer():
     if not matches:
         return None
     if len(matches) > 1:
-        print(f"warning: multiple candidate frame layers: {matches[:3]}", flush=True)
+        # SurfaceFlinger can list an empty parent before its active BBQ child.
+        # Select by actual presentation timestamps, independently of listing order.
+        samples = [(max(times), layer) for layer in matches
+                   if (times := latency_sample(layer))]
+        return max(samples)[1] if samples else None
     return matches[0]
 
 
