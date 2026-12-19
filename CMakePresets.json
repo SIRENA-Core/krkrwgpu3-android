@@ -8,6 +8,8 @@
     "configurePresets": [
         {
             "name": "Android arm64-v8a",
+            "displayName": "Legacy A/B Android arm64-v8a",
+            "description": "Frozen legacy A/B SDL3/GLES build; not a primary C/D entry",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/android-arm64",
             "cacheVariables": {
@@ -20,6 +22,8 @@
         },
         {
             "name": "Android armeabi-v7a",
+            "displayName": "Legacy A/B Android armeabi-v7a",
+            "description": "Frozen legacy A/B SDL3/GLES build; not a primary C/D entry",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/android-arm",
             "cacheVariables": {
@@ -32,6 +36,8 @@
         },
         {
             "name": "Android x86_64",
+            "displayName": "Legacy A/B Android x86_64",
+            "description": "Frozen legacy A/B SDL3/GLES build; not a primary C/D entry",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/android-x64",
             "cacheVariables": {
@@ -40,6 +46,46 @@
                 "ANDROID_PLATFORM": "android-28",
                 "CMAKE_BUILD_TYPE": "Release",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": true
+            }
+        },
+        {
+            "name": "C group native arm64-v8a",
+            "displayName": "C group native single-library arm64-v8a (wgpu)",
+            "description": "Primary Android native single-library host with wgpu and software fallback",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/native-c",
+            "cacheVariables": {
+                "ANDROID": true,
+                "ANDROID_ABI": "arm64-v8a",
+                "ANDROID_PLATFORM": "android-28",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+                "KR_NATIVE_HOST": "ON",
+                "KR_ENABLE_RUST": "ON",
+                "KR_RUST_SCHEDULER": "ON",
+                "KR_ENABLE_WGPU": "ON",
+                "KR_ENABLE_VULKAN": "OFF",
+                "KR_RUST_LOOP": "OFF"
+            }
+        },
+        {
+            "name": "D group native arm64-v8a",
+            "displayName": "D group native single-library arm64-v8a (software)",
+            "description": "Validation-only Android native single-library host with native software output",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/native-d",
+            "cacheVariables": {
+                "ANDROID": true,
+                "ANDROID_ABI": "arm64-v8a",
+                "ANDROID_PLATFORM": "android-28",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+                "KR_NATIVE_HOST": "ON",
+                "KR_ENABLE_RUST": "ON",
+                "KR_RUST_SCHEDULER": "ON",
+                "KR_ENABLE_WGPU": "OFF",
+                "KR_ENABLE_VULKAN": "OFF",
+                "KR_RUST_LOOP": "OFF"
             }
         }
     ],
@@ -55,6 +101,14 @@
         {
             "name": "Android x86_64 Release",
             "configurePreset": "Android x86_64"
+        },
+        {
+            "name": "C group native arm64-v8a Release",
+            "configurePreset": "C group native arm64-v8a"
+        },
+        {
+            "name": "D group native arm64-v8a Release",
+            "configurePreset": "D group native arm64-v8a"
         }
     ]
 }

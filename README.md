@@ -5,7 +5,7 @@
 **当前交付路线**
 
 - **Android 首选目标：C 组原生单库**（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`），唯一运行库 `libkrkrsdl3.so`（arm64-v8a），Rust 会话/调度 + wgpu 默认渲染（启动失败回退内置原生软件输出），宿主 API 29+。当前 JNI 仍绑定测试宿主，尚未由 TYN 接入，也尚未通过 CI 发布。
-- **旧 A/B 双库**（`libkrkrsdl3.so` + `libSDL3.so`，含 SDL3 窗口/输入/旧渲染与兼容 SDK）仅供本地回归与历史 Release；CI/CD 已停止分发双库，旧 `tyn-arm64-*` Release 资产保留不改。
+- **旧 A/B 双库（legacy，已冻结）**（`libkrkrsdl3.so` + `libSDL3.so`，含 SDL3 窗口/输入/旧渲染与兼容 SDK）仅供本地回归与历史 Release；CI/CD 已停止分发双库，旧 `tyn-arm64-*` Release 资产保留不改。旧路线不再扩展功能、不接入 CI，新增工作只进入原生 C/D 与 macOS。
 - **D 组原生单库**（`KR_ENABLE_WGPU=OFF`，纯软件）仅独立验证（API 26+ 测试宿主），不与 C 组同名混发，不进入发布目录。
 - **macOS Metal 宿主**（`macos/`）为第二平台开发/测试宿主，独立于 Android，可按提交撤回。
 
@@ -126,6 +126,19 @@ D 组验证宿主可用 `NATIVE_HOST_MIN_SDK=26` 构建 API 26+ 测试 APK（流
 ### 旧 A/B 兼容 SDK（legacy）与双库本地回归
 
 以下仅属于旧 A/B 双库兼容路线，不是原生单库 C/D 的构建或交付入口。首次检出后先按[私有依赖说明](third_party/CubismCore/README.md)将已授权的头文件和 arm64 静态库放到 `third_party/CubismCore/` 对应位置；Gradle 使用该默认路径，不会自动下载 SDK。
+
+**legacy A/B 冻结范围（2026-12-19）**　旧路线已冻结：仅保留用于本地兼容回归和历史资产核对，不扩展功能、不接入 CI，新增能力只进入原生 C/D 与 macOS。以下路径统一视为 legacy A/B，只能通过显式旧构建参数（如 `KR_NATIVE_HOST=OFF`、`USE_SDL3=ON`）使用，不是 C/D 主路线默认入口：
+
+| legacy 路径 | 用途 |
+| --- | --- |
+| `android/sdk/` | 旧 A/B SDK/AAR、`KRKRActivity`、`HostUiBridge` 与 SDL3 Java glue |
+| `cpp/environ/sdl3/` | 旧 SDL3 窗口/事件/平台适配与 `EngineSession` |
+| `cpp/environ/android/android_core.cpp`、`android_host_ui.*`、`android_video.cpp` | 旧 Android JNI/UI 胶水与休眠系统视频回退 |
+| `cpp/core/render/vulkan/` | 仅 `KR_ENABLE_VULKAN=ON` 的旧 SDL_GPU Vulkan 对照后端 |
+| `tests/session/host/`、`tests/render/tyn/` | 旧 A/B 会话与 TYN 渲染测试宿主 |
+| `script/package-tyn.sh`、`vcpkg/ports/sdl3/` | 旧双库打包与 SDL3 依赖覆盖 |
+
+旧路线中还保留以下休眠/未验证开关，当前 C/D 与 macOS 不启用、不宣称验收：`KR_RUST_LOOP`（旧 SDL 主循环变体）、`KR_ENABLE_VULKAN`（旧 SDL_GPU Vulkan 对照）、`USE_FFMPEG=OFF` 与 `cpp/environ/android/android_video.cpp`（系统视频回退；默认 FFmpeg 才是支持路径）。
 
 ```bash
 cd android

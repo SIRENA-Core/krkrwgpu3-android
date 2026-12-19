@@ -1,5 +1,7 @@
 # krkrsdl3 真机渲染回归
 
+> **legacy A/B 冻结说明（2026-12-19）**：本文档的 `tests/render/tyn/` TYN 宿主、SDL3/GLES 回归、`KR_ENABLE_VULKAN` 对照和 `script/package-tyn.sh` 流程属于已冻结的 legacy A/B 路线，仅用于本地兼容回归，不再扩展且不接入 CI。原生 C/D 测试见 [tests/nativehost/README.md](../nativehost/README.md)；C/D 的渲染/表层契约见 [tests/core/README.md](../core/README.md)。
+
 这里的 `startup.tjs` 是自建 640×360 测试场景，左上红块、右下蓝块、中央白块每 33 ms 移动一次。用于检查方向、缩放、持续呈现和后台恢复。测试不依赖游戏资产。
 
 ## 构建隔离宿主

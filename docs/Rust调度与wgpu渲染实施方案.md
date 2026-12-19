@@ -152,7 +152,7 @@ R2、R3 先保持以下行为，并记录各轮 `Run`、消息、定时器和呈
 
 ### 4.2 Surface 与输入
 
-**R5 实测调整**　[隔离探针](../tests/wgpu/README.md)使用 API 29+ 独立 SurfaceControl 子图层。第 2、3 项的直接借用方案仅保留为风险说明。实际交换链使用子图层自有 Surface，父窗口只负责挂载和输入。先撤销代际并脱离父级，SDLThread 独立回收，禁止对 SurfaceHolder 原窗口采用延迟释放策略。旧系统仍使用现有后端。
+**R5 实测调整**　独立隔离探针（原 `tests/wgpu`，已退役）使用 API 29+ 独立 SurfaceControl 子图层。第 2、3 项的直接借用方案仅保留为风险说明。实际交换链使用子图层自有 Surface，父窗口只负责挂载和输入。先撤销代际并脱离父级，SDLThread 独立回收，禁止对 SurfaceHolder 原窗口采用延迟释放策略。旧系统仍使用现有后端。
 
 1. 分别维护会话、输出和设备代际。旋转不自动废弃全部设备纹理。以 SDK [SDLSurface](../android/sdk/java/org/libsdl3/app/SDLSurface.java#L100) 的创建、尺寸改变、暂停及销毁顺序核对原生通知。先模拟连续重建、同地址复用和迟到事件。
 2. 在与销毁互斥的有效期内查询 [SDL 窗口属性](https://wiki.libsdl.org/SDL3/SDL_GetWindowProperties)。使用 `SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER` 取得 `ANativeWindow`，`SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER` 指向 EGLSurface。跨出借用期前用 [ANativeWindow_acquire](https://developer.android.com/ndk/reference/group/a-native-window#anativewindow_acquire) 取得额外引用。创建通知、有效尺寸、当前代际和前台条件齐备后才允许取帧。
@@ -170,7 +170,7 @@ R5 在隔离宿主验证呈现与重建，用模拟事件检查离屏探测、�
 
 R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输入所需的 features，记录 Rust 最低版本、Cargo.lock 与 Android 目标。仅启用所需的 Vulkan 图形后端。[本仓库固定的 SDL 3.4.12](../vcpkg/ports/sdl3/vcpkg.json#L3) 在 [Android 只允许一个 SDL 窗口](https://github.com/libsdl-org/SDL/blob/release-3.4.12/src/video/android/SDL_androidwindow.c#L32-L89)。测试进程不启动游戏，以 `SDL_WINDOW_VULKAN` 创建唯一窗口，按第 4 节取得原生句柄，由 wgpu 创建 Surface。[原生句柄](https://docs.rs/wgpu/latest/wgpu/enum.SurfaceTargetUnsafe.html#variant.RawHandle) 须有效至 Surface 释放完毕。同一窗口不创建 SDL_GPU 呈现器或 EGLSurface。验证适配器与 Surface 兼容性、格式、颜色空间、透明度、呈现模式、限额和实际驱动。
 
-先离屏验证纹理上传、采样、着色器、透明边缘与读回，再显示方向色块。本次核对的 [wgpu 文档版本为 31.0.1](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html)，[隔离探针](../tests/wgpu/README.md)锁定同版本。下表保留直接呈现的验收要求，故障注入区分可返回的失败、异步错误和进程终止。
+先离屏验证纹理上传、采样、着色器、透明边缘与读回，再显示方向色块。本次核对的 [wgpu 文档版本为 31.0.1](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html)，原隔离探针（已退役）锁定同版本。下表保留直接呈现的验收要求，故障注入区分可返回的失败、异步错误和进程终止。
 
 | 阶段 | 行为与验收 |
 | --- | --- |

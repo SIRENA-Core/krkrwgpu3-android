@@ -93,7 +93,7 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 
 ### R5 · 隔离 Vulkan 探针，停止 Activity 直呈接入
 
-- [运行方法](../tests/wgpu/README.md)。单独 Debug APK，无游戏、内核或 TYN 依赖。Rust 1.96.0，aarch64-linux-android，NDK 28 API 28，Release staticlib，wgpu 31.0.1，raw-window-handle 0.6.2，pollster 0.4.0。已查锁定 Android 依赖许可。Cargo locked、主机 stable Clippy、差异检查通过。未新增生产构建开关或 CI 发布任务。
+- 运行方法（原 `tests/wgpu/README.md`，已随探针退役）。单独 Debug APK，无游戏、内核或 TYN 依赖。Rust 1.96.0，aarch64-linux-android，NDK 28 API 28，Release staticlib，wgpu 31.0.1，raw-window-handle 0.6.2，pollster 0.4.0。已查锁定 Android 依赖许可。Cargo locked、主机 stable Clippy、差异检查通过。未新增生产构建开关或 CI 发布任务。
 - TB375FC，Android 16，arm64，2944×1840。探针 SHA-256 0fe849970d78a23879d74a6a38e0de6880a102bcc00d969f19ba1a1df3e1b792，Build ID 950b8d545263b11c388c9a7b4604a73d06a9fdde，LOAD 对齐 0x4000。直接取 vcpkg SDL3，未经发布剥离，SHA-256 7108a4408bf2d5ff874e460e1b84f2513020d64e7ac6c3d8085660c1fe9c69df，Build ID 与 R2 相同。
 - 实测 Vulkan，Mali-G615 MC5，v1.r44p1-01eac0，最大二维纹理 16384。窗口支持 Rgba8UnormSrgb、Rgba8Unorm、Rgba16Float、Rgb10a2Unorm，含 sRGB 和 Display P3，Inherit，Mailbox/Fifo。
 - 冷启 3/3，非法 WGSL 捕获、离屏采样与带跨度读回、拒绝零尺寸、私有 reader 两方向取帧丢弃重配和呈现、消费者四角 RGBA 核对、未配置的 SDL 窗口 Surface 两代重建、退出全部通过。无游戏脚本。未验证设备丢失、真实窗口取帧中销毁、显示与首帧确认。
@@ -108,7 +108,7 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 
 ### R5 补验 · Activity 销毁同步
 
-- 基于 3638d50。既有阻塞来自直接把宿主 Surface 与交换链绑定。[复现与实现](../tests/wgpu/README.md)改为 API 29+ 独立子图层，撤销输出与 GPU 资源回收分离。没有修改上游 wgpu 或删除等待 GPU 空闲的操作。只变更测试宿主和 SDLActivity 可选等待策略，TYN 同步范围见 README。
+- 基于 3638d50。既有阻塞来自直接把宿主 Surface 与交换链绑定。复现与实现（原 `tests/wgpu`，已退役）改为 API 29+ 独立子图层，撤销输出与 GPU 资源回收分离。没有修改上游 wgpu 或删除等待 GPU 空闲的操作。只变更测试宿主和 SDLActivity 可选等待策略，TYN 同步范围见 README。
 - 同 R5 工具链、设备、驱动与 SDL。探针 SHA-256 2048ab794cb01077e2d14db9ef6e4325479d58e87e0de65ee213dbcf31f9fb2e，Build ID 32797d0cadfb7938dab34fc98a17b06cadef2b04。探针 Debug APK、SDK 双 ABI Release AAR 及资源检查通过，主机 Clippy 与 git diff --check 通过。
 - TB375FC Android 16 真机四次冷启 4/4，十代输出均按序撤销、摘除与回收。取帧后、重配后、提交后和呈现后分别 finish，摘除耗时 0–2 ms，super.onDestroy 耗时依次 2、2、1、1 ms。每轮最后的交换链均留到宿主销毁返回后再延迟 200 ms 释放。屏幕 RGB、离屏 RGBA、两方向 reader 均通过。检查停点间的时序，不宣称驱动内部挂死或跨设备验证通过。无游戏脚本。
 
@@ -116,7 +116,7 @@ P95 三轮中位数分别为 A 41.65 ms、B 41.64 ms、G 41.65 ms。本场景无
 
 - 基于 88f695b。测试层注入无适配器、设备限额超限、配置预检超限、已配置交换链后 WGSL 验证失败、再叠加 GLES 拒绝。首次呈现请求后关闭回退。按序解绑子图层、收回引用、销毁 Vulkan 窗口再创建新路径。新依赖 libGLESv3 仅用于独立测试 APK。
 - 同一平板与工具链，SDL 同 R5，探针 SHA-256 bdfe9014126aa1412e6c276962a43ec008b296858bbce32ac71d66c77bfa535b，Build ID be26a63d87d01eb6ba7909d65d4b05a7a8a445a6。Debug APK 与 Rust Release 构建通过，Clippy、差异、arm64 LOAD 0x4000、JNI 导出检查通过。
-- [check.py](../tests/wgpu/check.py) 冷启 9/9。四种失败各一次回退 GLES，额外拒绝 GLES 时一次回退软件，四个象限均读到预期品红或青色。另四次销毁路径重跑通过，十代输出摘除 0–2 ms，宿主销毁 1–2 ms。没有启动游戏、没有改变默认后端。仍缺多设备、驱动内部失效、长期资源压力验证。
+- `tests/wgpu/check.py`（已随探针退役）冷启 9/9。四种失败各一次回退 GLES，额外拒绝 GLES 时一次回退软件，四个象限均读到预期品红或青色。另四次销毁路径重跑通过，十代输出摘除 0–2 ms，宿主销毁 1–2 ms。没有启动游戏、没有改变默认后端。仍缺多设备、驱动内部失效、长期资源压力验证。
 
 ### R6A 准入复查 · SDL_GPU 前后台恢复
 
@@ -382,7 +382,7 @@ NEEDED 仅 dl、m、c。仅验证离屏，尚无游戏帧、窗口生命周期�
 
 ## 2026-12-17 · R6A.2 原生窗口
 
-基于 2b5fb01，增加 Android 原生窗口适配、内部 C 接口和[不带 SDL 的测试宿主](../tests/native/README.md)。
+基于 2b5fb01，增加 Android 原生窗口适配、内部 C 接口和原不带 SDL 的测试宿主（`tests/native`，已退役）。
 NDK 28、arm64、Rust Release、API 29+ Debug APK，Android 目标 Clippy、差异检查通过。
 APK 唯一 JNI 库 libnativeprobe.so SHA-256
 `1c9806d6eb828f92ef7f9ea49b141380735f78a442321079ffd1087d05522349`，

@@ -60,7 +60,7 @@ set(CMAKE_TOOLCHAIN_FILE "${_krkr_vcpkg_root}/scripts/buildsystems/vcpkg.cmake")
 
 # 视频解码后端: ON=FFmpeg, OFF=系统API(MediaFoundation/MediaCodec)
 # 感觉没必要禁用，OFF的实现基本没用༼ ༎ຶ ෴ ༎ຶ༽
-option(USE_FFMPEG "Use FFmpeg for video/audio decoding" ON)
+option(USE_FFMPEG "Use FFmpeg for video/audio decoding (OFF fallback is legacy/unverified)" ON)
 
 option(KR_ENABLE_RUST "Enable experimental arm64 Rust scheduler ABI probe" OFF)
 set(KR_RUST_ACTIVE OFF)
@@ -76,7 +76,7 @@ if(KR_RUST_ACTIVE AND KR_RUST_SCHEDULER)
 endif()
 message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust frame scheduler = ${KR_RUST_SCHEDULER_ACTIVE}")
 
-option(KR_RUST_LOOP "Rust-driven SDL main loop variant" OFF)
+option(KR_RUST_LOOP "Legacy A/B: Rust-driven SDL main loop variant (frozen/unverified)" OFF)
 option(KR_NATIVE_HOST "Android native test host (no SDL window/input/Java glue)" OFF)
 if(KR_RUST_LOOP AND NOT KR_RUST_SCHEDULER_ACTIVE)
     message(FATAL_ERROR
@@ -88,7 +88,7 @@ if(KR_RUST_LOOP)
     message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust-driven SDL main loop = ON")
 endif()
 
-option(KR_ENABLE_VULKAN "Enable experimental SDL3 Vulkan compositor" OFF)
+option(KR_ENABLE_VULKAN "Legacy A/B: experimental SDL3 Vulkan compositor (frozen/unverified)" OFF)
 option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host (OFF builds software-only group D)" OFF)
 option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering (OFF keeps legacy CPU path)" ON)
 set(KR_WGPU_ACTIVE OFF)

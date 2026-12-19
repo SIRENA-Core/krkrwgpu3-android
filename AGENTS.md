@@ -13,6 +13,7 @@
 - 本仓库维护引擎、平台适配、内置插件、SDK 宿主和运行资源。游戏库、权限申请、存档位置策略、启动界面、独立进程和画质滤镜由 TYN 维护。不要引入对 TYN 应用类的依赖。
 - 交付路线：Android 首选 C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，唯一运行库 `libkrkrsdl3.so`，Rust 会话/调度 + wgpu 默认 + 软件回退）。当前 JNI 仍绑定测试宿主 `org.tvp.nativehost.NativeEngineActivity`，TYN 新宿主与生产 JNI 桥由用户后续单独授权接入，尚未修改 TYN 版本锁、打包、图形桥或混淆规则，不能直接替换 TYN 旧双库；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。旧 A/B 双库（`libkrkrsdl3.so` + `libSDL3.so`）仅供本地兼容回归与历史 `tyn-arm64-*` Release，CI/CD 已停止分发双库；D 组（`KR_ENABLE_WGPU=OFF`）仅独立验证，不进入发布目录。原生 C/D 不编译或链接 SDL、glad、EGL/GLESv3，运行时仅选择 `wgpu`/`software`；OpenGL ES/EGL/glad 只保留给 legacy A/B。**仅更新运行库不会同步 SDK 的 Java 代码或资源。** 改动 `android/sdk/java/`、`android/native/java/`、`Res/` 或 JNI 契约时，逐项列出宿主和资源所需的配套改动。未经任务授权，不跨仓修改或发布。
 - 原生单库宿主入口在 `tests/nativehost/host/`、`android/native/java/` 与 `cpp/environ/android/native/`；legacy A/B SDK 入口在 `android/sdk/`。根 `CMakeLists.txt` 选择 Android 工具链和依赖，`cpp/cmake_main.txt` 汇总四个子目录的源文件并链接共享库。新增编译单元要更新对应子目录的 `CMakeLists.txt`，同时检查条件编译和链接依赖。
+- **legacy A/B 已冻结（2026-12-19）**：`android/sdk/`、`cpp/environ/sdl3/`、`cpp/environ/android/android_core.cpp`、`android_host_ui.*`、`android_video.cpp`、`cpp/core/render/vulkan/`、`tests/session/host/`、`tests/render/tyn/`、`script/package-tyn.sh`、`vcpkg/ports/sdl3/` 只做旧 A/B 本地回归与兼容修复，不扩展新功能、不接入 CI；不得把它们作为当前 C/D 主路线入口。`KR_RUST_LOOP`、`KR_ENABLE_VULKAN`、`USE_FFMPEG=OFF`（含 `android_video.cpp`）是冻结/未验证路径，不纳入当前验收，也不宣称支持。
 
 ## 从入口定位实现
 
@@ -47,7 +48,7 @@
 - 区分游戏坐标、窗口逻辑尺寸和 drawable 物理像素。GL 视口使用 `SDL_GetWindowSizeInPixels`。变更缩放、黑边、旋转或图层变换时，同时验证画面与触摸命中位置。
 - 只在持有正确上下文的线程操作 GL。修改合成或动态 CG 时核对 `TVPRequestPresent` 与 `TVPConsumePresentRequest`，检查静止时是否重复绘制、动画时是否漏帧，以及遮罩、透明度、上下方向和前后台恢复。
 - 保留 `TVPCompositor.cpp` 的呈现顺序，依次为 PrePresent、BeginFrame、按需绘制动态 CG 底层、窗口合成、Overlay、EndFrame。每种钩子只保存一个回调，`krkrlive2d.cpp` 已使用 PrePresent 和 Underlay。新增回调时避免覆盖已有处理，并验证 GL 状态恢复。
-- 默认启用 FFmpeg。`cpp/environ/android/android_video.cpp` 仅在关闭 `USE_FFMPEG` 时加入构建。修改解码和音频队列时验证结束、跳转、暂停恢复和退出，避免回调访问已销毁对象。
+- 默认启用 FFmpeg。`cpp/environ/android/android_video.cpp` 仅在关闭 `USE_FFMPEG` 时加入构建，属于 legacy/未验证系统视频回退；当前 C/D/macOS 不支持该关闭组合。修改解码和音频队列时验证结束、跳转、暂停恢复和退出，避免回调访问已销毁对象。
 
 ### 插件、脚本与数据
 

@@ -1,5 +1,7 @@
 # R2 会话回归
 
+> **legacy A/B 冻结说明（2026-12-19）**：本目录中的 `tests/session/host/`、`script/package-tyn.sh`、`android/sdk/` 旧宿主、`KR_RUST_LOOP`/`KR_ENABLE_VULKAN`/`USE_FFMPEG=OFF` 实验仅属 legacy A/B 兼容回归，不再扩展且不接入 CI。原生 C/D 请使用 [tests/nativehost/README.md](../nativehost/README.md) 及支持 `--native-host` 的脚本入口。
+
 使用 JDK 17、NDK 28.0.13004108 和空闲的 arm64 测试机。仅使用自建脚本。
 先按[契约构建说明](../render/README.md#r0-后端选择契约)配置启用 SDL_GPU 的测试目录。
 以下命令从仓库根目录执行。先设置 ANDROID_SERIAL、ANDROID_NDK_HOME 和 TEST_BUILD。

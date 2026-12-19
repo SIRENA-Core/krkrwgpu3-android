@@ -22,8 +22,7 @@ Cargo 元数据为准，发布前还需检查目标平台全部传递依赖及�
 
 ## v2 GPU 资源与网格（2026-12-17）
 
-`krwg.h` 增加 v2 C ABI：持久 `KrPresenter`（设备/队列/管线/资源）与独立
+`krwg.h` 提供持久 `KrPresenter`（设备/队列/管线/资源）与独立
 `KrSurface`（Home/恢复只重建交换链），支持 RGBA8 纹理/目标的上传、清除与
 自下而上同步回读，以及带遮罩/混合（含 Live2D PMA 语义）的索引网格绘制
-（`src/gpu.rs`、`src/mesh.wgsl`、`src/surface.rs`）。v1 接口保留给 `tests/native`
-与 `tests/wgpu` 独立探针。`tests/gpu.rs` 额外覆盖混合/遮罩/目标/回读契约。
+（`src/gpu.rs`、`src/mesh.wgsl`、`src/surface.rs`）。旧 v1 单 surface ABI 及对应独立探针已退役；`tests/gpu.rs` 额外覆盖混合/遮罩/目标/回读契约。
