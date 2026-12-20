@@ -101,3 +101,8 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 - 运行依赖：FFmpeg、FreeType、libpng/webp/jpeg-turbo、libvorbis/opusfile、oniguruma、plutovg、glm、Rust wgpu；AAudio 运行期 `dlopen`；Cubism Core 仅 `arm64-v8a` 私有依赖。legacy A/B 额外使用 glad、SDL3/SDL3_ttf 与 EGL/GLESv3，原生 C/D 不安装也不链接。
 - 发布与交接：[原生宿主交接清单](docs/原生宿主交接清单.md)、[原生单库发布与运行时收尾清单](docs/原生单库发布与运行时收尾清单.md)、[清理方案](docs/旧目录架构与弃用清理方案.md)、[Rust 调度与 wgpu 实施记录](docs/Rust调度与wgpu实施记录.md)。
 - 许可证与第三方说明见 [LICENSE](LICENSE)、[third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md) 与各依赖锁定版本的元数据。
+
+## 致谢
+- [krkrsdl3](https://github.com/krkrsdl3/krkrsdl3)：项目基础
+- [Artemis-Compat](https://github.com/fenghengzhi/kirikiroid2-web)：参考部分缺失的插件重新实现，移植其Emote插件
+- [AetherKrkr](https://github.com/AetherKiri/AetherKrkr): 参考部分缺失的插件重新实现
