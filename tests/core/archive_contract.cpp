@@ -274,6 +274,60 @@ void TestRootAutoPathPriority(const std::string& dir)
     TVPClearStorageCaches();
     TVPClearArchiveCache();
 }
+
+void TestAutoPathPathQualifiedGuard(const std::string& dir)
+{
+    const std::string archivePath = dir + "/nested.xp3";
+    {
+        Bytes archive = StartArchive();
+        Bytes files;
+        AppendFile(archive, files, "root.tjs", 1, {'R'});
+        AppendFile(archive, files, "system/texttagconverter.tjs", 2, {'T'});
+        AppendFile(archive, files, "main/title_bg.png", 3, {'I'});
+        const std::uint64_t indexOffset = archive.size();
+        const Bytes index = MakeRawIndex(files, false);
+        archive.insert(archive.end(), index.begin(), index.end());
+        FinishArchiveHeader(archive, indexOffset);
+        WriteArchive(archivePath, archive);
+    }
+
+    TVPClearAllAutoPath();
+    TVPClearStorageCaches();
+    TVPClearArchiveCache();
+    TVPSetCurrentDirectory(ttstr("file://" + dir + "/"));
+    TVPAddAutoPath(ttstr("file://" + archivePath + TVPArchiveDelimiter));
+
+    // Bare names still resolve nested archive scripts for KAG loading.
+    const ttstr bare = TVPGetPlacedPath(TJS_N("TextTagConverter.tjs"));
+    CHECK(bare.AsLowerCase().AsStdString().find("nested.xp3>system/texttagconverter.tjs") !=
+          std::string::npos);
+    // Relative archive paths resolve exact nested entries.
+    const ttstr relative = TVPGetPlacedPath(TJS_N("system/TextTagConverter.tjs"));
+    CHECK(relative.AsLowerCase().AsStdString().find("nested.xp3>system/texttagconverter.tjs") !=
+          std::string::npos);
+    const ttstr wrongDir = TVPGetPlacedPath(TJS_N("other/TextTagConverter.tjs"));
+    CHECK(wrongDir.IsEmpty());
+    // Path-qualified probes must not match nested archive entries by basename.
+    const ttstr absoluteNested = TVPGetPlacedPath(ttstr("file://" + dir + "/TextTagConverter.tjs"));
+    CHECK(absoluteNested.IsEmpty());
+    const ttstr absoluteNestedPng = TVPGetPlacedPath(ttstr("file://" + dir + "/main/title_bg.png"));
+    CHECK(absoluteNestedPng.IsEmpty());
+    // Top-level archive entries keep Kirikiri's basename fallback behavior.
+    const ttstr absoluteRoot = TVPGetPlacedPath(ttstr("file://" + dir + "/root.tjs"));
+    CHECK(absoluteRoot.AsStdString().find("nested.xp3>root.tjs") != std::string::npos);
+    const ttstr relativeNestedPng = TVPGetPlacedPath(TJS_N("main/title_bg.png"));
+    CHECK(relativeNestedPng.AsLowerCase().AsStdString().find("nested.xp3>main/title_bg.png") !=
+          std::string::npos);
+    // Archive-qualified short names (UI overrides) retain basename fallback.
+    const ttstr archiveQualified =
+        TVPGetPlacedPath(ttstr("file://" + archivePath + ">TextTagConverter.tjs"));
+    CHECK(archiveQualified.AsLowerCase().AsStdString().find(
+              "nested.xp3>system/texttagconverter.tjs") != std::string::npos);
+
+    TVPClearAllAutoPath();
+    TVPClearStorageCaches();
+    TVPClearArchiveCache();
+}
 } // namespace
 
 int main()
@@ -286,6 +340,7 @@ int main()
         TestHnfnMappings(dir);
         TestEliFDigests(dir);
         TestRootAutoPathPriority(dir);
+        TestAutoPathPathQualifiedGuard(dir);
     }
     catch (const TJS::eTJS& e)
     {
@@ -299,7 +354,7 @@ int main()
         return 2;
     }
 
-    for (const std::string& name : {"hnfn.xp3", "elif.xp3", "patch.xp3", "data.xp3"})
+    for (const std::string& name : {"hnfn.xp3", "elif.xp3", "patch.xp3", "data.xp3", "nested.xp3"})
         TVPDeleteFile(dir + "/" + name);
     TVPDeleteFolder(dir);
 

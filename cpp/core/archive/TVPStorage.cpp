@@ -1011,6 +1011,75 @@ static tjs_uint TVPRebuildAutoPathTable()
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+// AutoPath fallback guard
+//---------------------------------------------------------------------------
+// The AutoPath table also indexes nested archive entries by basename so KAG can
+// load scripts like "UpdateConfig.tjs" directly. However, a path-qualified lookup
+// (for example System.exePath + "TextTagConverter.tjs") must not be satisfied by
+// an unrelated nested archive entry with the same basename; original Kirikiri
+// only exposes top-level archive entries to basename fallback.
+static bool TVPAutoPathEntryAllowed(const ttstr& rawName, const ttstr& found)
+{
+    const tjs_char* gt = TJS_strchr(found.c_str(), TVPArchiveDelimiter);
+    if (!gt)
+        return true; // folder auto-path entries only index top-level files
+
+    ttstr inArchive(gt + 1);
+    tjs_char* p = inArchive.Independ();
+    for (; *p; ++p)
+    {
+        if (*p == TJS_N('\\'))
+            *p = TJS_N('/');
+    }
+
+    const tjs_char* raw = rawName.c_str();
+    if (TJS_strchr(raw, TVPArchiveDelimiter) != nullptr)
+        return true; // archive-qualified paths keep basename fallback for patch/UI overrides
+
+    bool bare = true;
+    bool relative = false;
+    for (const tjs_char* q = raw; *q; ++q)
+    {
+        if (*q == TJS_N('/') || *q == TJS_N('\\'))
+        {
+            bare = false;
+            relative = true;
+        }
+        else if (*q == TJS_N(':'))
+        {
+            bare = false;
+            relative = false;
+            break;
+        }
+    }
+    if (relative && (raw[0] == TJS_N('/') || raw[0] == TJS_N('\\')))
+        relative = false;
+
+    if (bare)
+        return true;
+
+    const bool topLevel = TJS_strchr(inArchive.c_str(), TJS_N('/')) == nullptr;
+    if (!relative)
+        return topLevel;
+
+    ttstr query(rawName);
+    tjs_char* q = query.Independ();
+    for (; *q; ++q)
+    {
+        if (*q == TJS_N('\\'))
+            *q = TJS_N('/');
+    }
+    const tjs_char* qs = query.c_str();
+    while (qs[0] == TJS_N('.') && qs[1] == TJS_N('/'))
+        qs += 2;
+    ttstr normalizedQuery(qs);
+    normalizedQuery = normalizedQuery.AsLowerCase();
+    inArchive = inArchive.AsLowerCase();
+    return inArchive == normalizedQuery;
+}
+//---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
 // TVPGetPlacedPath
 //---------------------------------------------------------------------------
 ttstr TVPGetPlacedPath(const ttstr& name)
@@ -1063,6 +1132,8 @@ ttstr TVPGetPlacedPath(const ttstr& name)
     {
         // found in table
         ttstr found = *result + storagename;
+        if (!TVPAutoPathEntryAllowed(name, found))
+            return ttstr();
 #ifdef _KRKRSDL3_ANDROID
         // 场景文本命中来源诊断：区分 scn.xp3（日文原文）与 patch2.xp3（汉化版）
         if (TJS_strstr(storagename.c_str(), TJS_N(".scn")) != nullptr)
