@@ -371,6 +371,44 @@ void* CompatRenderManager::EnsureDummyTexture() {
     return DummyTexture;
 }
 
+namespace {
+    // Stay well below the wgpu presenter's 512 resource cap while covering
+    // the per-frame working set of separate-layer E-mote parts.
+    constexpr size_t kMaxTargetProxies = 256;
+    constexpr size_t kMaxSourceProxies = 128;
+
+    uint64_t TargetProxyKey(int width, int height) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) |
+            static_cast<uint32_t>(height);
+    }
+}
+
+void CompatRenderManager::EvictLeastRecentTargetProxy() {
+    auto victim = TargetProxyTable.end();
+    for (auto it = TargetProxyTable.begin(); it != TargetProxyTable.end(); ++it) {
+        if (victim == TargetProxyTable.end() ||
+            it->second.LastUse < victim->second.LastUse)
+            victim = it;
+    }
+    if (victim != TargetProxyTable.end()) {
+        delete victim->second.Wrapper;
+        TargetProxyTable.erase(victim);
+    }
+}
+
+void CompatRenderManager::EvictLeastRecentSourceProxy() {
+    auto victim = SourceProxyTable.end();
+    for (auto it = SourceProxyTable.begin(); it != SourceProxyTable.end(); ++it) {
+        if (victim == SourceProxyTable.end() ||
+            it->second.LastUse < victim->second.LastUse)
+            victim = it;
+    }
+    if (victim != SourceProxyTable.end()) {
+        delete victim->second.Wrapper;
+        SourceProxyTable.erase(victim);
+    }
+}
+
 void* CompatRenderManager::EnsureTargetHandle(iTVPTexture2D* target,
                                               bool reloadProxy) {
     if (!target)
@@ -382,33 +420,29 @@ void* CompatRenderManager::EnsureTargetHandle(iTVPTexture2D* target,
     const int h = static_cast<int>(target->GetHeight());
     if (w <= 0 || h <= 0)
         return nullptr;
-    auto it = ProxyTable.find(target);
-    ProxyEntry* entry = nullptr;
+    const uint64_t key = TargetProxyKey(w, h);
+    auto it = TargetProxyTable.find(key);
     bool created = false;
-    if (it == ProxyTable.end() || it->second.Width != w || it->second.Height != h) {
+    if (it == TargetProxyTable.end()) {
+        if (TargetProxyTable.size() >= kMaxTargetProxies)
+            EvictLeastRecentTargetProxy();
         auto* wrapper = new BackendTexture2D(static_cast<tjs_uint>(w),
                                              static_cast<tjs_uint>(h),
                                              TVPTextureFormat::RGBA, nullptr, 0,
                                              false);
-        if (it != ProxyTable.end()) {
-            delete it->second.Wrapper;
-            it->second.Wrapper = wrapper;
-            it->second.Width = w;
-            it->second.Height = h;
-            entry = &it->second;
-        } else {
-            ProxyEntry fresh;
-            fresh.Wrapper = wrapper;
-            fresh.Width = w;
-            fresh.Height = h;
-            auto inserted = ProxyTable.emplace(target, fresh);
-            entry = &inserted.first->second;
-        }
+        ProxyEntry fresh;
+        fresh.Wrapper = wrapper;
+        fresh.Width = w;
+        fresh.Height = h;
+        fresh.LastUse = ++ProxyUseClock;
+        auto inserted = TargetProxyTable.emplace(key, fresh);
+        it = inserted.first;
         created = true;
     } else {
-        entry = &it->second;
+        it->second.LastUse = ++ProxyUseClock;
     }
-    if (!entry || !entry->Wrapper)
+    ProxyEntry* entry = &it->second;
+    if (!entry->Wrapper)
         return nullptr;
     if (created || reloadProxy) {
         const void* src = target->GetScanLineForRead(0);
@@ -456,31 +490,31 @@ bool CompatRenderManager::EnsureSourceHandle(iTVPTexture2D* source,
         return handle != nullptr;
     }
     auto it = SourceProxyTable.find(source);
-    ProxyEntry* entry = nullptr;
-    if (it == SourceProxyTable.end() || it->second.Width != width ||
-        it->second.Height != height) {
+    if (it != SourceProxyTable.end() &&
+        (it->second.Width != width || it->second.Height != height)) {
+        delete it->second.Wrapper;
+        SourceProxyTable.erase(it);
+        it = SourceProxyTable.end();
+    }
+    if (it == SourceProxyTable.end()) {
+        if (SourceProxyTable.size() >= kMaxSourceProxies)
+            EvictLeastRecentSourceProxy();
         auto* wrapper = new BackendTexture2D(static_cast<tjs_uint>(width),
                                              static_cast<tjs_uint>(height),
                                              TVPTextureFormat::RGBA, nullptr, 0,
                                              false);
-        if (it != SourceProxyTable.end()) {
-            delete it->second.Wrapper;
-            it->second.Wrapper = wrapper;
-            it->second.Width = width;
-            it->second.Height = height;
-            entry = &it->second;
-        } else {
-            ProxyEntry fresh;
-            fresh.Wrapper = wrapper;
-            fresh.Width = width;
-            fresh.Height = height;
-            auto inserted = SourceProxyTable.emplace(source, fresh);
-            entry = &inserted.first->second;
-        }
+        ProxyEntry fresh;
+        fresh.Wrapper = wrapper;
+        fresh.Width = width;
+        fresh.Height = height;
+        fresh.LastUse = ++ProxyUseClock;
+        auto inserted = SourceProxyTable.emplace(source, fresh);
+        it = inserted.first;
     } else {
-        entry = &it->second;
+        it->second.LastUse = ++ProxyUseClock;
     }
-    if (!entry || !entry->Wrapper)
+    ProxyEntry* entry = &it->second;
+    if (!entry->Wrapper)
         return false;
     const void* src = source->GetScanLineForRead(0);
     if (!src)
@@ -530,8 +564,12 @@ void CompatRenderManager::NotifyTargetDrawn(iTVPTexture2D* target) {
         backendTexture->InvalidateShadowFromBackend();
         return;
     }
-    auto it = ProxyTable.find(target);
-    if (it != ProxyTable.end() && it->second.Wrapper) {
+    const int w = static_cast<int>(target->GetWidth());
+    const int h = static_cast<int>(target->GetHeight());
+    if (w <= 0 || h <= 0)
+        return;
+    auto it = TargetProxyTable.find(TargetProxyKey(w, h));
+    if (it != TargetProxyTable.end() && it->second.Wrapper) {
         it->second.Wrapper->InvalidateShadowFromBackend();
         FlushProxyBackToOriginal(target, it->second.Wrapper);
     }

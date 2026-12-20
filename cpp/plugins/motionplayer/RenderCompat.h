@@ -148,6 +148,7 @@ private:
         BackendTexture2D* Wrapper = nullptr;
         int Width = 0;
         int Height = 0;
+        uint64_t LastUse = 0;
     };
 
     CompatRenderMethod* GetNamedMethod(const std::string& name);
@@ -156,11 +157,17 @@ private:
     void FlushProxyBackToOriginal(iTVPTexture2D* original, BackendTexture2D* proxy);
     void* EnsureDummyTexture();
     void NotifyTargetDrawn(iTVPTexture2D* target);
+    void EvictLeastRecentTargetProxy();
+    void EvictLeastRecentSourceProxy();
     iTVPRenderMethod* GetBitmapMethod(tjs_int opa, bool hda, int method);
 
     std::unordered_map<std::string, CompatRenderMethod*> MethodTable;
-    std::unordered_map<iTVPTexture2D*, ProxyEntry> ProxyTable;
+    // Proxy contents are fully reloaded and read back per draw, so target
+    // proxies can be shared by matching dimensions instead of caching one GPU
+    // target per transient layer texture pointer.
+    std::unordered_map<uint64_t, ProxyEntry> TargetProxyTable;
     std::unordered_map<iTVPTexture2D*, ProxyEntry> SourceProxyTable;
+    uint64_t ProxyUseClock = 0;
     iTVPTexture2D* SelectedTarget = nullptr;
     iTVPTexture2D* StencilTarget = nullptr;
     void* DummyTexture = nullptr;
