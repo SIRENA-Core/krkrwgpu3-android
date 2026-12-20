@@ -104,5 +104,5 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 
 ## 致谢
 - [krkrsdl3](https://github.com/krkrsdl3/krkrsdl3)：项目基础
-- [Artemis-Compat](https://github.com/fenghengzhi/kirikiroid2-web)：参考部分缺失的插件重新实现，移植其Emote插件
+- [kirikiroid2-web](https://github.com/fenghengzhi/kirikiroid2-web)：参考部分缺失的插件重新实现，移植其Emote插件
 - [AetherKrkr](https://github.com/AetherKiri/AetherKrkr): 参考部分缺失的插件重新实现
