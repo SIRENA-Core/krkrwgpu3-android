@@ -490,6 +490,7 @@ ttstr TVPStartupScriptName(TJS_N("startup.tjs"));
 
 static bool TVPStartupPatchPending = false;
 static ttstr TVPDeferredStartupPatchPath;
+static bool TVPExecutingStartupPatch = false;
 
 namespace
 {
@@ -704,7 +705,30 @@ struct StartupPatchDeferralScope
 };
 } // namespace
 
-//---------------------------------------------------------------------------
+// Root patch scripts (for example patchorig.tjs) may load a nested KAGEX
+// patch that depends on framework globals only available after startup.tjs.
+// Swallow that missing-global failure during the root patch phase so the
+// already-defined compatibility layer remains active without a startup dialog.
+bool TVPShouldIgnoreNestedStartupPatchError(const TJS::eTJSScriptError& error)
+{
+    if (!TVPExecutingStartupPatch || TVPStartupPatchPending)
+        return false;
+    if (!TVPIsExistentStorage(TJS_N("System/Initialize.tjs")))
+        return false;
+    ttstr missing;
+    if (!TVPIsMissingGlobalError(error, missing))
+        return false;
+    iTJSDispatch2* global =
+        TVPScriptEngine ? TVPScriptEngine->GetGlobalNoAddRef() : nullptr;
+    if (global)
+    {
+        tTJSVariant existing;
+        if (TJS_SUCCEEDED(global->PropGet(TJS_IGNOREPROP, missing.c_str(),
+                                          nullptr, &existing, global)))
+            return false;
+    }
+    return true;
+}
 
 //---------------------------------------------------------------------------
 // Garbage Collection stuff
@@ -1563,6 +1587,15 @@ void TVPExecuteStartupScript()
         TVPAddLog(TJS_N("(info) Loading patch script : ") + patchPath);
         if (TVPIsExistentStorageNoSearch(patchPath))
         {
+            struct StartupPatchExecutionScope
+            {
+                bool previous = TVPExecutingStartupPatch;
+                StartupPatchExecutionScope() { TVPExecutingStartupPatch = true; }
+                ~StartupPatchExecutionScope()
+                {
+                    TVPExecutingStartupPatch = previous;
+                }
+            } patchExecutionScope;
             TVPCaptureStartupPatchSnapshot(patchSnapshot);
             TVPExecuteStorage(patchPath);
             if (TVPRestoreScriptLoader(patchSnapshot, true))

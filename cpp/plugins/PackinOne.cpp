@@ -15,6 +15,8 @@ static void InitPlugin_PackinOne()
     {
         // 我们并不知道这个插件是干啥的，只能根据情况猜一个
         ncbAutoRegister::LoadModule(TJS_N("LayerExMovie.dll"));
+        // PackinOne 分发包含 scriptsEx.dll，确保 Scripts 数据包接口可用
+        ncbAutoRegister::LoadModule(TJS_N("scriptsEx.dll"));
         // 以全局对象为上下文执行，使脚本内 typeof extSourceMap 等全局引用可用
         TVPExecuteScript(TJS_N("\
 class AffineSourceMovie extends AffineSource {\

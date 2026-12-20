@@ -41,7 +41,20 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ execStorage)
     iTJSDispatch2* context =
         numparams >= 3 && param[2]->Type() != tvtVoid ? param[2]->AsObjectNoAddRef() : NULL;
 
-    TVPExecuteStorage(name, context, result, false, modestr.c_str());
+    try
+    {
+        TVPExecuteStorage(name, context, result, false, modestr.c_str());
+    }
+    catch (const TJS::eTJSScriptError& e)
+    {
+        if (TVPShouldIgnoreNestedStartupPatchError(e))
+        {
+            if (result)
+                result->Clear();
+            return TJS_S_OK;
+        }
+        throw;
+    }
 
     return TJS_S_OK;
 }

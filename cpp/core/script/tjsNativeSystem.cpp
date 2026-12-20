@@ -20,6 +20,10 @@
 
 #include "tjsNativeLayer.h"
 
+#ifndef TJS_INTF_METHOD
+#define TJS_INTF_METHOD
+#endif
+
 //---------------------------------------------------------------------------
 static ttstr TVPAppTitle;
 static bool TVPAppTitleInit = false;
@@ -428,12 +432,51 @@ tTJSNativeInstance* tTJSNC_System::CreateNativeInstance()
 }
 //---------------------------------------------------------------------------
 
+
+namespace
+{
+class TVPCompatNoOpFunction : public tTJSDispatch
+{
+public:
+    tjs_error TJS_INTF_METHOD FuncCall(tjs_uint32, const tjs_char*,
+                                       tjs_uint32*, tTJSVariant* result,
+                                       tjs_int, tTJSVariant**,
+                                       iTJSDispatch2*) override
+    {
+        if (result)
+            result->Clear();
+        return TJS_S_OK;
+    }
+};
+
+// Some root compatibility patches call SetSystemConfigDefaults while
+// registering defaults before the game config scripts run.
+void TVPRegisterStartupCompatGlobals(tTJSNativeClass* systemClass)
+{
+    iTJSDispatch2* global = TVPGetScriptDispatch();
+    if (!global)
+        return;
+    iTJSDispatch2* func = new TVPCompatNoOpFunction();
+    tTJSVariant value(func, func);
+    global->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP,
+                    TJS_N("SetSystemConfigDefaults"), nullptr, &value,
+                    global);
+    if (systemClass)
+        systemClass->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP,
+                             TJS_N("SetSystemConfigDefaults"), nullptr,
+                             &value, systemClass);
+    func->Release();
+    global->Release();
+}
+} // namespace
+
 //---------------------------------------------------------------------------
 // TVPCreateNativeClass_System
 //---------------------------------------------------------------------------
 tTJSNativeClass* TVPCreateNativeClass_System()
 {
     tTJSNC_System* cls = new tTJSNC_System();
+    TVPRegisterStartupCompatGlobals(cls);
 
     // setup some platform-specific members
     //----------------------------------------------------------------------

@@ -1178,6 +1178,117 @@ namespace motion {
                  static_cast<float>(canvasWidth),
                  static_cast<float>(canvasHeight)});
         }
+        // Batched canvas fast path: E-mote/Player draws to ordinary Layer
+        // canvases otherwise issue one TJS Layer.affineCopy/meshCopy per item
+        // through the scalar software resampler. Reuse the PrivateMotionGLL
+        // batch renderer when the queue is safe to coalesce, then composite
+        // the finished frame once and fall back unchanged otherwise.
+        bool canBatchCanvas = !_priorDraw &&
+            _outline.Type() == tvtVoid && _meshline.Type() == tvtVoid &&
+            canvasWidth > 0 && canvasHeight > 0;
+        tTJSNI_BaseLayer *canvasTarget =
+            canBatchCanvas ? resolveNativeLayer(resolvedLayerObject) : nullptr;
+        if(canBatchCanvas && (!canvasTarget || !canvasTarget->GetHasImage())) {
+            canBatchCanvas = false;
+        }
+        tTVPComplexRect pendingRegion;
+        int queuedCanvasItems = 0;
+        if(canBatchCanvas) {
+            for(auto *itemPtr : mainList) {
+                auto &item = *itemPtr;
+                const tjs_int rawOpacity = item.opacity;
+                if(item.skipFlag0 || item.rawFlag16 || rawOpacity == 0) {
+                    continue;
+                }
+                if(!(item.viewport[2] < item.viewport[0]) &&
+                   !(item.viewport[3] < item.viewport[1])) {
+                    const float clipLeft = std::max(item.paintBox[0],
+                                                    floorf(item.viewport[0]));
+                    const float clipTop = std::max(item.paintBox[1],
+                                                   floorf(item.viewport[1]));
+                    const float clipRight = std::min(item.paintBox[2],
+                                                     ceilf(item.viewport[2]));
+                    const float clipBottom = std::min(item.paintBox[3],
+                                                      ceilf(item.viewport[3]));
+                    if(clipLeft > clipRight || clipTop > clipBottom) {
+                        continue;
+                    }
+                    if(clipLeft != item.paintBox[0] ||
+                       clipTop != item.paintBox[1] ||
+                       clipRight != item.paintBox[2] ||
+                       clipBottom != item.paintBox[3]) {
+                        canBatchCanvas = false;
+                        break;
+                    }
+                }
+                if(!shouldQueuePrivateMotionGLLRenderItem_guess(item, false) ||
+                   item.opacity < 0 || item.opacity > 255 ||
+                   resolveBlendOperationMode_guess(item.blendMode) != omAlpha) {
+                    canBatchCanvas = false;
+                    break;
+                }
+                const auto &colors = item.packedColors;
+                const bool neutral =
+                    colors[0] == 0xFF808080u && colors[1] == 0xFF808080u &&
+                    colors[2] == 0xFF808080u && colors[3] == 0xFF808080u;
+                const bool white =
+                    colors[0] == 0xFFFFFFFFu && colors[1] == 0xFFFFFFFFu &&
+                    colors[2] == 0xFFFFFFFFu && colors[3] == 0xFFFFFFFFu;
+                if(!neutral && !white) {
+                    canBatchCanvas = false;
+                    break;
+                }
+                pendingRegion.Or(tTVPRect(
+                    floatToSignedIntTowardZeroSaturated_guess(item.paintBox[0]),
+                    floatToSignedIntTowardZeroSaturated_guess(item.paintBox[1]),
+                    floatToSignedIntTowardZeroSaturated_guess(item.paintBox[2]),
+                    floatToSignedIntTowardZeroSaturated_guess(item.paintBox[3])));
+                ++queuedCanvasItems;
+            }
+        }
+        if(canBatchCanvas && queuedCanvasItems == 0) {
+            (void)callLayerResetClip_guess(
+                layerClassObject, resolvedLayerObject);
+#if defined(KRKR2_WASMTIME_HEADLESS)
+            renderTrace.setResult(true);
+#endif
+            return;
+        }
+        if(canBatchCanvas) {
+            if(auto *privateLayer = ensureCanvasPrivateMotionGLL_guess()) {
+                tTVPRect bounds;
+                const int stencilCount =
+                    buildPrivateMotionGLLCommands_guess(
+                        privateLayer, canvasWidth, canvasHeight,
+                        mainList, auxList, &bounds);
+                setPrivateMotionGLLStencilCount_guess(privateLayer,
+                                                      stencilCount);
+                const int bw = std::max(0, bounds.get_width());
+                const int bh = std::max(0, bounds.get_height());
+                const bool rendered = bw > 0 && bh > 0 &&
+                    renderPrivateMotionGLLToMainImage_guess(
+                        privateLayer, bounds.left, bounds.top, bw, bh,
+                        -0.5f - static_cast<float>(bounds.left),
+                        -0.5f - static_cast<float>(bounds.top));
+                if(rendered) {
+                    auto *privateImage =
+                        static_cast<tTJSNI_Layer *>(privateLayer)
+                            ->GetMainImage();
+                    if(privateImage) {
+                        canvasTarget->OperateRect(
+                            bounds.left, bounds.top, privateImage,
+                            tTVPRect(0, 0, bw, bh), omAlpha, 255);
+                        _drawRegion.Or(pendingRegion);
+                        (void)callLayerResetClip_guess(
+                            layerClassObject, resolvedLayerObject);
+#if defined(KRKR2_WASMTIME_HEADLESS)
+                        renderTrace.setResult(true);
+#endif
+                        return;
+                    }
+                }
+            }
+        }
         executeLayerRenderCommands(
             layerClassObject, renderLayerObject, canvasWidth, canvasHeight,
             true, mainList);

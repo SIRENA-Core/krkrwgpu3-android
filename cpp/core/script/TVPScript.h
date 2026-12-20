@@ -21,6 +21,7 @@
 //---------------------------------------------------------------------------
 extern ttstr TVPStartupScriptName;
 extern bool TVPStartupSuccess;
+extern bool TVPShouldIgnoreNestedStartupPatchError(const TJS::eTJSScriptError& error);
 
 extern void TVPInitScriptEngine();
 extern void TVPUninitScriptEngine();

@@ -15,6 +15,7 @@
 #include "tjsArray.h"
 #include "tjsBinarySerializer.h"
 #include "tjsPackOne.h"
+#include "DataPackImage.h"
 #include "tjsDebug.h"
 #include "TVPDebug.h"
 
@@ -85,12 +86,35 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
         bool isbin = false;
         tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
         tjs_uint64 streamlen = 0;
+        tjs_uint64 baseOffset = 0;
         try
         {
             streamlen = stream->GetSize();
             if (streamlen >= tTJSBinarySerializer::HEADER_LENGTH)
             {
+                stream->Seek(0, TJS_BS_SEEK_SET);
                 stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
+                const bool imageMagic =
+                    (header[0] == 0xFF && header[1] == 0xD8) ||
+                    (header[0] == 0x89 && header[1] == 'P' &&
+                     header[2] == 'N' && header[3] == 'G') ||
+                    (header[0] == 'B' && header[1] == 'M');
+                if (imageMagic &&
+                    !tTJSBinarySerializer::IsBinary(header) &&
+                    !packone::IsPackOne(header, tTJSBinarySerializer::HEADER_LENGTH) &&
+                    streamlen < 64 * 1024 * 1024)
+                {
+                    std::vector<tjs_uint8> prefixed((size_t)streamlen);
+                    stream->Seek(0, TJS_BS_SEEK_SET);
+                    const tjs_uint rd = stream->Read(prefixed.data(), (tjs_uint)streamlen);
+                    prefixed.resize(rd);
+                    if (const size_t off = tvp_datapack_image::EmbeddedPackOffset(
+                            prefixed.data(), prefixed.size());
+                        off > 0)
+                        baseOffset = off;
+                    stream->Seek(baseOffset, TJS_BS_SEEK_SET);
+                    stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
+                }
                 if (tTJSBinarySerializer::IsBinary(header))
                 {
                     if (!dic)
@@ -115,8 +139,8 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
                 {
                     // PackinOne "TJS/ns0"/"TJS/4s0" 数据包（游戏 patch 以
                     // Dictionary.loadStruct 替代 Scripts.loadDataPack 时的兼容路径）
-                    stream->Seek(0, TJS_BS_SEEK_SET);
-                    tjs_uint64 sz = stream->GetSize();
+                    stream->Seek(baseOffset, TJS_BS_SEEK_SET);
+                    tjs_uint64 sz = stream->GetSize() - baseOffset;
                     if (sz >= 16 && sz < 64 * 1024 * 1024)
                     {
                         std::vector<tjs_uint8> raw((size_t)sz);

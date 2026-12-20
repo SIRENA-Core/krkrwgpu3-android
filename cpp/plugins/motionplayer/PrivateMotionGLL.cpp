@@ -706,6 +706,37 @@ namespace motion {
         return privateLayer;
     }
 
+    tTJSNI_BaseLayer *ensureCanvasPrivateMotionGLL_guess() {
+        auto *owner = internal::render_detail::resolveMainWindowOwnerObject();
+        auto *parent = internal::render_detail::resolveMainWindowPrimaryLayerObject();
+        if(!owner || !parent) {
+            return nullptr;
+        }
+        static iTJSDispatch2 *cachedOwner = nullptr;
+        static iTJSDispatch2 *cachedParent = nullptr;
+        static iTJSDispatch2 *cachedLayerObject = nullptr;
+        if(!cachedLayerObject || cachedOwner != owner ||
+           cachedParent != parent) {
+            tTJSVariant ownerVariant(owner, owner);
+            tTJSVariant parentVariant(parent, parent);
+            iTJSDispatch2 *created = createPrivateMotionGLLObject_guess(
+                ownerVariant, parentVariant);
+            if(!created) {
+                return nullptr;
+            }
+            // Keep the hidden offscreen helper alive for the process/window
+            // lifetime; recreating it per frame would reattach it to the tree.
+            cachedLayerObject = created;
+            cachedOwner = owner;
+            cachedParent = parent;
+            if(auto *layer =
+                   resolvePrivateMotionGLLNativeInternal_guess(created)) {
+                layer->SetVisible(false);
+            }
+        }
+        return resolvePrivateMotionGLLNativeInternal_guess(cachedLayerObject);
+    }
+
     void setPrivateMotionGLLVisible_guess(SeparateLayerAdaptor &sla,
                                           bool visible) {
         iTJSDispatch2 *object = sla.getPrivateRenderTargetObject();

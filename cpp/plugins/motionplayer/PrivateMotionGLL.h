@@ -31,6 +31,7 @@ namespace motion {
 
     tTJSNI_BaseLayer *ensurePrivateMotionGLL_guess(
         SeparateLayerAdaptor &sla);
+    tTJSNI_BaseLayer *ensureCanvasPrivateMotionGLL_guess();
     void setPrivateMotionGLLVisible_guess(
         SeparateLayerAdaptor &sla, bool visible);
 

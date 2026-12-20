@@ -9,15 +9,27 @@
 #include "TVPMsg.h"
 #include "TextStream.h"
 #include "tjsArray.h"
+#include "tjsDictionary.h"
 #include "TVPScript.h"
 #include "TVPDebug.h"
 #include "tjsPackOne.h"
 #include "tjsBinarySerializer.h"
 #include "UtilStreams.h"
+#include "DataPackImage.h"
+#include "LayerBitmap.h"
+#include "tjsNativeLayer.h"
+#include "tjsNative.h"
 
 #include "md5.h"
 
 #define NCB_MODULE_NAME TJS_N("scriptsEx.dll")
+
+void TVPSaveAsJPG(void* formatdata, tTJSBinaryStream* dst,
+                  const iTVPBaseBitmap* image, const ttstr& mode,
+                  iTJSDispatch2* meta);
+void TVPSaveAsPNG(void* formatdata, tTJSBinaryStream* dst,
+                  const iTVPBaseBitmap* image, const ttstr& mode,
+                  iTJSDispatch2* meta);
 
 // PackinOne 数据包读写已提取到 cpp/tjs2/tjsPackOne.{h,cpp}（与 loadStruct 共享）
 using namespace TJS::packone;
@@ -1188,9 +1200,17 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
     if (raw.empty())
         return TJS_E_INVALIDPARAM;
 
+    size_t imagePrefix = 0;
+    if (const size_t offset =
+            tvp_datapack_image::LeadingImageEnd(raw.data(), raw.size());
+        offset > 0 && offset < raw.size())
+        imagePrefix = offset;
+    const tjs_uint8* pack = raw.data() + imagePrefix;
+    const size_t packSize = raw.size() - imagePrefix;
+
     // 1) PackinOne "TJS/ns0" / "TJS\\ns0"
-    if (raw.size() >= 8 && raw[0] == 'T' && raw[1] == 'J' && raw[2] == 'S' &&
-        (raw[3] == '/' || raw[3] == '\\'))
+    if (packSize >= 8 && pack[0] == 'T' && pack[1] == 'J' && pack[2] == 'S' &&
+        (pack[3] == '/' || pack[3] == '\\'))
     {
 #ifdef __ANDROID__
         TVPAddLog(ttstr(TJS_N("[diag] loadDataPack packone: ")) + name +
@@ -1212,12 +1232,12 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
         {
         }
 #endif
-        if (raw[3] == '\\')
+        if (pack[3] == '\\')
             TVPThrowExceptionMessage(TJS_N("datapack big-endian not supported"));
         try
         {
             tTJSVariant root =
-                packone::ParsePack(raw.data(), raw.size(),
+                packone::ParsePack(pack, packSize,
                                    outerIv.IsEmpty() ? NULL : &outerIv);
             if (result)
                 *result = root;
@@ -1249,9 +1269,9 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
 
     // 2) "KBAD100" 二进制序列化（Array/Dictionary.loadStruct 同格式；
     //    补丁以 loadStruct 链路兜底，此处保证原生路径同样可用）
-    if (raw.size() >= 8 && tTJSBinarySerializer::IsBinary(raw.data()))
+    if (packSize >= 8 && tTJSBinarySerializer::IsBinary(pack))
     {
-        tTVPMemoryStream ms(raw.data(), (tjs_uint)raw.size());
+        tTVPMemoryStream ms(pack, (tjs_uint)packSize);
         ms.Seek(tTJSBinarySerializer::HEADER_LENGTH, TJS_BS_SEEK_SET);
         tTJSBinarySerializer binload;
         tTJSVariant* var = binload.Read(&ms);
@@ -1268,11 +1288,11 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
     // 3) 文本 TJS 表达式（"(const) %[...]"）
     {
         ttstr content;
-        if (raw.size() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+        if (packSize >= 2 && pack[0] == 0xFF && pack[1] == 0xFE)
         {
             // UTF-16LE（引擎书签文件格式）→ 宿主窄字符
-            const tjs_wchar* ws = (const tjs_wchar*)(raw.data() + 2);
-            size_t wc = (raw.size() - 2) / 2;
+            const tjs_wchar* ws = (const tjs_wchar*)(pack + 2);
+            size_t wc = (packSize - 2) / 2;
             tjs_int64 bl = TVPWideCharToUtf8String(ws, NULL, wc);
             if (bl < 0)
                 bl = 0;
@@ -1283,7 +1303,7 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
         }
         else
         {
-            std::string s((const char*)raw.data(), raw.size());
+            std::string s((const char*)pack, packSize);
             content = ttstr(s.c_str());
         }
 
@@ -1295,8 +1315,9 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
     }
 }
 //----------------------------------------------------------------------
-// Scripts.saveDataPack(dst, data[, options[, thumb]])
-// 以 PackinOne "TJS/ns0" 格式写出（与 loadDataPack 路径 1 对称）。
+// Scripts.saveDataPack(dst, data[, info[, thumb]])
+// 写出 "[thumbnail][TJS/ns0 pack]"；thumb 为 Octet 或旧存档文件名。
+// 返回 void，与 KiriKiri2 行为一致（游戏 saveOctet 兜底逻辑依赖此语义）。
 tjs_error ScriptsAdd::saveDataPack(tTJSVariant* result,
                                    tjs_int numparams,
                                    tTJSVariant** param,
@@ -1308,6 +1329,50 @@ tjs_error ScriptsAdd::saveDataPack(tTJSVariant* result,
     ttstr name(*param[0]);
     const tTJSVariant& data = *param[1];
 
+    std::vector<tjs_uint8> thumbnail;
+    if (numparams >= 4 && param[3])
+    {
+        if (param[3]->Type() == tvtOctet)
+        {
+            const tTJSVariantOctet* oct = param[3]->AsOctetNoAddRef();
+            if (oct && oct->GetLength() > 0)
+                thumbnail.assign(oct->GetData(),
+                                 oct->GetData() + oct->GetLength());
+        }
+        else if (param[3]->Type() == tvtString)
+        {
+            const ttstr oldName(*param[3]);
+            if (!oldName.IsEmpty())
+            {
+                tTJSBinaryStream* in =
+                    TVPCreateBinaryStreamForRead(oldName, ttstr());
+                if (in)
+                {
+                    try
+                    {
+                        const tjs_uint64 sz = in->GetSize();
+                        if (sz >= 16 && sz < 64 * 1024 * 1024)
+                        {
+                            std::vector<tjs_uint8> raw((size_t)sz);
+                            const tjs_uint rd =
+                                in->Read(raw.data(), (tjs_uint)sz);
+                            raw.resize(rd);
+                            const size_t end =
+                                tvp_datapack_image::LeadingImageEnd(
+                                    raw.data(), raw.size());
+                            if (end > 0 && end < raw.size())
+                                thumbnail.assign(raw.begin(), raw.begin() + end);
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                    delete in;
+                }
+            }
+        }
+    }
+
     std::vector<tjs_uint8> buf = packone::WritePack(data);
 
     tTJSBinaryStream* bs = TVPCreateBinaryStreamForWrite(name, ttstr());
@@ -1315,6 +1380,8 @@ tjs_error ScriptsAdd::saveDataPack(tTJSVariant* result,
         return TJS_E_INVALIDPARAM;
     try
     {
+        if (!thumbnail.empty())
+            bs->WriteBuffer(thumbnail.data(), (tjs_uint)thumbnail.size());
         bs->WriteBuffer(buf.data(), (tjs_uint)buf.size());
     }
     catch (...)
@@ -1325,7 +1392,7 @@ tjs_error ScriptsAdd::saveDataPack(tTJSVariant* result,
     delete bs;
 
     if (result)
-        *result = true;
+        result->Clear();
     return TJS_S_OK;
 }
 //----------------------------------------------------------------------
@@ -1363,16 +1430,109 @@ tjs_error ScriptsAdd::makeDataPackDigest(tTJSVariant* result,
         *result = (tjs_int32)h;
     return TJS_S_OK;
 }
+static tjs_error CompatSaveDataPackCallback(tTJSVariant* result,
+                                            tjs_int numparams,
+                                            tTJSVariant** param,
+                                            iTJSDispatch2* objthis)
+{
+    return ScriptsAdd::saveDataPack(result, numparams, param, objthis);
+}
+
+static void ReinstallNativeSaveDataPack()
+{
+    try
+    {
+        tTJSVariant scriptsVal;
+        TVPExecuteExpression(TJS_N("Scripts"), &scriptsVal);
+        iTJSDispatch2* scripts = scriptsVal.AsObjectNoAddRef();
+        if (!scripts)
+            return;
+        iTJSDispatch2* dispatch =
+            TJSCreateNativeClassMethod(&CompatSaveDataPackCallback);
+        if (!dispatch)
+            return;
+        tTJSVariant value(dispatch, dispatch);
+        scripts->PropSet(TJS_MEMBERENSURE, TJS_N("saveDataPack"), nullptr,
+                         &value, scripts);
+        dispatch->Release();
+    }
+    catch (...)
+    {
+    }
+}
+
 //----------------------------------------------------------------------
 // Scripts.makeDataPackThumb(layer, ext, quality, component)
-// 存档缩略图生成桩：返回 void（调用方允许缩略图为空）。
+// 把图层主图编码成 JPEG/PNG 字节（Octet）；"kdt" 或无图层返回 void。
 tjs_error ScriptsAdd::makeDataPackThumb(tTJSVariant* result,
                                         tjs_int numparams,
                                         tTJSVariant** param,
                                         iTJSDispatch2* objthis)
 {
+    // 游戏的 AfterInit.tjs 会用仅写 KBAD 的保存包装覆盖 saveDataPack；
+    // 在首次请求缩略图时恢复原生实现，使本次及后续存档带上前置缩略图。
+    ReinstallNativeSaveDataPack();
     if (result)
         result->Clear();
+    if (numparams < 2 || !param[0] || param[0]->Type() != tvtObject)
+        return TJS_S_OK;
+
+    ttstr ext;
+    if (param[1] && param[1]->Type() != tvtVoid)
+        ext = *param[1];
+    ext = ext.AsLowerCase();
+    if (ext == TJS_N("kdt") || ext == TJS_N(".kdt"))
+        return TJS_S_OK;
+    const bool jpeg = ext != TJS_N("png") && ext != TJS_N(".png");
+
+    tjs_int quality = 75;
+    if (numparams >= 3 && param[2] && param[2]->Type() != tvtVoid)
+        quality = static_cast<tjs_int>(param[2]->AsInteger());
+    quality = quality < 1 ? 1 : (quality > 100 ? 100 : quality);
+
+    tTJSNI_Layer* layer = nullptr;
+    try
+    {
+        layer = tTJSNI_Layer::FromVariant(*param[0]);
+    }
+    catch (...)
+    {
+        layer = nullptr;
+    }
+    tTVPBaseTexture* image = layer ? layer->GetMainImage() : nullptr;
+    if (!image || !image->Is32BPP() ||
+        image->GetWidth() == 0 || image->GetHeight() == 0)
+        return TJS_S_OK;
+
+    iTJSDispatch2* meta = TJSCreateDictionaryObject();
+    if (!meta)
+        return TJS_S_OK;
+    try
+    {
+        tTVPMemoryStream out;
+        if (jpeg)
+        {
+            std::string mode = "jpg" + std::to_string(quality);
+            TVPSaveAsJPG(nullptr, &out, image, ttstr(mode.c_str()), meta);
+        }
+        else
+        {
+            TVPSaveAsPNG(nullptr, &out, image, TJS_N("png"), meta);
+        }
+        if (out.GetSize() > 0 && out.GetInternalBuffer())
+        {
+            if (result)
+                *result = tTJSVariant(
+                    reinterpret_cast<const tjs_uint8*>(out.GetInternalBuffer()),
+                    static_cast<tjs_uint>(out.GetSize()));
+        }
+    }
+    catch (...)
+    {
+        if (result)
+            result->Clear();
+    }
+    meta->Release();
     return TJS_S_OK;
 }
 //----------------------------------------------------------------------

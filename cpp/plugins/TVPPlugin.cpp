@@ -224,6 +224,10 @@ void TVPLoadInternalPlugins()
     PLUGIN_LOGI("LoadModule varfile = %d", (int)ok);
     ok = ncbAutoRegister::LoadModule(TJS_N("shrinkCopy.dll"));
     PLUGIN_LOGI("LoadModule shrinkCopy = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("scriptsEx.dll"));
+    PLUGIN_LOGI("LoadModule scriptsEx = %d", (int)ok);
+    ok = ncbAutoRegister::LoadModule(TJS_N("layerStwCopy.dll"));
+    PLUGIN_LOGI("LoadModule layerStwCopy = %d", (int)ok);
 }
 
 void TVPUnloadInternalPlugins()
