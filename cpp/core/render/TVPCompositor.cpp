@@ -726,6 +726,141 @@ class TVPSoftwareRenderBackend : public iTVPRenderBackend
         }
     }
 
+    // Fast path for the motion AlphaBlend_color[_a] pair with identity
+    // modulation/opacity and no mask/stencil/alpha-test. Integer math matches
+    // BlendMotionPixels rounding (numerator / 255, half-up).
+    inline void BlendMotionPixelFast(ColorRGBA src, ColorRGBA& dst, int mode)
+    {
+        const int a = src.a;
+        if (a == 0)
+            return;
+        if (mode == iTVPRenderBackend::MOTION_BLEND_ALPHA)
+        {
+            if (a == 255)
+            {
+                dst = src;
+                return;
+            }
+            const int inv = 255 - a;
+            const int dr = dst.r, dg = dst.g, db = dst.b, da = dst.a;
+            dst.r = (uint8_t)((src.r * a + dr * inv + 127) / 255);
+            dst.g = (uint8_t)((src.g * a + dg * inv + 127) / 255);
+            dst.b = (uint8_t)((src.b * a + db * inv + 127) / 255);
+            dst.a = (uint8_t)((a * 255 + da * inv + 127) / 255);
+        }
+        else
+        {
+            if (a == 255)
+            {
+                dst.r = src.r;
+                dst.g = src.g;
+                dst.b = src.b;
+                return;
+            }
+            const int inv = 255 - a;
+            const int dr = dst.r, dg = dst.g, db = dst.b;
+            dst.r = (uint8_t)((src.r * a + dr * inv + 127) / 255);
+            dst.g = (uint8_t)((src.g * a + dg * inv + 127) / 255);
+            dst.b = (uint8_t)((src.b * a + db * inv + 127) / 255);
+        }
+    }
+
+    template <int Mode>
+    inline void BlendMotionPixelFastT(ColorRGBA src, ColorRGBA& dst)
+    {
+        const int a = src.a;
+        if (a == 0)
+            return;
+        if (a == 255)
+        {
+            if constexpr (Mode == iTVPRenderBackend::MOTION_BLEND_ALPHA)
+                dst = src;
+            else
+            {
+                dst.r = src.r;
+                dst.g = src.g;
+                dst.b = src.b;
+            }
+            return;
+        }
+        const int inv = 255 - a;
+        const int dr = dst.r, dg = dst.g, db = dst.b;
+        dst.r = (uint8_t)((src.r * a + dr * inv + 127) / 255);
+        dst.g = (uint8_t)((src.g * a + dg * inv + 127) / 255);
+        dst.b = (uint8_t)((src.b * a + db * inv + 127) / 255);
+        if constexpr (Mode == iTVPRenderBackend::MOTION_BLEND_ALPHA)
+            dst.a = (uint8_t)(a + (dst.a * inv + 127) / 255);
+    }
+
+    template <int Mode, bool ClampUV>
+    inline void DrawMotionSpan(ColorRGBA* row, const ColorRGBA* texture,
+                               int texW, int texH, int texW_1, int texH_1,
+                               int pxBegin, int pxEnd,
+                               float su, float sv, float dsu, float dsv)
+    {
+        if constexpr (!ClampUV)
+        {
+            for (int px = pxBegin; px <= pxEnd; ++px)
+            {
+                const int tx = (int)su;
+                const int ty = (int)sv;
+                BlendMotionPixelFastT<Mode>(
+                    texture[(size_t)ty * texW + tx], row[px]);
+                su += dsu;
+                sv += dsv;
+            }
+        }
+        else
+        {
+            for (int px = pxBegin; px <= pxEnd; ++px)
+            {
+                int tx = (int)su;
+                int ty = (int)sv;
+                tx = std::max(0, std::min(tx, texW_1));
+                ty = std::max(0, std::min(ty, texH_1));
+                BlendMotionPixelFastT<Mode>(
+                    texture[(size_t)ty * texW + tx], row[px]);
+                su += dsu;
+                sv += dsv;
+            }
+        }
+    }
+
+    void DrawSeparableTriangleMotion(ColorRGBA* dst, int width, const ColorRGBA* texture,
+                                     int texW, int texH, int minX, int maxX, int minY, int maxY,
+                                     float u, float v, float du, float dv, MeshEdge edges[3],
+                                     int mode)
+    {
+        int left = minX, right = maxX;
+        for (int i = 0; i < 3; ++i)
+            if (edges[i].dy == 0)
+                edges[i].Clip(minX, left, right);
+
+        meshColumns.resize(maxX - minX + 1);
+        for (int x = minX; x <= maxX; ++x, u += du)
+            meshColumns[x - minX] = std::clamp(int(u * (texW - 1) + 0.5f), 0, texW - 1);
+
+        for (int y = minY; y <= maxY; ++y, v += dv)
+        {
+            int first = left, last = right;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (edges[i].dy != 0)
+                {
+                    edges[i].Clip(minX, first, last);
+                    edges[i].value += edges[i].dy;
+                }
+            }
+            if (first > last)
+                continue;
+            const int ty = std::clamp(int(v * (texH - 1) + 0.5f), 0, texH - 1);
+            const auto* src = texture + size_t(ty) * texW;
+            auto* row = dst + size_t(y) * width;
+            for (int x = first; x <= last; ++x)
+                BlendMotionPixelFast(src[meshColumns[x - minX]], row[x], mode);
+        }
+    }
+
     static uint8_t Sat8(int v)
     {
         return v < 0 ? 0 : (v > 255 ? 255 : (uint8_t)v);
@@ -1343,6 +1478,12 @@ public:
                            BlendMode == 0 && opacity == 1.0f && modulation[0] == 1 &&
                            modulation[1] == 1 && modulation[2] == 1 && modulation[3] == 1 &&
                            targetAsTexture != CurrentTarget;
+        const bool motionFast = !maskBase && !useStencil && alphaTest <= 0 && motionActive &&
+                                opacity == 1.0f && modulation[0] == 1 &&
+                                modulation[1] == 1 && modulation[2] == 1 &&
+                                modulation[3] == 1 && targetAsTexture != CurrentTarget &&
+                                (ActiveMotionBlend == iTVPRenderBackend::MOTION_BLEND_ALPHA ||
+                                 ActiveMotionBlend == iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD);
 
         for (int idx = 0; idx + 2 < indexCount; idx += 3)
         {
@@ -1399,15 +1540,155 @@ public:
             const int texW_1 = texW - 1;
             const int texH_1 = texH - 1;
 
-            if (plain && du_dy == 0 && dv_dx == 0 && maxX - minX >= 32 && maxY - minY >= 8)
+            if ((plain || motionFast) && du_dy == 0 && dv_dx == 0 &&
+                maxX - minX >= 32 && maxY - minY >= 8)
             {
                 const float sign = ccw ? 1.0f : -1.0f;
                 MeshEdge edges[] = {{sign * f01, sign * a01, sign * b01},
                                     {sign * f12, sign * a12, sign * b12},
                                     {sign * f20, sign * a20, sign * b20}};
-                DrawSeparableTriangle(reinterpret_cast<ColorRGBA*>(dst), width, texData,
-                                      texW, texH, minX, maxX, minY, maxY,
-                                      tu0, tv0, du_dx, dv_dy, edges);
+                if (plain)
+                    DrawSeparableTriangle(reinterpret_cast<ColorRGBA*>(dst), width, texData,
+                                          texW, texH, minX, maxX, minY, maxY,
+                                          tu0, tv0, du_dx, dv_dy, edges);
+                else
+                    DrawSeparableTriangleMotion(reinterpret_cast<ColorRGBA*>(dst), width,
+                                                 texData, texW, texH, minX, maxX,
+                                                 minY, maxY, tu0, tv0, du_dx, dv_dy,
+                                                 edges, ActiveMotionBlend);
+                continue;
+            }
+
+            if (motionFast)
+            {
+                const int mode = ActiveMotionBlend;
+                const float sign = ccw ? 1.0f : -1.0f;
+                const float sx0 = sign * df01_dx;
+                const float sx1 = sign * df12_dx;
+                const float sx2 = sign * df20_dx;
+                const float inv0 = sx0 != 0.0f ? 1.0f / sx0 : 0.0f;
+                const float inv1 = sx1 != 0.0f ? 1.0f / sx1 : 0.0f;
+                const float inv2 = sx2 != 0.0f ? 1.0f / sx2 : 0.0f;
+                const int spanWidth = maxX - minX;
+                for (int py = minY; py <= maxY; py++)
+                {
+                    const float g0 = sign * f01;
+                    const float g1 = sign * f12;
+                    const float g2 = sign * f20;
+                    float lo = 0.0f;
+                    float hi = (float)spanWidth;
+                    if (sx0 > 0)
+                    {
+                        const float t = -g0 * inv0;
+                        if (t > lo) lo = t;
+                    }
+                    else if (sx0 < 0)
+                    {
+                        const float t = -g0 * inv0;
+                        if (t < hi) hi = t;
+                    }
+                    else if (g0 < 0)
+                        lo = hi + 1.0f;
+                    if (sx1 > 0)
+                    {
+                        const float t = -g1 * inv1;
+                        if (t > lo) lo = t;
+                    }
+                    else if (sx1 < 0)
+                    {
+                        const float t = -g1 * inv1;
+                        if (t < hi) hi = t;
+                    }
+                    else if (g1 < 0)
+                        lo = hi + 1.0f;
+                    if (sx2 > 0)
+                    {
+                        const float t = -g2 * inv2;
+                        if (t > lo) lo = t;
+                    }
+                    else if (sx2 < 0)
+                    {
+                        const float t = -g2 * inv2;
+                        if (t < hi) hi = t;
+                    }
+                    else if (g2 < 0)
+                        lo = hi + 1.0f;
+                    if (lo <= hi)
+                    {
+                        int firstT = (int)std::ceil(lo);
+                        int lastT = (int)std::floor(hi);
+                        if (firstT < 0) firstT = 0;
+                        if (lastT > spanWidth) lastT = spanWidth;
+                        auto insideAt = [&](int t) {
+                            const float ft = (float)t;
+                            return (g0 + sx0 * ft) >= 0.0f &&
+                                   (g1 + sx1 * ft) >= 0.0f &&
+                                   (g2 + sx2 * ft) >= 0.0f;
+                        };
+                        while (firstT <= lastT && !insideAt(firstT))
+                            ++firstT;
+                        while (firstT > 0 && insideAt(firstT - 1))
+                            --firstT;
+                        while (lastT >= firstT && !insideAt(lastT))
+                            --lastT;
+                        while (lastT + 1 <= spanWidth && insideAt(lastT + 1))
+                            ++lastT;
+                        if (firstT <= lastT)
+                        {
+                            const int span = lastT - firstT + 1;
+                            const int pxBegin = minX + firstT;
+                            const int pxEnd = minX + lastT;
+                            const float tu = tu0 + du_dx * (float)firstT;
+                            const float tv = tv0 + dv_dx * (float)firstT;
+                            const float su = tu * (float)texW_1 + 0.5f;
+                            const float sv = tv * (float)texH_1 + 0.5f;
+                            const float dsu = du_dx * (float)texW_1;
+                            const float dsv = dv_dx * (float)texH_1;
+                            const float suEnd = su + dsu * (float)(span - 1);
+                            const float svEnd = sv + dsv * (float)(span - 1);
+                            const bool safeUV =
+                                su >= 0.0f && suEnd >= 0.0f &&
+                                su <= (float)texW - 0.25f &&
+                                suEnd <= (float)texW - 0.25f &&
+                                sv >= 0.0f && svEnd >= 0.0f &&
+                                sv <= (float)texH - 0.25f &&
+                                svEnd <= (float)texH - 0.25f;
+                            ColorRGBA* row =
+                                reinterpret_cast<ColorRGBA*>(dst + (size_t)py * width);
+                            if (mode == iTVPRenderBackend::MOTION_BLEND_ALPHA)
+                            {
+                                if (safeUV)
+                                    DrawMotionSpan<
+                                        iTVPRenderBackend::MOTION_BLEND_ALPHA, false>(
+                                        row, texData, texW, texH, texW_1, texH_1,
+                                        pxBegin, pxEnd, su, sv, dsu, dsv);
+                                else
+                                    DrawMotionSpan<
+                                        iTVPRenderBackend::MOTION_BLEND_ALPHA, true>(
+                                        row, texData, texW, texH, texW_1, texH_1,
+                                        pxBegin, pxEnd, su, sv, dsu, dsv);
+                            }
+                            else
+                            {
+                                if (safeUV)
+                                    DrawMotionSpan<
+                                        iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD, false>(
+                                        row, texData, texW, texH, texW_1, texH_1,
+                                        pxBegin, pxEnd, su, sv, dsu, dsv);
+                                else
+                                    DrawMotionSpan<
+                                        iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD, true>(
+                                        row, texData, texW, texH, texW_1, texH_1,
+                                        pxBegin, pxEnd, su, sv, dsu, dsv);
+                            }
+                        }
+                    }
+                    f01 += df01_dy;
+                    f12 += df12_dy;
+                    f20 += df20_dy;
+                    tu0 += du_dy;
+                    tv0 += dv_dy;
+                }
                 continue;
             }
 
@@ -1457,21 +1738,28 @@ public:
                             }
                             if (keep)
                             {
-                                ColorRGBA src = texel;
-                                src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
-                                src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
-                                src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);
-                                src.a = static_cast<uint8_t>(src.a * modulation[3] + 0.5f);
-                                if (motionActive)
+                                if (motionFast)
                                 {
-                                    if (opacity != 1.0f)
-                                        src.a = static_cast<uint8_t>(src.a * opacity + 0.5f);
-                                    row[px] = BlendMotionPixels(src, row[px],
-                                                                ActiveMotionBlend);
+                                    BlendMotionPixelFast(texel, row[px], ActiveMotionBlend);
                                 }
                                 else
-                                    row[px] = BlendPixels(src, row[px], BlendMode, opacity,
-                                                          uniformColor);
+                                {
+                                    ColorRGBA src = texel;
+                                    src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
+                                    src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
+                                    src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);
+                                    src.a = static_cast<uint8_t>(src.a * modulation[3] + 0.5f);
+                                    if (motionActive)
+                                    {
+                                        if (opacity != 1.0f)
+                                            src.a = static_cast<uint8_t>(src.a * opacity + 0.5f);
+                                        row[px] = BlendMotionPixels(src, row[px],
+                                                                    ActiveMotionBlend);
+                                    }
+                                    else
+                                        row[px] = BlendPixels(src, row[px], BlendMode, opacity,
+                                                              uniformColor);
+                                }
                             }
                         }
                     }
@@ -1548,6 +1836,12 @@ public:
                                    ((uint32_t)(LayerColor[2] * 255.0f + 0.5f) << 16) |
                                    ((uint32_t)(LayerColor[1] * 255.0f + 0.5f) << 8) |
                                    ((uint32_t)(LayerColor[0] * 255.0f + 0.5f));
+        if (LayerMethod == iTVPRenderBackend::LBM_FILL)
+        {
+            for (int py = y0; py < y1; py++)
+                std::fill_n(dst + (size_t)py * width + x0, x1 - x0, fillColor);
+            return;
+        }
 
         for (int py = y0; py < y1; py++)
         {

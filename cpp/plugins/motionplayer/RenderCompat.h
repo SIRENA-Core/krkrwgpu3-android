@@ -173,6 +173,8 @@ private:
     void* DummyTexture = nullptr;
     int StretchType = 0;
     unsigned int DrawCount = 0;
+    std::vector<float> TriangleVerticesScratch;
+    std::vector<uint16_t> TriangleIndicesScratch;
 };
 
 namespace render_backend_guess {

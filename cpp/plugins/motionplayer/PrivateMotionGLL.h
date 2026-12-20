@@ -31,6 +31,8 @@ namespace motion {
 
     tTJSNI_BaseLayer *ensurePrivateMotionGLL_guess(
         SeparateLayerAdaptor &sla);
+    void setPrivateMotionGLLVisible_guess(
+        SeparateLayerAdaptor &sla, bool visible);
 
     tTJSNI_BaseLayer *resolvePrivateMotionGLLNative_guess(
         iTJSDispatch2 *object);
@@ -56,5 +58,14 @@ namespace motion {
         iTJSDispatch2 *object);
     std::size_t privateMotionGLLRenderQueueSize_guess(
         tTJSNI_BaseLayer *layer);
+
+    bool renderPrivateMotionGLLToMainImage_guess(
+        tTJSNI_BaseLayer *layer,
+        int left,
+        int top,
+        int width,
+        int height,
+        float xOffset,
+        float yOffset);
 
 } // namespace motion

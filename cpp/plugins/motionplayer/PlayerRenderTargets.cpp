@@ -544,7 +544,8 @@ namespace motion {
         tjs_int canvasWidth,
         tjs_int canvasHeight,
         detail::PreparedRenderItemList &mainList,
-        detail::PreparedRenderItemList &auxList) {
+        detail::PreparedRenderItemList &auxList,
+        tTVPRect *outBounds) {
         const bool priorDraw = _priorDraw;
         int stencilCount = 0;
         if(!priorDraw) {
@@ -572,12 +573,39 @@ namespace motion {
             }
         }
         (void)auxList;
+        int boundsLeft = canvasWidth;
+        int boundsTop = canvasHeight;
+        int boundsRight = 0;
+        int boundsBottom = 0;
+        bool boundsNeedFullCanvas = false;
         clearPrivateMotionGLLRenderQueue_guess(renderLayer);
         for(auto *itemPtr : mainList) {
             auto &item = *itemPtr;
             if(!shouldQueuePrivateMotionGLLRenderItem_guess(
                    item, priorDraw)) {
                 continue;
+            }
+            if(outBounds) {
+                std::array<float, 4> clip{};
+                if(computeD3DClip_guess(item, canvasWidth,
+                                        canvasHeight, clip)) {
+                    const float clipLeft = std::max(0.0f, std::floor(clip[0]) - 2.0f);
+                    const float clipTop = std::max(0.0f, std::floor(clip[1]) - 2.0f);
+                    const float clipRight = std::min(
+                        static_cast<float>(canvasWidth), std::ceil(clip[2]) + 2.0f);
+                    const float clipBottom = std::min(
+                        static_cast<float>(canvasHeight), std::ceil(clip[3]) + 2.0f);
+                    if(clipLeft < clipRight && clipTop < clipBottom) {
+                        boundsLeft = std::min(boundsLeft, static_cast<int>(clipLeft));
+                        boundsTop = std::min(boundsTop, static_cast<int>(clipTop));
+                        boundsRight = std::max(boundsRight, static_cast<int>(clipRight));
+                        boundsBottom = std::max(boundsBottom, static_cast<int>(clipBottom));
+                    } else {
+                        boundsNeedFullCanvas = true;
+                    }
+                } else {
+                    boundsNeedFullCanvas = true;
+                }
             }
             auto *sourceTexture =
                 nativeRM()->loadRenderSourceTextureFromItem_guess(
@@ -609,6 +637,23 @@ namespace motion {
             appendPrivateMotionGLLRenderItem_guess(renderLayer,
                                                    queueItem,
                                                    pointsToSwap);
+        }
+        if(outBounds) {
+            if(boundsNeedFullCanvas || boundsLeft >= boundsRight ||
+               boundsTop >= boundsBottom) {
+                *outBounds = tTVPRect(0, 0, canvasWidth, canvasHeight);
+            } else {
+                // Quantize the union to keep the layer bounds and backend
+                // target stable across small per-frame pose changes.
+                boundsLeft = std::max(0, boundsLeft - (boundsLeft % 16));
+                boundsTop = std::max(0, boundsTop - (boundsTop % 16));
+                boundsRight = std::min(canvasWidth, boundsRight +
+                    ((16 - (boundsRight % 16)) % 16));
+                boundsBottom = std::min(canvasHeight, boundsBottom +
+                    ((16 - (boundsBottom % 16)) % 16));
+                *outBounds = tTVPRect(boundsLeft, boundsTop,
+                                      boundsRight, boundsBottom);
+            }
         }
         return stencilCount;
     }
@@ -1181,8 +1226,67 @@ namespace motion {
                 renderTrace.setResult(true);
             }
 #else
-            renderAccurateSeparateLayerAdaptor_guess(
-                sla, mainList, auxList);
+            bool canUseBatched = true;
+            if(_priorDraw || _needsInternalAssignImages ||
+               _outline.Type() != tvtVoid || _meshline.Type() != tvtVoid) {
+                canUseBatched = false;
+            }
+            if(canUseBatched) {
+                for(auto *itemPtr : mainList) {
+                    const auto &item = *itemPtr;
+                    if(!shouldQueuePrivateMotionGLLRenderItem_guess(
+                           item, _priorDraw)) {
+                        continue;
+                    }
+                    if(item.opacity < 0 || item.opacity > 255) {
+                        canUseBatched = false;
+                        break;
+                    }
+                    const auto &colors = item.packedColors;
+                    const bool neutral =
+                        colors[0] == 0xFF808080u && colors[1] == 0xFF808080u &&
+                        colors[2] == 0xFF808080u && colors[3] == 0xFF808080u;
+                    const bool white =
+                        colors[0] == 0xFFFFFFFFu && colors[1] == 0xFFFFFFFFu &&
+                        colors[2] == 0xFFFFFFFFu && colors[3] == 0xFFFFFFFFu;
+                    if(!neutral && !white) {
+                        canUseBatched = false;
+                        break;
+                    }
+                }
+            }
+            if(canUseBatched) {
+                auto *renderLayer = ensurePrivateMotionGLL_guess(*sla);
+                const tjs_int canvasWidth =
+                    static_cast<tjs_int>(renderLayer->GetWidth());
+                const tjs_int canvasHeight =
+                    static_cast<tjs_int>(renderLayer->GetHeight());
+                tTVPRect bounds;
+                const int stencilCount =
+                    buildPrivateMotionGLLCommands_guess(
+                        renderLayer, canvasWidth, canvasHeight,
+                        mainList, auxList, &bounds);
+                setPrivateMotionGLLStencilCount_guess(
+                    renderLayer, stencilCount);
+                setPrivateMotionGLLVisible_guess(*sla, true);
+                const bool rendered =
+                    renderPrivateMotionGLLToMainImage_guess(
+                        renderLayer, bounds.left, bounds.top,
+                        bounds.get_width(), bounds.get_height(),
+                        -0.5f - static_cast<float>(bounds.left),
+                        -0.5f - static_cast<float>(bounds.top));
+                if(rendered) {
+                    sla->setAllLayersVisible(false);
+                } else {
+                    setPrivateMotionGLLVisible_guess(*sla, false);
+                    renderAccurateSeparateLayerAdaptor_guess(
+                        sla, mainList, auxList);
+                }
+            } else {
+                setPrivateMotionGLLVisible_guess(*sla, false);
+                renderAccurateSeparateLayerAdaptor_guess(
+                    sla, mainList, auxList);
+            }
 #endif
             updateAccurateSLAAfterDraw(sla->getTargetLayer());
         } else {

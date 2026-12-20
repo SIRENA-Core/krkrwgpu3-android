@@ -104,6 +104,11 @@ void BackendTexture2D::CopyPixelsIntoShadow(const void* pixels,
         : (format == TVPTextureFormat::RGB ? 3 : 4);
     const int srcPitch = pitch > 0 ? pitch : width * srcBpp;
     const auto* srcBase = static_cast<const uint8_t*>(pixels);
+    const int copyX0 = std::max(dstX, 0);
+    const int copyX1 = std::min(dstX + width, static_cast<int>(Width));
+    if (copyX0 >= copyX1) {
+        return;
+    }
     for (int y = 0; y < height; ++y) {
         const int dy = dstY + y;
         if (dy < 0 || dy >= Height) {
@@ -111,6 +116,12 @@ void BackendTexture2D::CopyPixelsIntoShadow(const void* pixels,
         }
         const uint8_t* srcRow = srcBase + static_cast<size_t>(y) * srcPitch;
         uint8_t* dstRow = Shadow.data() + static_cast<size_t>(dy) * Width * 4;
+        if (srcBpp == 4) {
+            std::memcpy(dstRow + static_cast<size_t>(copyX0) * 4,
+                        srcRow + static_cast<size_t>(copyX0 - dstX) * 4,
+                        static_cast<size_t>(copyX1 - copyX0) * 4);
+            continue;
+        }
         for (int x = 0; x < width; ++x) {
             const int dx = dstX + x;
             if (dx < 0 || dx >= Width) {

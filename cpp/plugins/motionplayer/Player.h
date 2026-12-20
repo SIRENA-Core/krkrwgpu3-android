@@ -628,7 +628,8 @@ namespace motion {
             tjs_int canvasWidth,
             tjs_int canvasHeight,
             detail::PreparedRenderItemList &mainList,
-            detail::PreparedRenderItemList &auxList);
+            detail::PreparedRenderItemList &auxList,
+            tTVPRect *outBounds = nullptr);
         void renderAccurateSeparateLayerAdaptor_guess(
             SeparateLayerAdaptor *sla,
             detail::PreparedRenderItemList &mainList,

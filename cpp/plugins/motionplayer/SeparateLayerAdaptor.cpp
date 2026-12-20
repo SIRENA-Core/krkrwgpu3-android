@@ -287,6 +287,28 @@ namespace motion {
         _retiredLayers_guess.clear(true);
     }
 
+    void SeparateLayerAdaptor::setAllLayersVisible(bool visible) {
+        tTJSVariant visibleValue(static_cast<tjs_int>(visible ? 1 : 0));
+        const auto apply = [&](SeparateLayerOrderedMap_guess &map) {
+            for(auto &entry : map) {
+                auto &layerVariant = entry.second.layerVariant;
+                if(layerVariant.Type() != tvtObject) {
+                    continue;
+                }
+                iTJSDispatch2 *layer = layerVariant.AsObjectNoAddRef();
+                if(!layer) {
+                    continue;
+                }
+                (void)layer->PropSet(
+                    TJS_MEMBERENSURE, TJS_N("visible"),
+                    &detail::visibleMemberHint_guess,
+                    &visibleValue, layer);
+            }
+        };
+        apply(_activeLayers_guess);
+        apply(_retiredLayers_guess);
+    }
+
     tTJSVariant SeparateLayerAdaptor::resolveLayerNodeInternal_guess(
         tjs_uint32 ordinal,
         const SeparateLayerPayload_guess &sourcePayload,

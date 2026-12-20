@@ -798,10 +798,14 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
         modulation[3] = static_cast<float>((p >> 24) & 0xFFu) / 255.0f;
     }
 
-    std::vector<float> vertices;
-    std::vector<uint16_t> indices;
-    vertices.reserve(1024 * 4);
-    indices.reserve(1024 * 6);
+    std::vector<float>& vertices = TriangleVerticesScratch;
+    std::vector<uint16_t>& indices = TriangleIndicesScratch;
+    vertices.clear();
+    indices.clear();
+    if (vertices.capacity() < 1024 * 4)
+        vertices.reserve(1024 * 4);
+    if (indices.capacity() < 1024 * 6)
+        indices.reserve(1024 * 6);
 
     auto flushBatch = [&]() {
         if (indices.empty())

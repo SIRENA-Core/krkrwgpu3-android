@@ -103,6 +103,7 @@ namespace motion {
         // absolute.
         tTJSVariant resolveLayerOrdinal_guess(tjs_uint32 ordinal);
         void endLayerPass_guess();
+        void setAllLayersVisible(bool visible);
         // Script-visible typed ncbind method. The generated wrapper requires
         // one SeparateLayerAdaptor argument, performs strict native unboxing,
         // clears the result to Void, and accepts surplus arguments.

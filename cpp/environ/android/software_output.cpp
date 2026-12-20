@@ -22,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace krkrsdl3::software
 {
@@ -147,25 +148,6 @@ bool PresentToWindow(Window& win, const uint8_t* rgba, int srcW, int srcH, int s
     const int bpp = format8888 ? 4 : 2;
     uint8_t* const base = static_cast<uint8_t*>(buf.bits);
 
-    // Fill the complete buffer (including row padding) with opaque black so letterbox
-    // bars and untouched padding never expose stale surface content.
-    if (format8888)
-    {
-        for (int y = 0; y < bufH; ++y)
-        {
-            uint32_t* row = reinterpret_cast<uint32_t*>(base + (size_t)y * stride * 4);
-            std::fill_n(row, (size_t)stride, 0xFF000000u);
-        }
-    }
-    else
-    {
-        for (int y = 0; y < bufH; ++y)
-        {
-            uint16_t* row = reinterpret_cast<uint16_t*>(base + (size_t)y * stride * 2);
-            std::fill_n(row, (size_t)stride, (uint16_t)0);
-        }
-    }
-
     const double scale = std::min((double)bufW / (double)srcW, (double)bufH / (double)srcH);
     int dstW = (int)std::floor((double)srcW * scale);
     int dstH = (int)std::floor((double)srcH * scale);
@@ -179,6 +161,81 @@ bool PresentToWindow(Window& win, const uint8_t* rgba, int srcW, int srcH, int s
         dstH = bufH;
     const int left = (bufW - dstW) / 2;
     const int top = (bufH - dstH) / 2;
+    const int imageBottom = top + dstH;
+
+    // Clear letterbox bars and row padding only; the scaled image overwrites
+    // the interior on every frame.
+    if (format8888)
+    {
+        for (int y = 0; y < top; ++y)
+        {
+            uint32_t* row = reinterpret_cast<uint32_t*>(base + (size_t)y * stride * 4);
+            std::fill_n(row, (size_t)stride, 0xFF000000u);
+        }
+        for (int y = imageBottom; y < bufH; ++y)
+        {
+            uint32_t* row = reinterpret_cast<uint32_t*>(base + (size_t)y * stride * 4);
+            std::fill_n(row, (size_t)stride, 0xFF000000u);
+        }
+        if (left > 0 || left + dstW < stride)
+        {
+            for (int y = top; y < imageBottom; ++y)
+            {
+                uint32_t* row = reinterpret_cast<uint32_t*>(base + (size_t)y * stride * 4);
+                if (left > 0)
+                    std::fill_n(row, (size_t)left, 0xFF000000u);
+                if (left + dstW < stride)
+                    std::fill_n(row + left + dstW, (size_t)(stride - left - dstW), 0xFF000000u);
+            }
+        }
+    }
+    else
+    {
+        for (int y = 0; y < top; ++y)
+        {
+            uint16_t* row = reinterpret_cast<uint16_t*>(base + (size_t)y * stride * 2);
+            std::fill_n(row, (size_t)stride, (uint16_t)0);
+        }
+        for (int y = imageBottom; y < bufH; ++y)
+        {
+            uint16_t* row = reinterpret_cast<uint16_t*>(base + (size_t)y * stride * 2);
+            std::fill_n(row, (size_t)stride, (uint16_t)0);
+        }
+        if (left > 0 || left + dstW < stride)
+        {
+            for (int y = top; y < imageBottom; ++y)
+            {
+                uint16_t* row = reinterpret_cast<uint16_t*>(base + (size_t)y * stride * 2);
+                if (left > 0)
+                    std::fill_n(row, (size_t)left, (uint16_t)0);
+                if (left + dstW < stride)
+                    std::fill_n(row + left + dstW, (size_t)(stride - left - dstW), (uint16_t)0);
+            }
+        }
+    }
+
+    static std::vector<int> columns;
+    static int columnsSrcW = 0;
+    static int columnsDstW = 0;
+    if (columnsSrcW != srcW || columnsDstW != dstW)
+    {
+        columns.resize((size_t)dstW);
+        for (int x = 0; x < dstW; ++x)
+            columns[(size_t)x] = std::min(srcW - 1, (int)((int64_t)x * srcW / dstW));
+        columnsSrcW = srcW;
+        columnsDstW = dstW;
+    }
+    static std::vector<int> rows;
+    static int rowsSrcH = 0;
+    static int rowsDstH = 0;
+    if (rowsSrcH != srcH || rowsDstH != dstH)
+    {
+        rows.resize((size_t)dstH);
+        for (int y = 0; y < dstH; ++y)
+            rows[(size_t)y] = std::min(srcH - 1, (int)((int64_t)y * srcH / dstH));
+        rowsSrcH = srcH;
+        rowsDstH = dstH;
+    }
 
     if (format8888 && srcW == dstW && srcH == dstH)
     {
@@ -191,41 +248,44 @@ bool PresentToWindow(Window& win, const uint8_t* rgba, int srcW, int srcH, int s
                 dst[x * 4 + 3] = 255;
         }
     }
+    else if (format8888)
+    {
+        static std::vector<uint32_t> scaledRow;
+        if ((int)scaledRow.size() < dstW)
+            scaledRow.resize((size_t)dstW);
+        int lastSy = -1;
+        for (int y = 0; y < dstH; ++y)
+        {
+            const int sy = rows[(size_t)y];
+            if (sy != lastSy)
+            {
+                const uint32_t* srcRow = reinterpret_cast<const uint32_t*>(
+                    rgba + (size_t)sy * srcPitch);
+                for (int x = 0; x < dstW; ++x)
+                    scaledRow[(size_t)x] = srcRow[columns[(size_t)x]] | 0xFF000000u;
+                lastSy = sy;
+            }
+            uint8_t* dstRow = base + (size_t)(top + y) * stride * 4 + (size_t)left * 4;
+            std::memcpy(dstRow, scaledRow.data(), (size_t)dstW * 4);
+        }
+    }
     else
     {
         for (int y = 0; y < dstH; ++y)
         {
-            const int sy = std::min(srcH - 1, (int)((int64_t)y * srcH / dstH));
-            const uint8_t* srcRow = rgba + (size_t)sy * srcPitch;
+            const uint8_t* srcRow = rgba + (size_t)rows[(size_t)y] * srcPitch;
             uint8_t* dstRow = base + (size_t)(top + y) * stride * bpp + (size_t)left * bpp;
-            if (format8888)
+            for (int x = 0; x < dstW; ++x)
             {
-                for (int x = 0; x < dstW; ++x)
-                {
-                    const int sx = std::min(srcW - 1, (int)((int64_t)x * srcW / dstW));
-                    const uint8_t* srcPixel = srcRow + (size_t)sx * 4;
-                    uint8_t* dstPixel = dstRow + (size_t)x * 4;
-                    dstPixel[0] = srcPixel[0];
-                    dstPixel[1] = srcPixel[1];
-                    dstPixel[2] = srcPixel[2];
-                    dstPixel[3] = 255;
-                }
-            }
-            else
-            {
-                for (int x = 0; x < dstW; ++x)
-                {
-                    const int sx = std::min(srcW - 1, (int)((int64_t)x * srcW / dstW));
-                    const uint8_t* srcPixel = srcRow + (size_t)sx * 4;
-                    const unsigned r5 = (srcPixel[0] * 31u + 127u) / 255u;
-                    const unsigned g6 = (srcPixel[1] * 63u + 127u) / 255u;
-                    const unsigned b5 = (srcPixel[2] * 31u + 127u) / 255u;
-                    const uint16_t packed =
-                        (uint16_t)((r5 << 11) | (g6 << 5) | b5);
-                    uint8_t* dstPixel = dstRow + (size_t)x * 2;
-                    dstPixel[0] = (uint8_t)(packed & 0xFF);
-                    dstPixel[1] = (uint8_t)(packed >> 8);
-                }
+                const uint8_t* srcPixel = srcRow + (size_t)columns[(size_t)x] * 4;
+                const unsigned r5 = (srcPixel[0] * 31u + 127u) / 255u;
+                const unsigned g6 = (srcPixel[1] * 63u + 127u) / 255u;
+                const unsigned b5 = (srcPixel[2] * 31u + 127u) / 255u;
+                const uint16_t packed =
+                    (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+                uint8_t* dstPixel = dstRow + (size_t)x * 2;
+                dstPixel[0] = (uint8_t)(packed & 0xFF);
+                dstPixel[1] = (uint8_t)(packed >> 8);
             }
         }
     }

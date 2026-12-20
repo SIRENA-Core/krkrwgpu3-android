@@ -6,11 +6,13 @@
 #include "PlayerInternal.h"
 #include "PlayerRenderInternal.h"
 #include "RenderCompat.h"
+#include "BackendTexture2D.h"
 #include "SeparateLayerAdaptor.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -129,33 +131,43 @@ namespace {
         }};
     }
 
+    void privateMotionGLLOffsetMeshPointsInto_guess(
+        const PrivateMotionGLLRenderItem_guess &item,
+        float xOffset,
+        float yOffset,
+        std::vector<tTVPPointD> &out) {
+        const auto *points = privateMotionGLLPointsBegin_guess(item);
+        const auto count = privateMotionGLLPointCount_guess(item);
+        out.resize(count);
+        if(xOffset == 0.0f && yOffset == 0.0f) {
+            for(std::size_t i = 0; i < count; ++i) {
+                out[i] = {
+                    static_cast<double>(points[i].x),
+                    static_cast<double>(points[i].y)};
+            }
+            return;
+        }
+        for(std::size_t i = 0; i < count; ++i) {
+            out[i] = {
+                static_cast<double>(points[i].x + xOffset),
+                static_cast<double>(points[i].y + yOffset)};
+        }
+    }
+
     std::vector<tTVPPointD> privateMotionGLLOffsetMeshPoints_guess(
         const PrivateMotionGLLRenderItem_guess &item,
         float xOffset,
         float yOffset) {
         std::vector<tTVPPointD> out;
-        const auto *points = privateMotionGLLPointsBegin_guess(item);
-        const auto count = privateMotionGLLPointCount_guess(item);
-        out.reserve(count);
-        if(xOffset == 0.0f && yOffset == 0.0f) {
-            for(std::size_t i = 0; i < count; ++i) {
-                out.push_back({
-                    static_cast<double>(points[i].x),
-                    static_cast<double>(points[i].y)});
-            }
-            return out;
-        }
-        for(std::size_t i = 0; i < count; ++i) {
-            out.push_back({
-                static_cast<double>(points[i].x + xOffset),
-                static_cast<double>(points[i].y + yOffset)});
-        }
+        privateMotionGLLOffsetMeshPointsInto_guess(
+            item, xOffset, yOffset, out);
         return out;
     }
 
-    bool operatePrivateMotionGLLAffine_guess(
+    bool operatePrivateMotionGLLAffineTexture_guess(
         iTVPRenderMethod *method,
-        tTVPBaseTexture *targetBitmap,
+        iTVPTexture2D *targetTexture,
+        iTVPTexture2D *referenceTexture,
         const tTVPRect &targetRect,
         const PrivateMotionGLLRenderItem_guess &item,
         iTVPTexture2D *sourceTexture,
@@ -171,9 +183,6 @@ namespace {
             TVPThrowExceptionMessage(TVPOutOfRectangle);
         }
 
-        auto *referenceTexture = targetBitmap->GetTexture();
-        auto *targetTexture = targetBitmap->GetTextureForRender(
-            method->IsBlendTarget(), &targetRect);
         tTVPRect clippedRect(targetRect);
         clippedRect.left = std::max(clippedRect.left, 0);
         clippedRect.top = std::max(clippedRect.top, 0);
@@ -199,9 +208,26 @@ namespace {
         return true;
     }
 
-    bool operatePrivateMotionGLLMesh_guess(
+    bool operatePrivateMotionGLLAffine_guess(
         iTVPRenderMethod *method,
         tTVPBaseTexture *targetBitmap,
+        const tTVPRect &targetRect,
+        const PrivateMotionGLLRenderItem_guess &item,
+        iTVPTexture2D *sourceTexture,
+        float xOffset,
+        float yOffset) {
+        return operatePrivateMotionGLLAffineTexture_guess(
+            method,
+            targetBitmap->GetTextureForRender(
+                method->IsBlendTarget(), &targetRect),
+            targetBitmap->GetTexture(),
+            targetRect, item, sourceTexture, xOffset, yOffset);
+    }
+
+    bool operatePrivateMotionGLLMeshTexture_guess(
+        iTVPRenderMethod *method,
+        iTVPTexture2D *targetTexture,
+        iTVPTexture2D *referenceTexture,
         const tTVPRect &targetRect,
         const PrivateMotionGLLRenderItem_guess &item,
         iTVPTexture2D *sourceTexture,
@@ -216,9 +242,6 @@ namespace {
                 [&](iTVPTexture2D *submittedSourceTexture,
                     const std::vector<tTVPPointD> &sourceVertices,
                     const std::vector<tTVPPointD> &destinationVertices) {
-                    auto *referenceTexture = targetBitmap->GetTexture();
-                    auto *targetTexture = targetBitmap->GetTextureForRender(
-                        method->IsBlendTarget(), &targetRect);
                     tRenderTexQuadArray::Element srcTex[] = {
                         tRenderTexQuadArray::Element(
                             submittedSourceTexture, sourceVertices.data())
@@ -233,13 +256,155 @@ namespace {
                 });
     }
 
+    bool operatePrivateMotionGLLMesh_guess(
+        iTVPRenderMethod *method,
+        tTVPBaseTexture *targetBitmap,
+        const tTVPRect &targetRect,
+        const PrivateMotionGLLRenderItem_guess &item,
+        iTVPTexture2D *sourceTexture,
+        const std::vector<tTVPPointD> &boundsPoints,
+        const std::vector<tTVPPointD> &meshPoints) {
+        return operatePrivateMotionGLLMeshTexture_guess(
+            method,
+            targetBitmap->GetTextureForRender(
+                method->IsBlendTarget(), &targetRect),
+            targetBitmap->GetTexture(),
+            targetRect, item, sourceTexture, boundsPoints, meshPoints);
+    }
+
     class tTJSNI_PrivateMotionGLLayer_guess final : public tTJSNI_Layer {
     public:
         tTJSNI_PrivateMotionGLLayer_guess() {
             Type = ltAlpha;
         }
 
-        ~tTJSNI_PrivateMotionGLLayer_guess() override = default;
+        ~tTJSNI_PrivateMotionGLLayer_guess() override {
+            delete _frameTarget;
+        }
+
+        void renderQueueToTexture_guess(iTVPTexture2D *targetTexture,
+                                        const tTVPRect &targetRect,
+                                        float xOffset,
+                                        float yOffset) {
+            auto *manager =
+                motion::render_backend_guess::
+                    getPrivateOpenGLRenderManager_guess();
+            auto *fillMethod = manager->GetRenderMethod("FillARGB");
+            if(fillMethod) {
+                const int colorId = fillMethod->EnumParameterID("color");
+                fillMethod->SetParameterColor4B(colorId, 0);
+                manager->OperateRect(
+                    fillMethod, targetTexture, targetTexture,
+                    targetRect, tRenderTexRectArray());
+            }
+
+            const bool stencilEnabled = _stencilCount >= 1;
+            motion::render_backend_guess::beginStencil_guess(
+                targetTexture, stencilEnabled);
+            std::vector<tTVPPointD> scratchPoints;
+            for(const auto &item : _renderQueue) {
+                auto *sourceTexture = item.sourceTexture;
+                if(!sourceTexture) {
+                    break;
+                }
+                const auto packedColor =
+                    privateMotionGLLPackedColorWithOpacity_guess(item);
+                auto *method = item.stencilRefFromItem22 != 0
+                    ? motion::render_backend_guess::
+                          selectAlphaTestRenderMethod_guess(
+                              item.blendMode & 0x0f, packedColor, true)
+                    : motion::render_backend_guess::selectRenderMethod_guess(
+                          item.blendMode & 0x0f, packedColor, true);
+                if(!method) {
+                    continue;
+                }
+                motion::render_backend_guess::applyStencilState_guess(
+                    item.stencilRefFromItem22,
+                    item.stencilRefFromItem23);
+                switch(item.geometryType) {
+                    case 0:
+                        operatePrivateMotionGLLAffineTexture_guess(
+                            method, targetTexture, targetTexture,
+                            targetRect, item, sourceTexture,
+                            xOffset, yOffset);
+                        break;
+                    case 1: {
+                        const auto controlPoints =
+                            privateMotionGLLOffsetMeshPoints_guess(
+                                item, xOffset, yOffset);
+                        const auto meshPoints =
+                            motion::render_backend_guess::
+                                tessellateBezierPatch_guess(
+                                    controlPoints, item.meshDivX,
+                                    item.meshDivY);
+                        operatePrivateMotionGLLMeshTexture_guess(
+                            method, targetTexture, targetTexture,
+                            targetRect, item, sourceTexture,
+                            controlPoints, meshPoints);
+                        break;
+                    }
+                    case 2: {
+                        privateMotionGLLOffsetMeshPointsInto_guess(
+                            item, xOffset, yOffset, scratchPoints);
+                        operatePrivateMotionGLLMeshTexture_guess(
+                            method, targetTexture, targetTexture,
+                            targetRect, item, sourceTexture,
+                            scratchPoints, scratchPoints);
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+            motion::render_backend_guess::endStencil_guess(stencilEnabled);
+        }
+
+        bool renderQueueToMainImage_guess(int left, int top,
+                                          int width, int height,
+                                          float xOffset, float yOffset) {
+            if(width <= 0 || height <= 0) {
+                return false;
+            }
+            SetPosition(static_cast<tjs_int>(left),
+                        static_cast<tjs_int>(top));
+            SetSize(static_cast<tjs_uint>(width),
+                    static_cast<tjs_uint>(height));
+            SetImageSize(static_cast<tjs_uint>(width),
+                         static_cast<tjs_uint>(height));
+            if(!_frameTarget || _frameWidth != width ||
+               _frameHeight != height) {
+                delete _frameTarget;
+                _frameTarget = new motion::BackendTexture2D(
+                    static_cast<tjs_uint>(width),
+                    static_cast<tjs_uint>(height),
+                    TVPTextureFormat::RGBA, nullptr, 0, false);
+                _frameWidth = width;
+                _frameHeight = height;
+            }
+            const tTVPRect targetRect(0, 0, width, height);
+            renderQueueToTexture_guess(
+                _frameTarget, targetRect, xOffset, yOffset);
+            const auto *src = static_cast<const std::uint8_t *>(
+                _frameTarget->GetScanLineForRead(0));
+            if(!src) {
+                return false;
+            }
+            auto *dst = static_cast<std::uint8_t *>(
+                GetMainImagePixelBufferForWrite());
+            if(!dst) {
+                return false;
+            }
+            const int srcPitch = _frameTarget->GetPitch();
+            const int dstPitch = GetMainImagePixelBufferPitch();
+            const int copyBytes = width * 4;
+            for(int y = 0; y < height; ++y) {
+                std::memcpy(dst + static_cast<std::size_t>(y) * dstPitch,
+                            src + static_cast<std::size_t>(y) * srcPitch,
+                            static_cast<std::size_t>(copyBytes));
+            }
+            Update(false);
+            return true;
+        }
 
         void Draw_GPU(tTVPDrawable *target,
                       int x,
@@ -364,6 +529,9 @@ namespace {
     private:
         tjs_int _stencilCount = 0;
         std::deque<PrivateMotionGLLRenderItem_guess> _renderQueue;
+        motion::BackendTexture2D *_frameTarget = nullptr;
+        int _frameWidth = 0;
+        int _frameHeight = 0;
     };
 
     tTJSNI_PrivateMotionGLLayer_guess *
@@ -538,6 +706,17 @@ namespace motion {
         return privateLayer;
     }
 
+    void setPrivateMotionGLLVisible_guess(SeparateLayerAdaptor &sla,
+                                          bool visible) {
+        iTJSDispatch2 *object = sla.getPrivateRenderTargetObject();
+        if(!object) {
+            return;
+        }
+        if(auto *layer = resolvePrivateMotionGLLNativeInternal_guess(object)) {
+            layer->SetVisible(visible);
+        }
+    }
+
     tTJSNI_BaseLayer *resolvePrivateMotionGLLNative_guess(
         iTJSDispatch2 *object) {
         return resolvePrivateMotionGLLNativeInternal_guess(object);
@@ -610,6 +789,19 @@ namespace motion {
         tTJSNI_BaseLayer *layer) {
         return static_cast<tTJSNI_PrivateMotionGLLayer_guess *>(layer)
             ->renderQueueSize_guess();
+    }
+
+    bool renderPrivateMotionGLLToMainImage_guess(
+        tTJSNI_BaseLayer *layer,
+        int left,
+        int top,
+        int width,
+        int height,
+        float xOffset,
+        float yOffset) {
+        return static_cast<tTJSNI_PrivateMotionGLLayer_guess *>(layer)
+            ->renderQueueToMainImage_guess(left, top, width, height,
+                                           xOffset, yOffset);
     }
 
 } // namespace motion
