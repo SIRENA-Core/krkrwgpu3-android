@@ -53,6 +53,6 @@ cp "$build/libkrkrsdl3.so" "$dist/"
   fi
   grep -q ' SDL_GL_SwapWindow' "$build/libSDL3.so.symbols"
   echo
-  echo "Licenses: [engine and bundled dependencies](https://github.com/SIRENA-Core/krsdl3-android/tree/$(git rev-parse HEAD)), [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.4.12/LICENSE.txt), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$(git rev-parse HEAD)/third_party/CubismCore/LICENSE.md)"
+  echo "Licenses: [AGPL-3.0](https://github.com/SIRENA-Core/krsdl3-android/blob/$(git rev-parse HEAD)/LICENSE), [third-party notices](https://github.com/SIRENA-Core/krsdl3-android/tree/$(git rev-parse HEAD)), [SDL3](https://github.com/libsdl-org/SDL/blob/release-3.4.12/LICENSE.txt), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$(git rev-parse HEAD)/third_party/CubismCore/LICENSE.md)"
 } > "$dist/runtime.md"
 (cd "$dist" && shasum -a 256 libkrkrsdl3.so libSDL3.so > SHA256SUMS)

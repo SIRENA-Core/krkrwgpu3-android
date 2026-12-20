@@ -100,7 +100,7 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 
 - 运行依赖：FFmpeg、FreeType、libpng/webp/jpeg-turbo、libvorbis/opusfile、oniguruma、plutovg、glm、Rust wgpu；AAudio 运行期 `dlopen`；Cubism Core 仅 `arm64-v8a` 私有依赖。legacy A/B 额外使用 glad、SDL3/SDL3_ttf 与 EGL/GLESv3，原生 C/D 不安装也不链接。
 - 发布与交接：[原生宿主交接清单](docs/原生宿主交接清单.md)、[原生单库发布与运行时收尾清单](docs/原生单库发布与运行时收尾清单.md)、[清理方案](docs/旧目录架构与弃用清理方案.md)、[Rust 调度与 wgpu 实施记录](docs/Rust调度与wgpu实施记录.md)。
-- 许可证与第三方说明见 [LICENSE](LICENSE)、[third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md) 与各依赖锁定版本的元数据。
+- 许可证：本仓库采用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。Kirikiri Z/TJS2 上游版权与许可声明见 [LICENSE-KIRIKIRI-Z](LICENSE-KIRIKIRI-Z)，Cubism Core 见 [third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md)，mdkparser 见 [cpp/plugins/mdkparser/LICENSE.md](cpp/plugins/mdkparser/LICENSE.md)，其余依赖按其锁定版本元数据中的许可分发。
 
 ## 致谢
 - [krkrsdl3](https://github.com/krkrsdl3/krkrsdl3)：项目基础

@@ -399,7 +399,7 @@ cmake --build "$BUILD" --target krkrsdl3
   `krwg_`/`kr_rust_` 泄漏、存在 `krkrsdl3_register_stage` 与
   `SoftwareOutput_offer/withdraw`（wgpu 构建另有 `EngineOutput_offer/withdraw`）、
   Rust `.sym` 含 `kr_rust_version/probe`。产物清单注明
-  `single library · no SDL runtime dependency` 与许可证（engine/Cubism Core，
+  `single library · no SDL runtime dependency` 与许可证（AGPL-3.0/第三方声明/Cubism Core，
   SDL3 不安装不打包）。
 - 独立无 SDL 证明脚本：
 

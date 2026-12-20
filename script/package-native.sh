@@ -180,7 +180,7 @@ file_size() {
   fi
   echo '- vcpkg manifest features: (none)'
   echo
-  echo "Licenses: [engine and bundled dependencies](https://github.com/SIRENA-Core/krsdl3-android/tree/$commit), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$commit/third_party/CubismCore/LICENSE.md). SDL3 is not installed or packaged."
+  echo "Licenses: [AGPL-3.0](https://github.com/SIRENA-Core/krsdl3-android/blob/$commit/LICENSE), [third-party notices](https://github.com/SIRENA-Core/krsdl3-android/tree/$commit), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$commit/third_party/CubismCore/LICENSE.md). SDL3 is not installed or packaged."
 } > "$dist/runtime.md"
 
 if command -v shasum >/dev/null 2>&1; then
