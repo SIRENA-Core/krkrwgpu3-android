@@ -422,7 +422,10 @@ krkrwgpu3::EngineResult krkrwgpu3::StartEngine(int argc, char* argv[])
         if (SessionStopping())
             return EngineResult::Success;
         if (wgpuReady)
+        {
             krkrwgpu3::native::LogInfo("KR wgpu ready: Vulkan");
+            TVPActivateWgpuRenderManager();
+        }
     }
 #else
     (void)wgpuReady;
@@ -592,6 +595,20 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
             SchedReportNoWindow();
             return krkrwgpu3::EngineResult::Continue; // No game window yet.
         }
+        if (result == -3)
+        {
+            // Surface is temporarily occluded (covered/transitioning). Consume
+            // this slot without counting a failed present.
+            SchedReportPresented(id);
+            return krkrwgpu3::EngineResult::Continue;
+        }
+        if (result == -4)
+        {
+            // Surface was outdated/reconfigured or withdrawn during background
+            // transition. Request a fresh present without counting a failure.
+            krkrwgpu3::TVPRequestPresent();
+            return krkrwgpu3::EngineResult::Continue;
+        }
         if (result < 0)
             return FailOutput("wgpu submit");
         if (!result)
@@ -676,6 +693,7 @@ void krkrwgpu3::DestroyEngine()
         }
     }
     applicationEntered = false;
+    TVPSetRenderManager(nullptr);
     krkrwgpu3::TVPShutdownRenderBackend();
 #if defined(KR_ENABLE_WGPU)
     wg::Close();

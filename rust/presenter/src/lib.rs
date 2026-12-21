@@ -4,7 +4,7 @@
 extern crate kr_runtime;
 
 pub mod gpu;
-pub use gpu::{LayerRef, MeshDraw, Renderer};
+pub use gpu::{LayerOp, LayerRef, MeshDraw, Renderer};
 
 use wgpu::*;
 

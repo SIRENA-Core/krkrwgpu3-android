@@ -367,6 +367,7 @@ krkrwgpu3::EngineResult krkrwgpu3::StartEngine(int argc, char* argv[])
         return EngineResult::Failure;
     }
     krkrwgpu3::native::LogInfo("KR wgpu ready: Metal");
+    TVPActivateWgpuRenderManager();
 
     applicationEntered = true;
     if (!::Application->StartApplication())
@@ -512,6 +513,21 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
             SchedReportNoWindow();
             return krkrwgpu3::EngineResult::Continue; // No game window yet.
         }
+        if (result == -3)
+        {
+            // Window is temporarily occluded (fullscreen transition, covered or
+            // hidden). Consume this scheduling slot without counting a failed
+            // present; the next request/keep-alive presents once visible.
+            SchedReportPresented(id);
+            return krkrwgpu3::EngineResult::Continue;
+        }
+        if (result == -4)
+        {
+            // Surface was outdated and reconfigured; re-present on next tick
+            // without counting a failed present.
+            krkrwgpu3::TVPRequestPresent();
+            return krkrwgpu3::EngineResult::Continue;
+        }
         if (result < 0)
             return FailOutput("wgpu submit");
         if (!result)
@@ -565,6 +581,7 @@ void krkrwgpu3::DestroyEngine()
         }
     }
     applicationEntered = false;
+    TVPSetRenderManager(nullptr);
     krkrwgpu3::TVPShutdownRenderBackend();
 #if defined(KR_ENABLE_WGPU)
     wg::Close();

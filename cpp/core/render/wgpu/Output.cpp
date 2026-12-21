@@ -53,6 +53,7 @@ KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
+uint64_t presenterEpoch = 0;
 const char* lastError = nullptr;
 std::string lastErrorText;
 
@@ -137,6 +138,7 @@ void Close()
     {
         krwg_presenter_destroy(presenter);
         presenter = nullptr;
+        ++presenterEpoch;
     }
     submitted = 0;
     commands.clear();
@@ -192,6 +194,7 @@ uint64_t Prepare(bool startup)
             SetStartupError(startup, "presenter create failed", true);
             return 0;
         }
+        ++presenterEpoch;
     }
     surface = krwg_surface_open(presenter, current->window, current->width, current->height);
     if (!surface)
@@ -214,6 +217,16 @@ uint64_t Generation()
     return current ? current->id : 0;
 }
 
+bool IsReady()
+{
+    return presenter != nullptr;
+}
+
+uint64_t PresenterEpoch()
+{
+    return presenter ? presenterEpoch : 0;
+}
+
 void Queue(uint64_t resource, const float rect[4], uint32_t blend)
 {
     KrLayerV2 layer{};
@@ -233,8 +246,10 @@ void Failed()
 
 int Present(uint64_t generation)
 {
-    if (!presenter || !surface || !Active() || !current || current->id != generation)
+    if (!presenter || !surface || !current || current->id != generation)
         return 0;
+    if (!Active())
+        return -4;
     if (error)
     {
         error = false;
@@ -244,7 +259,7 @@ int Present(uint64_t generation)
         return -2;
     const int result = krwg_present_layers(presenter, surface, commands.data(), commands.size());
     if (!Active())
-        return 0;
+        return -4;
     if (result > 0)
         submitted = generation;
     return result;
@@ -289,9 +304,27 @@ bool TargetUpload(uint64_t target,
     return presenter && krwg_target_upload(presenter, target, width, height, pitch, data, length);
 }
 
+bool TargetUploadRect(uint64_t target,
+                      uint32_t x,
+                      uint32_t y,
+                      uint32_t width,
+                      uint32_t height,
+                      uint32_t pitch,
+                      const uint8_t* data,
+                      size_t length)
+{
+    return presenter &&
+           krwg_target_upload_rect(presenter, target, x, y, width, height, pitch, data, length);
+}
+
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
     return presenter && krwg_target_read(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
+{
+    return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
 }
 
 void TargetDestroy(uint64_t target)
@@ -313,5 +346,9 @@ bool DrawMesh(const KrMeshCmd& cmd,
 {
     return presenter &&
            krwg_draw_mesh(presenter, &cmd, vertices, vertexCount, indices, indexCount);
+}
+bool LayerOp(const KrLayerOpCmd& cmd)
+{
+    return presenter && krwg_layer_op(presenter, &cmd);
 }
 } // namespace krkrwgpu3::wg

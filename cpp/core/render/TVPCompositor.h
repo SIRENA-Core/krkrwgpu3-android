@@ -104,6 +104,7 @@ public:
     {
         return false;
     }
+    virtual void InvalidateWindowAlias(uint64_t resourceId) { (void)resourceId; }
 
     virtual void* CreateTarget(int width, int height) = 0;
     virtual void DestroyTarget(void* target) = 0;
@@ -328,5 +329,6 @@ bool TVPCopyTexture(TVPSprite* sp,
                     int updateWidth,
                     int updateHeight);
 void TVPDestroyTexture(TVPSprite* sp);
+void TVPInvalidateWindowAlias(uint64_t resourceId);
 void TVPClearAllTexture();
 } // namespace krkrwgpu3

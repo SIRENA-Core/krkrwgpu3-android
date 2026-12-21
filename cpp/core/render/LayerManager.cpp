@@ -87,39 +87,53 @@ void tTVPLayerManager::SetHoldAlpha(bool b)
 }
 
 //---------------------------------------------------------------------------
-tTVPBaseTexture* tTVPLayerManager::GetDrawTargetBitmap(const tTVPRect& rect, tTVPRect& cliprect)
+void tTVPLayerManager::EnsureDrawBufferSize(tjs_int w, tjs_int h)
 {
-    // retrieve draw target bitmap
-    tjs_int w = rect.get_width();
-    tjs_int h = rect.get_height();
-
+    if (w <= 0 || h <= 0)
+        return;
+    const tjs_uint32 clearColor = HoldAlpha ? 0xFF000000u : 0x00000000u;
     if (!DrawBuffer)
     {
-        // create draw buffer
-        if (Primary)
-        {
-            const tTVPRect& rc = Primary->GetRect();
-            w = rc.get_width();
-            h = rc.get_height();
-        }
         DrawBuffer = new tTVPDestTexture(w, h);
-        DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
+        DrawBuffer->Fill(tTVPRect(0, 0, w, h), clearColor);
         static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
         ForceFullDrawBufferUpload(dburResize);
     }
     else
     {
-        tjs_int bw = DrawBuffer->GetWidth();
-        tjs_int bh = DrawBuffer->GetHeight();
-        if (bw < w || bh < h)
+        const tjs_int bw = DrawBuffer->GetWidth();
+        const tjs_int bh = DrawBuffer->GetHeight();
+        if (bw != w || bh != h)
         {
-            // insufficient size; resize the draw buffer
-            tjs_uint neww = bw > w ? bw : w, newh = bh > h ? bh : h;
-            neww += (neww & 1); // align to even
-            DrawBuffer->SetSize(neww, newh, false);
-            DrawBuffer->Fill(tTVPRect(0, 0, neww, newh), 0xFF000000);
+            DrawBuffer->SetSize(w, h, false);
+            DrawBuffer->Fill(tTVPRect(0, 0, w, h), clearColor);
             ForceFullDrawBufferUpload(dburResize);
         }
+    }
+}
+//---------------------------------------------------------------------------
+tTVPBaseTexture* tTVPLayerManager::GetDrawTargetBitmap(const tTVPRect& rect, tTVPRect& cliprect)
+{
+    // retrieve draw target bitmap
+    tjs_int w = rect.get_width();
+    tjs_int h = rect.get_height();
+    if (Primary)
+    {
+        const tTVPRect& rc = Primary->GetRect();
+        w = rc.get_width();
+        h = rc.get_height();
+        EnsureDrawBufferSize(w, h);
+    }
+    else if (!DrawBuffer)
+    {
+        EnsureDrawBufferSize(w, h);
+    }
+    else
+    {
+        const tjs_int bw = DrawBuffer->GetWidth();
+        const tjs_int bh = DrawBuffer->GetHeight();
+        if (bw < w || bh < h)
+            EnsureDrawBufferSize(std::max(bw, w), std::max(bh, h));
     }
 
     cliprect = rect;
@@ -141,29 +155,9 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect& destrect,
     tjs_int w, h;
     if (!/*LayerTreeOwner->*/ GetPrimaryLayerSize(w, h))
         return;
-    // Window->GetDrawDevice()->GetSrcSize(w, h);
-    if (!DrawBuffer)
-    {
-        // create draw buffer
-        DrawBuffer = new tTVPDestTexture(w, h);
-        DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
-        static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
-        ForceFullDrawBufferUpload(dburResize);
-    }
-    else
-    {
-        tjs_int bw = DrawBuffer->GetWidth();
-        tjs_int bh = DrawBuffer->GetHeight();
-        if (bw < w || bh < h)
-        {
-            // insufficient size; resize the draw buffer
-            tjs_uint neww = bw > w ? bw : w, newh = bh > h ? bh : h;
-            neww += (neww & 1); // align to even
-            DrawBuffer->SetSize(neww, newh, false);
-            DrawBuffer->Fill(tTVPRect(0, 0, neww, newh), 0xFF000000);
-            ForceFullDrawBufferUpload(dburResize);
-        }
-    }
+    // Do not reallocate DrawBuffer when bmp aliases it (InternalDrawNoCache_CPU).
+    if (!DrawBuffer || bmp != DrawBuffer)
+        EnsureDrawBufferSize(w, h);
 
     DrawBuffer->Blt(destrect.left, destrect.top, bmp, cliprect, type, opacity, HoldAlpha);
     AddDrawBufferUpdateRect(destrect);
@@ -1258,6 +1252,14 @@ void tTVPLayerManager::UpdateToDrawDevice()
     // drawdevice -> layer
     if (!Primary)
         return;
+
+    const tTVPRect& prc = Primary->GetRect();
+    if (prc.get_width() > 0 && prc.get_height() > 0 && DrawBuffer &&
+        (DrawBuffer->GetWidth() != prc.get_width() || DrawBuffer->GetHeight() != prc.get_height()))
+    {
+        EnsureDrawBufferSize(prc.get_width(), prc.get_height());
+        UpdateRegion.Or(tTVPRect(0, 0, prc.get_width(), prc.get_height()));
+    }
 
     const bool has_update = UpdateRegion.GetCount() != 0;
     tTVPRect completed_rect;

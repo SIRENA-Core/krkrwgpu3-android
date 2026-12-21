@@ -101,6 +101,7 @@ class TVPWindowLayer : public iWindowLayer
     tjs_int ActualZoomDenom; // Zooming factor denominator (actual)
     tjs_int ActualZoomNumer; // Zooming factor numerator (actual)
     int LayerWidth = 0, LayerHeight = 0;
+    bool spriteNeedsFullUpload = false;
 
     friend class TVPWindowManagerOverlay;
 
@@ -143,6 +144,8 @@ public:
 
     virtual ~TVPWindowLayer()
     {
+        if (_firstWindowLayer == this)
+            _firstWindowLayer = _nextWindow;
         if (_lastWindowLayer == this)
             _lastWindowLayer = _prevWindow;
         if (_nextWindow)
@@ -439,6 +442,7 @@ public:
             pSprite->width = LayerWidth;
             pSprite->height = LayerHeight;
             krkrwgpu3::TVPCreateTexture(*pSprite);
+            spriteNeedsFullUpload = true;
         }
         pSprite->width = LayerWidth;
         pSprite->height = LayerHeight;
@@ -524,7 +528,7 @@ public:
 
             tTVPRect clipped;
             const tTVPRect textureRect(0, 0, pSprite->width, pSprite->height);
-            if (textureResized)
+            if (textureResized || spriteNeedsFullUpload)
                 clipped = textureRect;
             else if (!TVPIntersectRect(&clipped, updateRect, textureRect))
                 clipped.clear();
@@ -546,6 +550,7 @@ public:
                     if (isNeedFree)
                         free(picData);
                 }
+                spriteNeedsFullUpload = false;
             }
         }
     }

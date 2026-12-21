@@ -40,15 +40,38 @@ bool krwg_texture_upload(struct KrPresenter* presenter, uint64_t texture, uint32
 void krwg_texture_destroy(struct KrPresenter* presenter, uint64_t texture);
 
 uint64_t krwg_target_create(struct KrPresenter* presenter, uint32_t w, uint32_t h);
-// Upload the top-left w*h region of a target with row stride pitch.
+// Upload the top-left w*h region of a target with row stride pitch (bottom-up flip for GL-style targets).
 bool krwg_target_upload(struct KrPresenter* presenter, uint64_t target, uint32_t w,
                         uint32_t h, uint32_t pitch, const uint8_t* data, size_t length);
+// Upload a top-down rectangle into a target without vertical row flipping (for 2D layer targets).
+bool krwg_target_upload_rect(struct KrPresenter* presenter, uint64_t target, uint32_t x,
+                             uint32_t y, uint32_t w, uint32_t h, uint32_t pitch,
+                             const uint8_t* data, size_t length);
 // Synchronous readback (bottom-up rows like GL, pitch >= w*4). Flushes queued frame commands.
 bool krwg_target_read(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                       size_t length, uint32_t pitch);
+// Synchronous top-down readback (row 0 = top, pitch >= w*4). Flushes queued frame commands.
+bool krwg_target_read_top_down(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
+                               size_t length, uint32_t pitch);
 void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);
 // Clear a target to rgba bytes (r in bits 0..7, g 8..15, b 16..23, a 24..31).
 bool krwg_target_clear(struct KrPresenter* presenter, uint64_t target, uint32_t rgba);
+
+// Batched GPU 2D layer operation on top-down RGBA8 targets (R6C).
+// Queued in call order until the next present, readback or conflicting upload.
+struct KrLayerOpCmd
+{
+    uint64_t dst;
+    uint64_t src;     // 0 for fill / remove-opacity
+    uint64_t src2;    // 0 except 2-source crossfade (ConstAlphaBlend_SD*)
+    uint32_t dst_rect[4]; // x, y, w, h in dst pixels
+    uint32_t src_rect[4]; // x, y, w, h in src/src2 pixels (may differ from dst_rect for stretch)
+    uint32_t mode;    // layer_op.wgsl mode ID
+    uint32_t flags;   // bit0: linear filtering (for stretch); bits 1..31 reserved (0)
+    float opacity;    // 0..1
+    float fill_color[4]; // RGBA 0..1
+};
+bool krwg_layer_op(struct KrPresenter* presenter, const struct KrLayerOpCmd* cmd);
 
 // One indexed triangle mesh draw, queued in call order until the next present/read.
 //
@@ -88,7 +111,9 @@ struct KrLayerV2
     uint32_t blend;    // 0 straight, 1 premultiplied, 2 opaque RGB, 3 keyed RGB
     uint32_t reserved;
 };
-// 1 submitted, 0 retry, -1 failed. Queued mesh commands execute before layers.
+// 1 submitted, 0 timeout retry, -1 failed, -3 occluded (skip frame without failing),
+// -4 outdated/reconfigured (re-request present on next tick without counting a failure).
+// Queued mesh commands execute before layers.
 int32_t krwg_present_layers(struct KrPresenter* presenter, struct KrSurface* surface,
                             const struct KrLayerV2* layers, size_t count);
 // Test/diagnostic capture of the last presented layers as top-down RGBA8 rows.

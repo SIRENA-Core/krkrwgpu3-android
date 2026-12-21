@@ -15,6 +15,12 @@
 #if defined(KR_ENABLE_GL_RENDERER)
 #include <GLES3/gl3.h>
 #endif
+#if defined(KR_ENABLE_WGPU)
+#include "TVPCompositor.h"
+#include "wgpu/Output.h"
+#include <climits>
+#include <cstddef>
+#endif
 
 // 速度慢到不能接受
 namespace TVPImageUtils {
@@ -1346,6 +1352,7 @@ class tTVPRenderMethod_FillWithColor
         return -1;
     }
     virtual void SetParameterColor4B(int id, unsigned int v) { inherit::SetParamValue(v); }
+    unsigned int GetParameterColor4B() const override { return inherit::param; }
 };
 
 template<typename TDst, int THREAD_FACTOR, typename TPix, void (*&Func)(TDst*, tjs_int, TPix)>
@@ -1385,7 +1392,9 @@ public:
         return -1;
     }
     virtual void SetParameterColor4B(int id, unsigned int v) { clr = v; }
+    unsigned int GetParameterColor4B() const override { return clr; }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    int GetParameterOpa() const override { return opa; }
 
     virtual void DoRender(iTVPTexture2D* _tar,
                           const tTVPRect& rect,
@@ -2794,8 +2803,10 @@ class tTVPSoftwareRenderManager : public iTVPRenderManager
         };
     };
 
+protected:
     tTVPBBStretchType StretchType;
 
+private:
     iTVPTexture2D* tempTexture;
 
     iTVPTexture2D* getTempTexture(unsigned int w, unsigned int h)
@@ -5612,6 +5623,25 @@ iTVPRenderManager* TVPGetRenderManager()
 void TVPSetRenderManager(iTVPRenderManager* mgr)
 {
     GetCurrentRenderManagerRef() = mgr;
+}
+
+#if defined(KR_ENABLE_WGPU)
+#include "wgpu/WgpuRenderManager.inc"
+#endif
+
+void TVPActivateWgpuRenderManager()
+{
+#if defined(KR_ENABLE_WGPU)
+    tTJSVariant val;
+    if (TVPGetCommandLine(TJS_N("-wgpulayer"), &val))
+    {
+        ttstr str(val);
+        if (str == TJS_N("no") || str == TJS_N("off") || str == TJS_N("0"))
+            return;
+    }
+    if (krkrwgpu3::wg::IsReady())
+        TVPSetRenderManager(TVPGetRenderManager(TJS_N("wgpu")));
+#endif
 }
 
 bool TVPIsSoftwareRenderManager()

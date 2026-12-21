@@ -21,6 +21,7 @@ int height = 0;
 uint64_t generation = 0;
 uint64_t nextGeneration = 1;
 uint64_t submitted = 0;
+uint64_t presenterEpoch = 0;
 KrPresenter* presenter = nullptr;
 KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
@@ -120,6 +121,7 @@ uint64_t Prepare(bool startup)
             SetStartupErrorLocked(startup, "presenter create failed", true);
             return 0;
         }
+        ++presenterEpoch;
     }
     surface = krwg_surface_open(presenter, view, static_cast<uint32_t>(width),
                                 static_cast<uint32_t>(height));
@@ -157,6 +159,7 @@ void Close()
     {
         krwg_presenter_destroy(presenter);
         presenter = nullptr;
+        ++presenterEpoch;
     }
     commands.clear();
     generation = 0;
@@ -169,6 +172,18 @@ uint64_t Generation()
 {
     std::lock_guard<std::mutex> lock(mutex);
     return surface ? generation : 0;
+}
+
+bool IsReady()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter != nullptr;
+}
+
+uint64_t PresenterEpoch()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter ? presenterEpoch : 0;
 }
 
 void Queue(uint64_t resource, const float rect[4], uint32_t blend)
@@ -253,10 +268,30 @@ bool TargetUpload(uint64_t target,
     return presenter && krwg_target_upload(presenter, target, w, h, pitch, data, length);
 }
 
+bool TargetUploadRect(uint64_t target,
+                      uint32_t x,
+                      uint32_t y,
+                      uint32_t w,
+                      uint32_t h,
+                      uint32_t pitch,
+                      const uint8_t* data,
+                      size_t length)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter &&
+           krwg_target_upload_rect(presenter, target, x, y, w, h, pitch, data, length);
+}
+
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_target_read(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
 }
 
 void TargetDestroy(uint64_t target)
@@ -294,6 +329,12 @@ bool DrawMesh(const KrMeshCmd& cmd,
         c.uniform_color[i] = cmd.uniform_color[i];
     }
     return krwg_draw_mesh(presenter, &c, vertices, vertexCount, indices, indexCount);
+}
+
+bool LayerOp(const KrLayerOpCmd& cmd)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_layer_op(presenter, &cmd);
 }
 
 bool CaptureFrame(std::vector<uint8_t>& rgba, int& outW, int& outH)

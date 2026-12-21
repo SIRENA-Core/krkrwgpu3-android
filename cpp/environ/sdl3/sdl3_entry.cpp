@@ -507,6 +507,16 @@ krkrwgpu3::EngineResult TickEngineScheduled()
             SchedReportNoWindow();
             return EngineResult::Continue; // No game window yet.
         }
+        if (result == -3)
+        {
+            SchedReportPresented(id);
+            return EngineResult::Continue;
+        }
+        if (result == -4)
+        {
+            krkrwgpu3::TVPRequestPresent();
+            return EngineResult::Continue;
+        }
         if (result < 0)
             return FailOutput("wgpu submit");
         if (!result)
@@ -939,6 +949,13 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         const int result = wg::Present(id);
         if (result == -2)
             return EngineResult::Continue; // No game window yet. Continue script initialization.
+        if (result == -3)
+            return EngineResult::Continue;
+        if (result == -4)
+        {
+            krkrwgpu3::TVPRequestPresent();
+            return EngineResult::Continue;
+        }
         if (result < 0)
             return FailOutput("wgpu submit");
         if (!result)

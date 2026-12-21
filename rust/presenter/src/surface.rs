@@ -1,5 +1,5 @@
 //! v2 C ABI: a persistent presenter (device, queue, resources) plus independent surfaces.
-use super::gpu::{LayerRef, MeshDraw, Renderer};
+use super::gpu::{LayerOp, LayerRef, MeshDraw, Renderer};
 use super::Blend;
 use pollster::block_on;
 #[cfg(target_os = "android")]
@@ -91,6 +91,20 @@ pub struct KrMeshCmdFFI {
     pub modulation: [f32; 4],
     pub uniform_color: [f32; 4],
     pub pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrLayerOpCmdFFI {
+    pub dst: u64,
+    pub src: u64,
+    pub src2: u64,
+    pub dst_rect: [u32; 4],
+    pub src_rect: [u32; 4],
+    pub mode: u32,
+    pub flags: u32,
+    pub opacity: f32,
+    pub fill_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -395,6 +409,29 @@ pub unsafe extern "C" fn krwg_target_upload(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_upload_rect(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    pitch: u32,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if data.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    p.renderer
+        .upload_target_rect(target, x, y, w, h, pitch, bytes)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_target_read(
     ptr: *mut Presenter,
     target: u64,
@@ -410,6 +447,49 @@ pub unsafe extern "C" fn krwg_target_read(
     }
     let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
     p.renderer.read_target(target, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_top_down(
+    ptr: *mut Presenter,
+    target: u64,
+    dst: *mut u8,
+    len: usize,
+    pitch: u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if dst.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    p.renderer.read_target_top_down(target, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_layer_op(
+    ptr: *mut Presenter,
+    cmd: *const KrLayerOpCmdFFI,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if cmd.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let raw = unsafe { *cmd };
+    p.renderer.layer_op(&LayerOp {
+        dst: raw.dst,
+        src: raw.src,
+        src2: raw.src2,
+        dst_rect: raw.dst_rect,
+        src_rect: raw.src_rect,
+        mode: raw.mode,
+        flags: raw.flags,
+        opacity: raw.opacity,
+        fill_color: raw.fill_color,
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -514,10 +594,23 @@ pub unsafe extern "C" fn krwg_present_layers(
     }
     let frame = match s.surface.get_current_texture() {
         CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
-        CurrentSurfaceTexture::Timeout => return 0,
-        CurrentSurfaceTexture::Outdated => {
-            s.surface.configure(&p.device, &s.config);
+        CurrentSurfaceTexture::Timeout => {
+            let _ = p.renderer.flush_and_poll();
             return 0;
+        }
+        // Occluded is a normal transient state (fullscreen/minimize/covered
+        // window). Flush any offscreen work and signal it separately so hosts
+        // skip the frame without counting a failed present.
+        CurrentSurfaceTexture::Occluded => {
+            let _ = p.renderer.flush_and_poll();
+            return -3;
+        }
+        CurrentSurfaceTexture::Outdated => {
+            let scope = p.device.push_error_scope(ErrorFilter::Validation);
+            s.surface.configure(&p.device, &s.config);
+            let _ = pollster::block_on(scope.pop());
+            let _ = p.renderer.flush_and_poll();
+            return -4;
         }
         _ => return -1,
     };

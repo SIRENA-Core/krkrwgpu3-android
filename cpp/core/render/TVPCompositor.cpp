@@ -3165,12 +3165,15 @@ void TVPRenderOnce(int winWidth, int winHeight)
         //   - alpha 通道不可用 → 用 alpha ≈ max(rgb) 合成（对话框等亮色可见，
         //     纯黑区域 alpha=0 → 露出下层模型）；
         //   - alpha 通道可用 → 普通 alpha 绘制（不动）。
+        const bool needSceneProbe = (TVPUnderlayPresentHookFn != nullptr) || emoteLayerUsed;
         TVPSceneProbeStats sceneProbe;
-        if (retSpr && retSpr->texture.gpuTexture && retSpr->width > 0 && retSpr->height > 0)
+        if (needSceneProbe && retSpr && retSpr->texture.gpuTexture && retSpr->width > 0 &&
+            retSpr->height > 0)
             backend->ProbeSceneTexture(retSpr->texture.swTexture, sceneProbe);
-        const bool sceneNeedsKeyedAlpha = sceneProbe.clearRatio > 0.9f;
+        const bool sceneNeedsKeyedAlpha = needSceneProbe && sceneProbe.clearRatio > 0.9f;
         // 是否叠加模型：只看「游戏是否正在驱动 Live2D」（见上面 a）。
         const bool dynCgScene = live2dDriving && retSpr && retSpr->texture.gpuTexture;
+        if (needSceneProbe)
         {
             static int underlayLog = 0;
             if (++underlayLog <= 8 || underlayLog % 150 == 0)
@@ -3309,6 +3312,12 @@ bool TVPCopyTexture(TVPSprite* sp,
         return false;
     return TVPCurrentRenderBackend->CopyTexture(sp, sourceTexture, sourceWidth, sourceHeight,
                                                 updateX, updateY, updateWidth, updateHeight);
+}
+
+void TVPInvalidateWindowAlias(uint64_t resourceId)
+{
+    if (TVPCurrentRenderBackend && resourceId != 0)
+        TVPCurrentRenderBackend->InvalidateWindowAlias(resourceId);
 }
 
 // 清理素材

@@ -1,4 +1,4 @@
-use kr_presenter::{Blend, Compositor, Layer, LayerRef, MeshDraw, Rect, Renderer};
+use kr_presenter::{Blend, Compositor, Layer, LayerOp, LayerRef, MeshDraw, Rect, Renderer};
 use wgpu::*;
 #[test]
 fn real_gpu() {
@@ -631,4 +631,262 @@ fn readback_retires_in_flight_sources_without_present() {
         assert_eq!(out, pixel);
         assert!(!r.upload_texture(texture, 0, 0, 1, 1, 4, &pixel));
     }
+}
+
+#[test]
+fn layer_op_top_down_all_modes_and_subrects() {
+    let (device, queue) = test_device().expect("no gpu adapter");
+    let mut r = Renderer::new(&device, &queue);
+
+    // 4x4 top-down target and source textures
+    let dst = r.create_target(4, 4);
+    let src = r.create_target(4, 4);
+    let src2 = r.create_target(4, 4);
+    assert_ne!(dst, 0);
+    assert_ne!(src, 0);
+    assert_ne!(src2, 0);
+
+    // Distinct corners to verify top-down row order (no vertical flip)
+    let mut src_px = [0u8; 4 * 4 * 4];
+    for y in 0..4 {
+        for x in 0..4 {
+            let i = (y * 4 + x) * 4;
+            src_px[i] = 40 + (x as u8) * 50;
+            src_px[i + 1] = 30 + (y as u8) * 60;
+            src_px[i + 2] = 180;
+            src_px[i + 3] = 128;
+        }
+    }
+    assert!(r.upload_target_rect(src, 0, 0, 4, 4, 16, &src_px));
+
+    // Verify top-down readback matches uploaded bytes identically
+    let mut readback = [0u8; 4 * 4 * 4];
+    assert!(r.read_target_top_down(src, &mut readback, 16));
+    assert_eq!(readback, src_px);
+
+    // Sub-rect dirty upload + Copy into inner 2x2 preserving border pixels
+    let border = [10u8, 20, 30, 200];
+    let mut dst_init = [0u8; 4 * 4 * 4];
+    for p in 0..16 {
+        dst_init[p * 4..p * 4 + 4].copy_from_slice(&border);
+    }
+    assert!(r.upload_target_rect(dst, 0, 0, 4, 4, 16, &dst_init));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: 0,
+        dst_rect: [1, 1, 2, 2],
+        src_rect: [2, 1, 2, 2],
+        mode: 0, // Copy
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    // Border untouched
+    assert_eq!(&readback[0..4], &border);
+    assert_eq!(&readback[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4], &border);
+    // Inner (1,1) got src(2,1)
+    assert_eq!(&readback[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 4], &src_px[(1 * 4 + 2) * 4..(1 * 4 + 2) * 4 + 4]);
+    // Inner (2,2) got src(3,2)
+    assert_eq!(&readback[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 4], &src_px[(2 * 4 + 3) * 4..(2 * 4 + 3) * 4 + 4]);
+
+    // Verify self-aliasing (src == dst) copy from (1,1,2,2) -> (0,0,2,2)
+    let saved_inner = readback[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 4].to_vec();
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src: dst,
+        src2: 0,
+        dst_rect: [0, 0, 2, 2],
+        src_rect: [1, 1, 2, 2],
+        mode: 0,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    assert_eq!(&readback[0..4], &saved_inner[..]);
+
+    // Verify upload-ordering hazard: queue Copy from src -> dst, then overwrite src before readback!
+    let px_a = [200u8, 10, 20, 255];
+    let px_b = [10u8, 220, 30, 255];
+    assert!(r.upload_target_rect(src, 0, 0, 1, 1, 4, &px_a));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: 0,
+        dst_rect: [0, 0, 1, 1],
+        src_rect: [0, 0, 1, 1],
+        mode: 0,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    // Immediately overwrite src before dst is read — must auto-flush pending frame first!
+    assert!(r.upload_target_rect(src, 0, 0, 1, 1, 4, &px_b));
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    assert_eq!(&readback[0..4], &px_a, "upload hazard: dst saw overwritten src");
+
+    // Verify blend modes on 1x1 pixel against exact reference
+    let d_px = [80u8, 120, 200, 180];
+    let s_px = [200u8, 60, 100, 128];
+    let s2_px = [40u8, 220, 50, 200];
+    let fill = [240u8, 30, 150, 90];
+    let opa = 0.5f32;
+    let d = d_px.map(|v| v as f32 / 255.0);
+    let s = s_px.map(|v| v as f32 / 255.0);
+    let s2 = s2_px.map(|v| v as f32 / 255.0);
+    let f = fill.map(|v| v as f32 / 255.0);
+    let sa = s[3] * opa;
+    assert!(r.upload_target_rect(src, 0, 0, 1, 1, 4, &s_px));
+    assert!(r.upload_target_rect(src2, 0, 0, 1, 1, 4, &s2_px));
+
+    let approx = |got: [u8; 4], exp: [f32; 4], label: &str| {
+        for ch in 0..4 {
+            let e = (exp[ch].clamp(0.0, 1.0) * 255.0).round() as i32;
+            assert!(
+                (got[ch] as i32 - e).abs() <= 2,
+                "{label} ch {ch}: got {} expected {e} (got={got:?})",
+                got[ch]
+            );
+        }
+    };
+
+    let cases: &[(u32, [f32; 4], &str)] = &[
+        (0, s, "Copy"),
+        (1, [s[0], s[1], s[2], 1.0], "CopyOpaqueImage"),
+        (2, [s[0], s[1], s[2], d[3]], "CopyColor"),
+        (3, [d[0], d[1], d[2], s[3]], "CopyMask"),
+        (4, f, "FillARGB"),
+        (5, [f[0], f[1], f[2], d[3]], "FillColor"),
+        (6, [d[0], d[1], d[2], f[3]], "FillMask"),
+        (7, [d[0], d[1], d[2], d[3] * (1.0 - opa)], "RemoveConstOpacity"),
+        (8, [d[0] + (s[0] - d[0]) * sa, d[1] + (s[1] - d[1]) * sa, d[2] + (s[2] - d[2]) * sa, d[3]], "AlphaBlend"),
+        (10, [d[0] + (f[0] - d[0]) * opa, d[1] + (f[1] - d[1]) * opa, d[2] + (f[2] - d[2]) * opa, d[3]], "ConstColorAlphaBlend"),
+        (11, [d[0] + (s[0] - d[0]) * opa, d[1] + (s[1] - d[1]) * opa, d[2] + (s[2] - d[2]) * opa, d[3]], "ConstAlphaBlend_HDA"),
+        (12, [s[0] + (s2[0] - s[0]) * opa, s[1] + (s2[1] - s[1]) * opa, s[2] + (s2[2] - s[2]) * opa, 0.0], "ConstAlphaBlend_SD"),
+        (13, [(d[0] + s[0] * opa).min(1.0), (d[1] + s[1] * opa).min(1.0), (d[2] + s[2] * opa).min(1.0), d[3]], "AddBlend"),
+        (14, [d[0] + ((d[0] + s[0]).min(1.0) - d[0]) * sa, d[1] + ((d[1] + s[1]).min(1.0) - d[1]) * sa, d[2] + ((d[2] + s[2]).min(1.0) - d[2]) * sa, d[3]], "PsAddBlend"),
+        (16, [d[0] + (s[0] - d[0]) * opa, d[1] + (s[1] - d[1]) * opa, d[2] + (s[2] - d[2]) * opa, 0.0], "ConstAlphaBlend"),
+        (17, [(s[0] * sa + d[0] * (1.0 - sa)).min(1.0), (s[1] * sa + d[1] * (1.0 - sa)).min(1.0), (s[2] * sa + d[2] * (1.0 - sa)).min(1.0), sa + d[3] * (1.0 - sa)], "AlphaBlend_a"),
+        (19, [(s[0] + d[0] * (1.0 - opa)).min(1.0), (s[1] + d[1] * (1.0 - opa)).min(1.0), (s[2] + d[2] * (1.0 - opa)).min(1.0), opa + d[3] * (1.0 - opa)], "ConstAlphaBlend_a"),
+        (20, {
+            let oa = sa + d[3] * (1.0 - sa);
+            [(s[0] * sa + d[0] * d[3] * (1.0 - sa)) / oa, (s[1] * sa + d[1] * d[3] * (1.0 - sa)) / oa, (s[2] * sa + d[2] * d[3] * (1.0 - sa)) / oa, oa]
+        }, "AlphaBlend_d"),
+        (21, {
+            let oa = opa + d[3] * (1.0 - opa);
+            [(s[0] * opa + d[0] * d[3] * (1.0 - opa)) / oa, (s[1] * opa + d[1] * d[3] * (1.0 - opa)) / oa, (s[2] * opa + d[2] * d[3] * (1.0 - opa)) / oa, oa]
+        }, "ConstAlphaBlend_d"),
+        (23, [(d[0] - (1.0 - s[0]) * opa).max(0.0), (d[1] - (1.0 - s[1]) * opa).max(0.0), (d[2] - (1.0 - s[2]) * opa).max(0.0), d[3]], "SubBlend"),
+        (30, [d[0] + (d[0].min(s[0]) - d[0]) * opa, d[1] + (d[1].min(s[1]) - d[1]) * opa, d[2] + (d[2].min(s[2]) - d[2]) * opa, d[3]], "DarkenBlend"),
+        (32, [d[0] + (d[0].max(s[0]) - d[0]) * opa, d[1] + (d[1].max(s[1]) - d[1]) * opa, d[2] + (d[2].max(s[2]) - d[2]) * opa, d[3]], "LightenBlend"),
+        (38, [d[0] + ((d[0] - s[0]).abs() - d[0]) * sa, d[1] + ((d[1] - s[1]).abs() - d[1]) * sa, d[2] + ((d[2] - s[2]).abs() - d[2]) * sa, d[3]], "PsDiffBlend"),
+        (39, [(d[0] - s[0] * sa).abs(), (d[1] - s[1] * sa).abs(), (d[2] - s[2] * sa).abs(), d[3]], "PsDiff5Blend"),
+        (40, [d[0] * (1.0 - opa + opa * s[0]), d[1] * (1.0 - opa + opa * s[1]), d[2] * (1.0 - opa + opa * s[2]), d[3]], "MulBlend"),
+        (42, [d[0] + (s[0] * opa) * (1.0 - d[0]), d[1] + (s[1] * opa) * (1.0 - d[1]), d[2] + (s[2] * opa) * (1.0 - d[2]), d[3]], "ScreenBlend"),
+    ];
+
+    for &(mode, exp, name) in cases {
+        assert!(r.upload_target_rect(dst, 0, 0, 1, 1, 4, &d_px));
+        let needs_src = !matches!(mode, 4 | 5 | 6 | 7 | 10 | 15 | 22);
+        let needs_src2 = matches!(mode, 12 | 28 | 29);
+        assert!(
+            r.layer_op(&LayerOp {
+                dst,
+                src: if needs_src { src } else { 0 },
+                src2: if needs_src2 { src2 } else { 0 },
+                dst_rect: [0, 0, 1, 1],
+                src_rect: [0, 0, 1, 1],
+                mode,
+                flags: 0,
+                opacity: opa,
+                fill_color: f,
+            }),
+            "layer_op failed for {name}"
+        );
+        assert!(r.read_target_top_down(dst, &mut readback, 16));
+        approx([readback[0], readback[1], readback[2], readback[3]], exp, name);
+    }
+
+    // Verify 100 batched fast-path alpha blends execute cleanly in one submit
+    assert!(r.upload_target_rect(dst, 0, 0, 4, 4, 16, &dst_init));
+    for _ in 0..100 {
+        assert!(r.layer_op(&LayerOp {
+            dst,
+            src,
+            src2: 0,
+            dst_rect: [0, 0, 4, 4],
+            src_rect: [0, 0, 4, 4],
+            mode: 8,
+            flags: 0,
+            opacity: 0.25,
+            fill_color: [0.0; 4],
+        }));
+    }
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    assert_eq!(readback[3], border[3], "AlphaBlend must preserve dst alpha");
+
+    // Verify stretch (2x2 -> 4x4) nearest & linear plus invalid bounds rejection
+    let small = r.create_target(2, 2);
+    let small_px: [u8; 16] = [
+        255, 0, 0, 255, 0, 255, 0, 255, // top row: R, G
+        0, 0, 255, 255, 255, 255, 0, 255, // bottom row: B, Y
+    ];
+    assert!(r.upload_target_rect(small, 0, 0, 2, 2, 8, &small_px));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src: small,
+        src2: 0,
+        dst_rect: [0, 0, 4, 4],
+        src_rect: [0, 0, 2, 2],
+        mode: 0,
+        flags: 0, // nearest
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    assert_eq!(&readback[0..4], &[255, 0, 0, 255]);
+    assert_eq!(&readback[4..8], &[255, 0, 0, 255]);
+    assert_eq!(&readback[8..12], &[0, 255, 0, 255]);
+    assert_eq!(&readback[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4], &[255, 255, 0, 255]);
+
+    // Linear stretch produces smooth intermediate values between R and G
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src: small,
+        src2: 0,
+        dst_rect: [0, 0, 4, 4],
+        src_rect: [0, 0, 2, 2],
+        mode: 0,
+        flags: 1, // linear
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    assert!(r.read_target_top_down(dst, &mut readback, 16));
+    assert!(readback[4] > 0 && readback[4] < 255 && readback[5] > 0 && readback[5] < 255);
+
+    // Out-of-bounds dst_rect / unknown mode must be rejected cleanly
+    assert!(!r.layer_op(&LayerOp {
+        dst,
+        src: small,
+        src2: 0,
+        dst_rect: [2, 2, 3, 3],
+        src_rect: [0, 0, 2, 2],
+        mode: 0,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    assert!(!r.layer_op(&LayerOp {
+        dst,
+        src: small,
+        src2: 0,
+        dst_rect: [0, 0, 2, 2],
+        src_rect: [0, 0, 2, 2],
+        mode: 999,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
 }

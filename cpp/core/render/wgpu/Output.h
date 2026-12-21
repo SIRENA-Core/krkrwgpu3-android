@@ -15,6 +15,8 @@ const char* LastError();
 bool HasDisplayedSurface();
 void Close();
 uint64_t Generation();
+bool IsReady();
+uint64_t PresenterEpoch();
 void Queue(uint64_t resource, const float rect[4], uint32_t blend);
 void Failed();
 int Present(uint64_t generation);
@@ -37,7 +39,16 @@ bool TargetUpload(uint64_t target,
                   uint32_t pitch,
                   const uint8_t* data,
                   size_t length);
+bool TargetUploadRect(uint64_t target,
+                      uint32_t x,
+                      uint32_t y,
+                      uint32_t width,
+                      uint32_t height,
+                      uint32_t pitch,
+                      const uint8_t* data,
+                      size_t length);
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
+bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
 void TargetDestroy(uint64_t target);
 bool TargetClear(uint64_t target, uint32_t rgba);
 bool DrawMesh(const KrMeshCmd& cmd,
@@ -45,4 +56,5 @@ bool DrawMesh(const KrMeshCmd& cmd,
               uint32_t vertexCount,
               const uint16_t* indices,
               uint32_t indexCount);
+bool LayerOp(const KrLayerOpCmd& cmd);
 } // namespace krkrwgpu3::wg
