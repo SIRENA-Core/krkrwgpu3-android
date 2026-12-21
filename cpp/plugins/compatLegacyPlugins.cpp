@@ -13,6 +13,7 @@
 #include "LayerBitmap.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -95,6 +96,9 @@ tjs_error setGlyphOctetResult(tTJSVariant *result, tjs_int width,
     return TJS_S_OK;
 }
 
+// msdfrender.dll 的 makeGlyphSDF / makeGlyphMSDF 把预渲染的 SDF / MSDF
+// 图集字形转换为灰度覆盖率：alpha = clamp(128 + (median(R,G,B) - 128) * distanceRange)。
+// 参数为 (distanceRange, left, top, width, height)，源为图层主图像对应区域。
 tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
                                                 tjs_int numparams,
                                                 tTJSVariant **param,
@@ -116,6 +120,12 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
     const tjs_int image_height = static_cast<tjs_int>(image->GetHeight());
     if(image_width <= 0 || image_height <= 0)
         return TJS_S_OK;
+
+    double distance_range = 1.0;
+    if(param[0] && param[0]->Type() != tvtVoid)
+        distance_range = param[0]->AsReal();
+    const int64_t scale =
+        static_cast<int64_t>(distance_range * 65536.0);
 
     tjs_int left = compatVariantInt(param, numparams, 1, 0);
     tjs_int top = compatVariantInt(param, numparams, 2, 0);
@@ -142,16 +152,22 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
             continue;
         row += left;
         for(tjs_int x = 0; x < width; ++x) {
-            tjs_uint8 alpha =
-                static_cast<tjs_uint8>((row[x] >> 24) & 0xff);
-            if(alpha == 0) {
-                const tjs_uint32 pixel = row[x];
-                alpha = static_cast<tjs_uint8>(
-                    std::max({pixel & 0xff, (pixel >> 8) & 0xff,
-                              (pixel >> 16) & 0xff}));
-            }
+            const tjs_uint32 pixel = row[x];
+            // 内部 32 位像素低三字节为 RGB；灰度 SDF 与 MSDF 都取三通道中值。
+            const tjs_int r = static_cast<tjs_int>(pixel & 0xff);
+            const tjs_int g = static_cast<tjs_int>((pixel >> 8) & 0xff);
+            const tjs_int b = static_cast<tjs_int>((pixel >> 16) & 0xff);
+            const tjs_int lo = std::min(r, g);
+            const tjs_int hi = std::max(r, g);
+            const tjs_int src = std::max(lo, std::min(hi, b));
+            int64_t value =
+                static_cast<int64_t>(src) * scale + (65536 - scale) * 128;
+            if(value < 0)
+                value = 0;
+            else if(value > 0xffffff)
+                value = 0xffffff;
             glyph[static_cast<size_t>(y) * static_cast<size_t>(width) +
-                  static_cast<size_t>(x)] = alpha;
+                  static_cast<size_t>(x)] = static_cast<tjs_uint8>(value >> 16);
         }
     }
 
