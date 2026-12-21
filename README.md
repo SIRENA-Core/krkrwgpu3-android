@@ -103,6 +103,6 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 - 许可证：本仓库采用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。Kirikiri Z/TJS2 上游版权与许可声明见 [LICENSE-KIRIKIRI-Z](LICENSE-KIRIKIRI-Z)，Cubism Core 见 [third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md)，mdkparser 见 [cpp/plugins/mdkparser/LICENSE.md](cpp/plugins/mdkparser/LICENSE.md)，其余依赖按其锁定版本元数据中的许可分发。
 
 ## 致谢
-- [krkrwgpu3](https://github.com/krkrwgpu3/krkrwgpu3)：项目基础
+- [krkrsdl3](https://github.com/krkrsdl3/krkrsdl3)：项目基础
 - [kirikiroid2-web](https://github.com/fenghengzhi/kirikiroid2-web)：参考部分缺失的插件重新实现，移植其Emote插件
 - [AetherKrkr](https://github.com/AetherKiri/AetherKrkr): 参考部分缺失的插件重新实现
