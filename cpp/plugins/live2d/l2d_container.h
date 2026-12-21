@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 struct Live2DContainer
 {
@@ -89,4 +89,4 @@ struct Live2DContainer
     // 便捷：容器内查找模型/纹理/运动文件
     const std::vector<uint8_t>* FindMoc3() const;
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

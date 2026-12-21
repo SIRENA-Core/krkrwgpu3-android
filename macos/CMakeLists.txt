@@ -21,7 +21,7 @@ file(MAKE_DIRECTORY ${MACOS_GEN_DIR})
 
 # Exclude the proprietary Live2D/Cubism plugin on macOS (no licensed arm64
 # Cubism Core static library is committed; see S9 record).
-set(MACOS_PLUGINS_SRC ${KRKRSDL_PLUGINS_SRC})
+set(MACOS_PLUGINS_SRC ${KRKRWGPU3_PLUGINS_SRC})
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "krkrlive2d\\.cpp$")
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "krkrgles\\.cpp$")
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "live2d/.*\\.cpp$")
@@ -29,7 +29,7 @@ list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "live2d/.*\\.cpp$")
 # only and has no Boost, so it is compiled in the Android C/D builds (vcpkg).
 list(FILTER MACOS_PLUGINS_SRC EXCLUDE REGEX "psdfile/.*\\.cpp$")
 
-set(MACOS_CORE_SRC ${KRKRSDL_CORE_SRC} ${KRKRSDL_CORE_FFMPEG_SRC})
+set(MACOS_CORE_SRC ${KRKRWGPU3_CORE_SRC} ${KRKRWGPU3_CORE_FFMPEG_SRC})
 
 # The application entry point is kept out of the shared object library so the
 # host plugin tests can reuse every core/plugin/TJS2 object without colliding
@@ -51,10 +51,10 @@ set(MACOS_ENVIRON_SRC
     ${MACOS_SOURCE_DIR}/macos_platform.mm
     ${MACOS_SOURCE_DIR}/macos_entry.cpp)
 
-add_library(krkrsdl3_macos_core OBJECT
+add_library(krkrwgpu3_macos_core OBJECT
     ${MACOS_CORE_SRC}
     ${MACOS_PLUGINS_SRC}
-    ${KRKRSDL_TJS2_SRC}
+    ${KRKRWGPU3_TJS2_SRC}
     ${MACOS_ENVIRON_SRC})
 
 # The native AppKit/CoreAudio platform layer owns Objective-C objects; compile
@@ -87,24 +87,24 @@ set(MACOS_INCLUDE_DIRS
     /opt/homebrew/include/plutovg)
 
 set(MACOS_COMPILE_DEFINITIONS
-    _KRKRSDL3_LIB=1
+    _KRKRWGPU3_LIB=1
     KR_ENABLE_WGPU=1
     KR_WGPU_GPU_MESH=1
     KR_ENABLE_RUST=1
     KR_RUST_SCHEDULER=1
-    _KRKRSDL3_USE_FFMPEG=1)
+    _KRKRWGPU3_USE_FFMPEG=1)
 
-target_include_directories(krkrsdl3_macos_core PRIVATE ${MACOS_INCLUDE_DIRS})
-target_compile_definitions(krkrsdl3_macos_core PRIVATE ${MACOS_COMPILE_DEFINITIONS})
+target_include_directories(krkrwgpu3_macos_core PRIVATE ${MACOS_INCLUDE_DIRS})
+target_compile_definitions(krkrwgpu3_macos_core PRIVATE ${MACOS_COMPILE_DEFINITIONS})
 
-add_executable(krkrsdl3_macos
-    $<TARGET_OBJECTS:krkrsdl3_macos_core>
+add_executable(krkrwgpu3_macos
+    $<TARGET_OBJECTS:krkrwgpu3_macos_core>
     ${MACOS_MAIN_SRC})
 
 # macos_main.cpp is compiled directly by the executable; give it the same
 # header search paths and feature definitions as the object library.
-target_include_directories(krkrsdl3_macos PRIVATE ${MACOS_INCLUDE_DIRS})
-target_compile_definitions(krkrsdl3_macos PRIVATE ${MACOS_COMPILE_DEFINITIONS})
+target_include_directories(krkrwgpu3_macos PRIVATE ${MACOS_INCLUDE_DIRS})
+target_compile_definitions(krkrwgpu3_macos PRIVATE ${MACOS_COMPILE_DEFINITIONS})
 
 # Build the Rust runtime+presenter staticlib for macOS arm64.
 set(MAC_PRESENTER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter)
@@ -132,7 +132,7 @@ add_custom_command(OUTPUT ${MAC_PRESENTER_LIB}
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/clock.rs
     VERBATIM)
 add_custom_target(mac_presenter_build DEPENDS ${MAC_PRESENTER_LIB})
-add_dependencies(krkrsdl3_macos mac_presenter_build)
+add_dependencies(krkrwgpu3_macos mac_presenter_build)
 
 find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
 find_library(METAL_FRAMEWORK Metal REQUIRED)
@@ -165,9 +165,9 @@ set(MACOS_LINK_LIBRARIES
     ${IOKIT_FRAMEWORK}
     iconv)
 
-target_link_libraries(krkrsdl3_macos PRIVATE ${MACOS_LINK_LIBRARIES})
-target_link_directories(krkrsdl3_macos PRIVATE /opt/homebrew/lib)
-target_link_options(krkrsdl3_macos PRIVATE
+target_link_libraries(krkrwgpu3_macos PRIVATE ${MACOS_LINK_LIBRARIES})
+target_link_directories(krkrwgpu3_macos PRIVATE /opt/homebrew/lib)
+target_link_options(krkrwgpu3_macos PRIVATE
     -Wl,-rpath,/opt/homebrew/lib
     -Wl,-rpath,@executable_path/../lib)
 

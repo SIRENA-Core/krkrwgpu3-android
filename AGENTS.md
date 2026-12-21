@@ -1,6 +1,6 @@
-# krsdl3-android 开发规范
+# krkrwgpu3-android 开发规范
 
-本文件适用于整个仓库。项目专为 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 维护 Android 版 krkrsdl3 内核。仓库名为 `krsdl3-android`，CMake 目标和运行库名分别为 `krkrsdl3`、`libkrkrsdl3.so`，修改脚本时注意拼写。
+本文件适用于整个仓库。项目专为 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 维护 Android 版 krkrwgpu3 内核。仓库名为 `krkrwgpu3-android`，CMake 目标和运行库名分别为 `krkrwgpu3`、`libkrkrwgpu3.so`，修改脚本时注意拼写。
 
 ## 开始工作
 
@@ -11,7 +11,7 @@
 ## 仓库边界
 
 - 本仓库维护引擎、平台适配、内置插件、SDK 宿主和运行资源。游戏库、权限申请、存档位置策略、启动界面、独立进程和画质滤镜由 TYN 维护。不要引入对 TYN 应用类的依赖。
-- 交付路线：Android 首选 C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，唯一运行库 `libkrkrsdl3.so`，Rust 会话/调度 + wgpu 默认 + 软件回退）。当前 JNI 绑定 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.*`；TYN 已使用该原生单库宿主，并通过 `gradle/krkrsdl3.properties` 锁定发布标签与 SHA-256。修改 TYN 版本锁或跨仓宿主/打包仍需任务授权；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。旧 A/B 双库（`libkrkrsdl3.so` + `libSDL3.so`）仅供本地兼容回归与历史 `tyn-arm64-*` Release，CI/CD 已停止分发双库；D 组（`KR_ENABLE_WGPU=OFF`）仅独立验证，不进入发布目录。原生 C/D 不编译或链接 SDL、glad、EGL/GLESv3，运行时仅选择 `wgpu`/`software`；OpenGL ES/EGL/glad 只保留给 legacy A/B。**仅更新运行库不会同步 SDK 的 Java 代码或资源。** 改动 `android/sdk/java/`、`android/native/java/`、`Res/` 或 JNI 契约时，逐项列出宿主和资源所需的配套改动。未经任务授权，不跨仓修改或发布。
+- 交付路线：Android 首选 C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，唯一运行库 `libkrkrwgpu3.so`，Rust 会话/调度 + wgpu 默认 + 软件回退）。当前 JNI 绑定 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.*`；TYN 已使用该原生单库宿主，并通过 `gradle/krkrwgpu3.properties` 锁定发布标签与 SHA-256。修改 TYN 版本锁或跨仓宿主/打包仍需任务授权；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。旧 A/B 双库（`libkrkrwgpu3.so` + `libSDL3.so`）仅供本地兼容回归与历史 `tyn-arm64-*` Release，CI/CD 已停止分发双库；D 组（`KR_ENABLE_WGPU=OFF`）仅独立验证，不进入发布目录。原生 C/D 不编译或链接 SDL、glad、EGL/GLESv3，运行时仅选择 `wgpu`/`software`；OpenGL ES/EGL/glad 只保留给 legacy A/B。**仅更新运行库不会同步 SDK 的 Java 代码或资源。** 改动 `android/sdk/java/`、`android/native/java/`、`Res/` 或 JNI 契约时，逐项列出宿主和资源所需的配套改动。未经任务授权，不跨仓修改或发布。
 - 原生单库宿主入口在 `tests/nativehost/host/`、`android/native/java/` 与 `cpp/environ/android/native/`；legacy A/B SDK 入口在 `android/sdk/`。根 `CMakeLists.txt` 选择 Android 工具链和依赖，`cpp/cmake_main.txt` 汇总四个子目录的源文件并链接共享库。新增编译单元要更新对应子目录的 `CMakeLists.txt`，同时检查条件编译和链接依赖。
 - **legacy A/B 已冻结（2026-12-19）**：`android/sdk/`、`cpp/environ/sdl3/`、`cpp/environ/android/android_core.cpp`、`android_host_ui.*`、`android_video.cpp`、`cpp/core/render/vulkan/`、`tests/session/host/`、`tests/render/tyn/`、`script/package-tyn.sh`、`vcpkg/ports/sdl3/` 只做旧 A/B 本地回归与兼容修复，不扩展新功能、不接入 CI；不得把它们作为当前 C/D 主路线入口。`KR_RUST_LOOP`、`KR_ENABLE_VULKAN`、`USE_FFMPEG=OFF`（含 `android_video.cpp`）是冻结/未验证路径，不纳入当前验收，也不宣称支持。
 
@@ -20,7 +20,7 @@
 | 场景 | 优先阅读 | 检查重点 |
 | --- | --- | --- |
 | Android 原生单库启动、输入框、菜单 | `cpp/environ/android/native/`、`cpp/environ/common/HostUi*`、`android/native/java/`、`tests/nativehost/host/` | JNI 签名、平台泵、请求编号、Surface/输出代际与宿主生命周期 |
-| 旧 A/B 启动、输入框、菜单（legacy） | `android/sdk/java/org/tvp/krkrsdl3/`、`cpp/environ/android/android_core.cpp` | 参数、AssetManager、JNI 签名和结果回传 |
+| 旧 A/B 启动、输入框、菜单（legacy） | `android/sdk/java/org/tvp/krkrwgpu3/`、`cpp/environ/android/android_core.cpp` | 参数、AssetManager、JNI 签名和结果回传 |
 | SDL 窗口、触摸、逐帧运行、退出（legacy A/B） | `cpp/environ/sdl3/sdl3_entry.cpp` | `SDL_AppInit`、`SDL_AppEvent`、`SDL_AppIterate`、`SDL_AppQuit` |
 | 启动路径、参数和渲染选择 | `cpp/core/utils/TVPSettings.cpp` | 项目目录、归档、启动脚本和存档路径 |
 | 引擎初始化、事件调度 | `cpp/core/main/TVPApplication.cpp`、`TVPSystem.cpp`、`TVPEvent.cpp` | 初始化顺序、异步任务、退出清理 |
@@ -77,8 +77,8 @@ git diff --check
 ## 发布与交付
 
 1. 原生单库发布前用 [script/package-native.sh](script/package-native.sh) 打包 C 组，并用 `script/check-native.py --build ... --dist ... --map ... --apk ... --expect-wgpu on` 及负向自测 `script/test-native-guards.sh` 校验配置、vcpkg 无 SDL、编译/链接输入、ELF 架构/对齐/Build ID/NEEDED/动态符号、dist 白名单与 SHA-256；`--dist-only` 可在没有构建目录时复核下载产物。记录源码提交、工具链、构建参数和产物来源。旧 A/B 兼容包继续用 `script/package-tyn.sh`，不得与单库混装。
-2. CI/CD 只使用 `.github/workflows/native-runtime.yml` 手动触发：默认 `publish=false` 仅验证 C/D（D 组只验证不上传、不进发布目录）；仅当 `publish=true`、`main` 分支、全部验证通过、`environment: release` 且获得明确任务授权后，才以新标签 `native-arm64-<sha7>-<run>` 发布 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三项白名单资产。不得在未授权时触发发布、修改历史 Release 或补发双库。
-3. TYN 版本锁更新：发布成功后同步 TYN `gradle/krkrsdl3.properties` 的 `release` 标签与 `libkrkrsdl3.so` SHA-256，并用 `./gradlew fetchKrkrsdl3Runtime` 校验下载；构建 APK 后用 `tools/check-krkrsdl3-runtime.py` 检查库字节与 JNI 名称。当前单库 JNI 绑定 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.*`；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。跨仓修改须有明确任务授权，历史 Release 不得覆盖。
+2. CI/CD 只使用 `.github/workflows/native-runtime.yml` 手动触发：默认 `publish=false` 仅验证 C/D（D 组只验证不上传、不进发布目录）；仅当 `publish=true`、`main` 分支、全部验证通过、`environment: release` 且获得明确任务授权后，才以新标签 `native-arm64-<sha7>-<run>` 发布 `libkrkrwgpu3.so`、`SHA256SUMS`、`runtime.md` 三项白名单资产。不得在未授权时触发发布、修改历史 Release 或补发双库。
+3. TYN 版本锁更新：发布成功后同步 TYN `gradle/krkrwgpu3.properties` 的 `release` 标签与 `libkrkrwgpu3.so` SHA-256，并用 `./gradlew fetchKrkrWgpu3Runtime` 校验下载；构建 APK 后用 `tools/check-krkrwgpu3-runtime.py` 检查库字节与 JNI 名称。当前单库 JNI 绑定 `org.tvp.nativehost.NativeEngineActivity` 与 `org.tvp.wgpu.*`；详见 [原生宿主交接清单](docs/原生宿主交接清单.md) 与 [README](README.md)。跨仓修改须有明确任务授权，历史 Release 不得覆盖。
 
 ## 代码与提交
 

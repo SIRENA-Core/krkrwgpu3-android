@@ -6,19 +6,19 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/core/CMakeLists.txt)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/CMakeLists.txt)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/plugins/CMakeLists.txt)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cpp/tjs2/CMakeLists.txt)
-set(KRKRSDL_SRC
-    ${KRKRSDL_CORE_SRC}
-    ${KRKRSDL_ENVIRON_SRC}
-    ${KRKRSDL_PLUGINS_SRC}
-	${KRKRSDL_TJS2_SRC}
+set(KRKRWGPU3_SRC
+    ${KRKRWGPU3_CORE_SRC}
+    ${KRKRWGPU3_ENVIRON_SRC}
+    ${KRKRWGPU3_PLUGINS_SRC}
+	${KRKRWGPU3_TJS2_SRC}
     )
 
 if(USE_FFMPEG)
-    list(APPEND KRKRSDL_SRC ${KRKRSDL_CORE_FFMPEG_SRC})
-    add_definitions(-D_KRKRSDL3_USE_FFMPEG=1)
+    list(APPEND KRKRWGPU3_SRC ${KRKRWGPU3_CORE_FFMPEG_SRC})
+    add_definitions(-D_KRKRWGPU3_USE_FFMPEG=1)
 endif()
 if(USE_SDL3 AND NOT KR_NATIVE_HOST_ACTIVE)
-    add_definitions(-D_KRKRSDL3_USE_SDL3=1)
+    add_definitions(-D_KRKRWGPU3_USE_SDL3=1)
 endif()
 
 #
@@ -26,24 +26,24 @@ endif()
 #
 
 # Android builds a shared library loaded by the Java launcher.
-add_library(${PROJECT_NAME} SHARED ${KRKRSDL_SRC})
+add_library(${PROJECT_NAME} SHARED ${KRKRWGPU3_SRC})
 
 # 依赖头
 target_include_directories(${PROJECT_NAME} PUBLIC
-    ${KRKRSDL_CORE_PATH}/archive
-	${KRKRSDL_CORE_PATH}/main
-	${KRKRSDL_CORE_PATH}/media/font
-	${KRKRSDL_CORE_PATH}/media/image
-	${KRKRSDL_CORE_PATH}/media/movie
-	${KRKRSDL_CORE_PATH}/media/sound
-	${KRKRSDL_CORE_PATH}/msg
-	${KRKRSDL_CORE_PATH}/render
-    ${KRKRSDL_CORE_PATH}/script
-	${KRKRSDL_CORE_PATH}/utils
-    ${KRKRSDL_CORE_PATH}/utils/math
-	${KRKRSDL_ENVIRON_PATH}
-	${KRKRSDL_PLUGINS_PATH}
-	${KRKRSDL_TJS2_PATH}
+    ${KRKRWGPU3_CORE_PATH}/archive
+	${KRKRWGPU3_CORE_PATH}/main
+	${KRKRWGPU3_CORE_PATH}/media/font
+	${KRKRWGPU3_CORE_PATH}/media/image
+	${KRKRWGPU3_CORE_PATH}/media/movie
+	${KRKRWGPU3_CORE_PATH}/media/sound
+	${KRKRWGPU3_CORE_PATH}/msg
+	${KRKRWGPU3_CORE_PATH}/render
+    ${KRKRWGPU3_CORE_PATH}/script
+	${KRKRWGPU3_CORE_PATH}/utils
+    ${KRKRWGPU3_CORE_PATH}/utils/math
+	${KRKRWGPU3_ENVIRON_PATH}
+	${KRKRWGPU3_PLUGINS_PATH}
+	${KRKRWGPU3_TJS2_PATH}
 )
 
 # 依赖库

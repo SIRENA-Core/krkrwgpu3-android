@@ -34,5 +34,5 @@ execute_process(
 if(NOT EXISTS "${kr_builtins}")
     message(FATAL_ERROR "NDK compiler builtins not found: ${kr_builtins}")
 endif()
-target_link_libraries(krkrsdl3 PRIVATE m "${kr_builtins}" kr_runtime)
-target_link_options(krkrsdl3 PRIVATE "-Wl,--exclude-libs,libkr_runtime.a")
+target_link_libraries(krkrwgpu3 PRIVATE m "${kr_builtins}" kr_runtime)
+target_link_options(krkrwgpu3 PRIVATE "-Wl,--exclude-libs,libkr_runtime.a")

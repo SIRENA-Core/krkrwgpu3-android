@@ -1,4 +1,4 @@
-import org.tvp.krkrsdl3.RendererArgs;
+import org.tvp.krkrwgpu3.RendererArgs;
 
 import java.util.ArrayList;
 import java.util.Arrays;

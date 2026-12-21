@@ -3,7 +3,7 @@
 > 状态：待实施
 > 制定日期：2026-12-19
 > 参照仓库：`/Volumes/HUAWEI-M2LITE/app/kirikiroid2-web`（下称 krkr2-web，Kirikiroid2 1.3.9 四参考二进制复原）
-> 目标仓库：`krsdl3-android`（下称本项目）
+> 目标仓库：`krkrwgpu3-android`（下称本项目）
 > 决策：Emote 采用 A 方案（全量替换为 krkr2-web 的 motionplayer 实现）；其余按推荐优先级实施。
 
 ## 1. 背景
@@ -26,7 +26,7 @@
 ### 2.2 硬约束
 
 - 遵循仓库 AGENTS.md 的交付路线与约束：
-  - C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，Android arm64-v8a，`libkrkrsdl3.so`，Rust 会话 + wgpu 默认 + 软件回退）为发布对象；D 组 `KR_ENABLE_WGPU=OFF` 仅独立验证；旧 A/B 双库已冻结（commit `485c965`），单库 C/D 已移除 GL/EGL 依赖（commit `bccf65b`），不再设 GL 回归门禁；macOS Metal 宿主为第二平台（仅 wgpu Metal，见 `macos/README.md`）。
+  - C 组原生单库（`KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`，Android arm64-v8a，`libkrkrwgpu3.so`，Rust 会话 + wgpu 默认 + 软件回退）为发布对象；D 组 `KR_ENABLE_WGPU=OFF` 仅独立验证；旧 A/B 双库已冻结（commit `485c965`），单库 C/D 已移除 GL/EGL 依赖（commit `bccf65b`），不再设 GL 回归门禁；macOS Metal 宿主为第二平台（仅 wgpu Metal，见 `macos/README.md`）。
   - 不引入对 TYN 应用类的依赖。
   - 保持脚本可见的类名、方法、默认参数、返回类型及对象引用计数行为；修改 Emote 时核对 `Res/D3DEmote.tjs`。
   - 插件随内核编译；模块名经 `ncbAutoRegister::LoadModule` 小写归一（`PSBFile.dll` 与 `psbfile.dll` 等价，`motionplayer.dll` / `emoteplayer.dll` 同理）。
@@ -141,13 +141,13 @@
 
 现状差异：
 - krkr2-web `motionplayer` 渲染栈：`MotionRenderBackend.cpp` 走 `TVPGetRenderManager("opengl")` + 直接 GLES2 调用（`glEnable(GL_STENCIL_TEST)` / `glStencilMask` / `glStencilFunc` / `glStencilOp` / `glClear` 等）；`PlayerRenderTargets.cpp` 走 `SetRenderTarget` / `OperateRect` / `OperateTriangles`；`MotionLayerExtensions.cpp` 走 `TVPGetRenderManager()`；`D3DAdaptor` 走 `iTVPTexture2D` + 软件纹理缓存；`SeparateLayerAdaptor` 走 `tTJSNI_BaseLayer` Layer。
-- 当前项目生产路径：插件统一通过 `krkrsdl3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h`）与 software / wgpu 实现交互（当前 `emoteplayer` / `krkrlive2d` / `DrawDeviceD3D` 均如此；C 组默认 wgpu）。单库 C/D 已移除 GL/EGL 依赖、macOS 宿主仅支持 wgpu Metal，`iTVPRenderManager("opengl")` 不在生产路径上，不能作为渲染后端。
+- 当前项目生产路径：插件统一通过 `krkrwgpu3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h`）与 software / wgpu 实现交互（当前 `emoteplayer` / `krkrlive2d` / `DrawDeviceD3D` 均如此；C 组默认 wgpu）。单库 C/D 已移除 GL/EGL 依赖、macOS 宿主仅支持 wgpu Metal，`iTVPRenderManager("opengl")` 不在生产路径上，不能作为渲染后端。
 
 适配方案（推荐）：
 
 | ID | 任务 | 内容 |
 |---|---|---|
-| 3.2.1 | 保持上层逻辑不动，替换底层后端 | 保留 krkr2-web 的 `PlayerFrameProgress` / PreparedRenderItem / command list / 排序 / 网格求值 / Bezier / 粒子逻辑；把 `MotionRenderBackend.*`、`PlayerRenderTargets.cpp`、`MotionLayerExtensions.cpp` 中底层绘制/目标/遮罩调用改为调用新内部适配层（如 `motion::RenderAdapter`），默认实现委托 `krkrsdl3::TVPGetRenderBackend()`（`CreateTarget` / `SetTarget` / `ClearTarget` / `SetMask` / `SetBlendMode` / `DrawMesh` / `LayerSetBlend` / `LayerDrawRect`） |
+| 3.2.1 | 保持上层逻辑不动，替换底层后端 | 保留 krkr2-web 的 `PlayerFrameProgress` / PreparedRenderItem / command list / 排序 / 网格求值 / Bezier / 粒子逻辑；把 `MotionRenderBackend.*`、`PlayerRenderTargets.cpp`、`MotionLayerExtensions.cpp` 中底层绘制/目标/遮罩调用改为调用新内部适配层（如 `motion::RenderAdapter`），默认实现委托 `krkrwgpu3::TVPGetRenderBackend()`（`CreateTarget` / `SetTarget` / `ClearTarget` / `SetMask` / `SetBlendMode` / `DrawMesh` / `LayerSetBlend` / `LayerDrawRect`） |
 | 3.2.2 | 后端能力补齐 | 识别 `motionplayer` 需要而 `iTVPRenderBackend` 未暴露的能力（stencil ref/mask 读写、alpha test、预乘/混合码扩展、`iTVPTexture2D` ↔ 后端纹理句柄桥接），在 `iTVPRenderBackend` 增加默认实现接口并在 software / wgpu 两实现落地（legacy 渲染器若仍编译则保持默认空实现）；某后端暂不支持时通过能力位让适配层回退到现有 `SetMask` alpha 遮罩路径并记录差异 |
 | 3.2.3 | Layer 输出路径适配 | `SeparateLayerAdaptor`、`PrivateMotionGLL`、`MotionLayerExtensions`、`Player::draw*(Layer)` 对 `tTJSNI_BaseLayer` 的调用（`AffineCopy` / `OperateAffine` / `GetTextureForRender` / 像素缓冲访问）对齐当前 `cpp/core/script/tjsNativeLayer.h` / `cpp/core/render/LayerBitmap.h` 接口；缺失方法以兼容 helper 补齐（参考当前 emoteplayer draw 的 `GetMainImagePixelBufferForWrite()` / `Update()` 路径） |
 | 3.2.4 | 软件纹理/回读闭环 | `D3DAdaptor` 的软件纹理缓存/回读（`copyTargetTextureRows_guess` / `getRenderTexture_guess`）对接当前 `iTVPRenderBackend` 的 `LockTarget` / `GetTargetTexture` / `CreateTexture` 能力；保持 wgpu 下 GPU 驻留、无整帧 CPU 回读 |
@@ -241,7 +241,7 @@
 | `tjsDictionary.h` / `tjsArray.h` | `cpp/tjs2/...` | 同名 |
 | `ncbind.hpp` | `cpp/plugins/ncbind/ncbind.hpp` | 已具备 `NCB_REGISTER_SUBCLASS_DELAY` / `NCB_TYPECONV_BOXING` / `NCB_METHOD_DETAIL` / `NCB_ATTACH_CLASS_WITH_HOOK` / `NCB_GET_INSTANCE_HOOK` / `NCB_SET_CONVERTOR` / `NCB_SUBCLASS` / `NCB_PRE_REGIST_CALLBACK`；`NCB_METHOD_RAW_CALLBACK` 需 3 参 |
 | `<spdlog/spdlog.h>` | `CompatLog.h` → `TVPAddLog` / `TVPDebug.h` | 当前项目不引 spdlog |
-| `GLES2/gl2.h` + `ogl/ogl_common.h` + `TVPGetRenderManager("opengl")` | `krkrsdl3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h`）+ 新增 stencil / alpha-test 能力 | Web 渲染适配（§3.2） |
+| `GLES2/gl2.h` + `ogl/ogl_common.h` + `TVPGetRenderManager("opengl")` | `krkrwgpu3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h`）+ 新增 stencil / alpha-test 能力 | Web 渲染适配（§3.2） |
 | `psbfile/PSBDispatch.h`、`PSBRawFile.h` | Phase 2 移植的 `psbfile/` | 前置依赖 |
 | `tests/unit-tests/plugins/*` | `tests/plugin-tests/`（Phase 6） | 移植适配 |
 

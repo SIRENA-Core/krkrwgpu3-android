@@ -9,7 +9,7 @@
 #include "TVPSystem.h"  // TVPAddLog
 #include "TVPScript.h"  // TVPExecuteExpression
 #include "TVPStorage.h" // TVPCreateStream
-#include "TVPCompositor.h" // krkrsdl3::iTVPRenderBackend / TVPGetRenderBackend
+#include "TVPCompositor.h" // krkrwgpu3::iTVPRenderBackend / TVPGetRenderBackend
 #include "PlatformView.h"  // TVPSprite（窗口贴图，Phase 5 合成目标）
 #include "tjsNativeLayer.h" // tTJSNI_BaseLayer / tTJSNC_Layer（krkrgles 图层桥回填）
 #include "Platform.h"      // TVPGetRoughTickCount
@@ -28,7 +28,7 @@
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #include <android/log.h>
-#define LIVE2D_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-live2d", fmt, ##__VA_ARGS__)
+#define LIVE2D_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-live2d", fmt, ##__VA_ARGS__)
 #else
 #define LIVE2D_LOG(fmt, ...) TVPConsoleLog(fmt, ##__VA_ARGS__)
 #endif
@@ -42,7 +42,7 @@ static int NextLive2DModelId()
     return ++nextId;
 }
 
-static float EvalMotionCurve(const krkrsdl3::Live2DContainer::MotionCurve& curve, float time)
+static float EvalMotionCurve(const krkrwgpu3::Live2DContainer::MotionCurve& curve, float time)
 {
     const std::vector<float>& s = curve.segments;
     if (s.size() < 2)
@@ -113,8 +113,8 @@ static float EvalMotionCurve(const krkrsdl3::Live2DContainer::MotionCurve& curve
     return lastValue;
 }
 
-static void ApplyMotion(krkrsdl3::Live2DModelCore& core,
-                        const krkrsdl3::Live2DContainer::MotionData& motion,
+static void ApplyMotion(krkrwgpu3::Live2DModelCore& core,
+                        const krkrwgpu3::Live2DContainer::MotionData& motion,
                         float time)
 {
     if (motion.duration > 0.0f)
@@ -596,7 +596,7 @@ void DecodeEACBlock(const uint8_t *src, uint8_t alpha[4][4]) {
 }
 
 
-// ---- krkrsdl3 适配接口（像素输出到 RGBA 缓冲）----
+// ---- krkrwgpu3 适配接口（像素输出到 RGBA 缓冲）----
 static void ETC2DecodeBlock(const uint8_t* blk, uint8_t* px, int stridePx)
 {
     uint8_t rgba[4][4][4];
@@ -630,8 +630,8 @@ static bool DecodeKtxMip0(const std::vector<uint8_t>& ktx,
                           int& tw,
                           int& th)
 {
-    krkrsdl3::Live2DContainer::KTXInfo ki;
-    if (!krkrsdl3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
+    krkrwgpu3::Live2DContainer::KTXInfo ki;
+    if (!krkrwgpu3::Live2DContainer::ParseKTX1(ktx.data(), ktx.size(), ki))
         return false;
     tw = (int)ki.pixelWidth;
     th = (int)ki.pixelHeight;
@@ -818,7 +818,7 @@ public:
 };
 
 // Phase 5：每帧把当前 Live2D 合成进窗口画面（定义见文件后部）
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 bool Live2DCompositeToScreen();
 bool Live2DBridgeRecentlyActive();
@@ -836,7 +836,7 @@ public:
     static tjs_error renderCb(tTJSVariant* result, tjs_int, tTJSVariant**, Live2DDevice*)
     {
         // Phase 5：每帧把当前 Live2D 合成进窗口画面（游戏调用 device.render 的时机）
-        krkrsdl3::Live2DCompositeToScreen();
+        krkrwgpu3::Live2DCompositeToScreen();
         SetIntResult(result, 1);
         return TJS_S_OK;
     }
@@ -909,7 +909,7 @@ public:
         }
     };
 
-    static CanvasMap MakeCanvasMap(const krkrsdl3::Live2DModelCore& core, int w, int h)
+    static CanvasMap MakeCanvasMap(const krkrwgpu3::Live2DModelCore& core, int w, int h)
     {
         CanvasMap m;
         m.w = w;
@@ -929,8 +929,8 @@ public:
         return m;
     }
 
-    static bool DrawDrawableMesh(krkrsdl3::iTVPRenderBackend* rb,
-                                 const krkrsdl3::Live2DModelCore& core,
+    static bool DrawDrawableMesh(krkrwgpu3::iTVPRenderBackend* rb,
+                                 const krkrwgpu3::Live2DModelCore& core,
                                  const std::vector<void*>& textures,
                                  int d,
                                  const CanvasMap& cm,
@@ -965,11 +965,11 @@ public:
         }
         const int bm = blendOverride >= 0 ? blendOverride : core.GetDrawableBlendMode(d);
         // Cubism blend mode: 0=Normal 1=Additive 2=Multiplicative → 预乘混合码
-        int gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_NORMAL;
+        int gm = krkrwgpu3::iTVPRenderBackend::MBC_PMA_NORMAL;
         if (bm == 1)
-            gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_ADD;
+            gm = krkrwgpu3::iTVPRenderBackend::MBC_PMA_ADD;
         else if (bm == 2)
-            gm = krkrsdl3::iTVPRenderBackend::MBC_PMA_MUL;
+            gm = krkrwgpu3::iTVPRenderBackend::MBC_PMA_MUL;
         rb->SetBlendMode(gm);
         float mod[4] = {1, 1, 1, 1};
         if (useMultiplyColor)
@@ -983,7 +983,7 @@ public:
     // userdata3.json 标为 "mosaic" 的网格：atlas 里只是纯色占位（本模型 ArtMesh417
     // 为纯绿），真正的马赛克效果要靠像素化着色器实现。这里直接跳过不画，
     // 否则会在阴茎/腹股沟处出现绿色色块。
-    static bool IsMosaicPlaceholder(const Live2DModel* self, const krkrsdl3::Live2DModelCore& core,
+    static bool IsMosaicPlaceholder(const Live2DModel* self, const krkrwgpu3::Live2DModelCore& core,
                                     int d)
     {
         if (!self || self->mosaicDrawables_.empty())
@@ -1000,8 +1000,8 @@ public:
     // 遮罩缓冲（alpha）：清 0 → 画遮罩 drawable（alpha over）。
     // maskTarget 由调用方按帧复用（避免每个 drawable 都建 1920×1080 target）；
     // 完成后把绘制目标切回 drawTarget 并绑定遮罩。
-    static bool BuildDrawableMask(krkrsdl3::iTVPRenderBackend* rb,
-                                  const krkrsdl3::Live2DModelCore& core,
+    static bool BuildDrawableMask(krkrwgpu3::iTVPRenderBackend* rb,
+                                  const krkrwgpu3::Live2DModelCore& core,
                                   const std::vector<void*>& textures,
                                   int d,
                                   void* drawTarget,
@@ -1058,7 +1058,7 @@ public:
         {
             self->core_.Update(); // 先按当前参数重算（opacity/顶点）；缺失则不画
         }
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend();
         if (!rb)
             return;
         const int w = (int)self->core_.GetCanvasWidth();
@@ -1714,7 +1714,7 @@ public:
             CompositeToScreen(self);
             // 这是"当前处于动态 CG 场景"最可靠的信号：只有动态 CG 的绘制分支会
             // 调用 model.render()（合成器据此决定 underlay 叠加与场景合成方式）。
-            krkrsdl3::g_l2dActiveTick = (uint64_t)TVPGetRoughTickCount();
+            krkrwgpu3::g_l2dActiveTick = (uint64_t)TVPGetRoughTickCount();
             static int renderLog = 0;
             if (++renderLog <= 3 || renderLog % 600 == 0)
                 LIVE2D_LOG("Live2DModel.render id=%d (#%d)", self->modelId_, renderLog);
@@ -1802,7 +1802,7 @@ public:
             LIVE2D_LOG("Live2DModel.load id=%d storage=%s bytes=%zu",
                        self->modelId_, storage.AsStdString().c_str(), bytes.size());
             // Phase 2 容器验证：解析 .l2d（zip）并输出内容摘要（Core 接入前即可真机验证）
-            krkrsdl3::Live2DContainer c;
+            krkrwgpu3::Live2DContainer c;
             if (c.Load(bytes.data(), bytes.size()))
             {
                 int moc = 0, ktx = 0, mtn = 0;
@@ -1823,8 +1823,8 @@ public:
                 {
                     if (kv.first.size() >= 4 && kv.first.compare(kv.first.size() - 4, 4, ".ktx") == 0)
                     {
-                        krkrsdl3::Live2DContainer::KTXInfo ki;
-                        if (krkrsdl3::Live2DContainer::ParseKTX1(kv.second.data(), kv.second.size(), ki))
+                        krkrwgpu3::Live2DContainer::KTXInfo ki;
+                        if (krkrwgpu3::Live2DContainer::ParseKTX1(kv.second.data(), kv.second.size(), ki))
                         {
                             LIVE2D_LOG("  ktx %s internalFormat=0x%x %ux%u mips=%u",
                                        kv.first.c_str(), ki.internalFormat, ki.pixelWidth,
@@ -1839,8 +1839,8 @@ public:
                     const std::string& n = kv.first;
                     if (n.size() >= 12 && n.compare(n.size() - 12, 12, ".model3.json") == 0)
                     {
-                        krkrsdl3::Live2DContainer::ModelSetting ms;
-                        if (krkrsdl3::Live2DContainer::ParseModel3Json(
+                        krkrwgpu3::Live2DContainer::ModelSetting ms;
+                        if (krkrwgpu3::Live2DContainer::ParseModel3Json(
                                 (const char*)kv.second.data(), kv.second.size(), ms))
                         {
                             LIVE2D_LOG("  model3 moc=%s textures=%zu motions=%zu",
@@ -1849,7 +1849,7 @@ public:
                             {
                                 const size_t pos = ms.textures[ti].rfind(".png");
                                 const std::string mapped =
-                                    krkrsdl3::Live2DContainer::MapTextureRef(ms.textures[ti], pos);
+                                    krkrwgpu3::Live2DContainer::MapTextureRef(ms.textures[ti], pos);
                                 const bool has = c.Entry(ToLowerAscii(mapped)) != nullptr;
                                 LIVE2D_LOG("    tex[%zu] %s -> %s %s", ti,
                                            ms.textures[ti].c_str(), mapped.c_str(),
@@ -1879,8 +1879,8 @@ public:
                                     const auto* motion = c.Entry(ToLowerAscii(ref));
                                     if (!motion)
                                         continue;
-                                    krkrsdl3::Live2DContainer::MotionData parsed;
-                                    if (krkrsdl3::Live2DContainer::ParseMotion3Json(
+                                    krkrwgpu3::Live2DContainer::MotionData parsed;
+                                    if (krkrwgpu3::Live2DContainer::ParseMotion3Json(
                                             (const char*)motion->data(), motion->size(), parsed))
                                     {
                                         self->motionData_.push_back(std::move(parsed));
@@ -1937,7 +1937,7 @@ public:
                         if (kv.first.size() < el ||
                             kv.first.compare(kv.first.size() - el, el, kCdi3Ext) != 0)
                             continue;
-                        if (krkrsdl3::Live2DContainer::ParseCdi3Json(
+                        if (krkrwgpu3::Live2DContainer::ParseCdi3Json(
                                 (const char*)kv.second.data(), kv.second.size(),
                                 self->displayNames_))
                             LIVE2D_LOG("  cdi3 names: params=%zu parts=%zu",
@@ -1953,8 +1953,8 @@ public:
                         if (kv.first.size() < ul ||
                             kv.first.compare(kv.first.size() - ul, ul, kUserDataExt) != 0)
                             continue;
-                        std::vector<krkrsdl3::Live2DContainer::UserDataEntry> ud;
-                        if (krkrsdl3::Live2DContainer::ParseUserData3Json(
+                        std::vector<krkrwgpu3::Live2DContainer::UserDataEntry> ud;
+                        if (krkrwgpu3::Live2DContainer::ParseUserData3Json(
                                 (const char*)kv.second.data(), kv.second.size(), ud))
                         {
                             for (const auto& e : ud)
@@ -1993,17 +1993,17 @@ public:
 private:
     int modelId_ = 0;
 #if defined(__aarch64__)
-    krkrsdl3::Live2DModelCore core_; // 模型实例（arm64 构建）
+    krkrwgpu3::Live2DModelCore core_; // 模型实例（arm64 构建）
     int updateCount_ = 0;            // progress() 驱动帧计数
     std::vector<std::vector<uint8_t>> ktxTextures_; // model3 纹理顺序的 KTX 原始数据
     // fix8：model3.json 动作分组（分组名 → 文件引用列表）+ 当前播放状态
     std::vector<std::pair<std::string, std::vector<std::string>>> motions_;
     // cdi3.json 的参数/部件显示名（游戏用 Name 而非 moc3 Id 作键）
-    krkrsdl3::Live2DContainer::DisplayNames displayNames_;
+    krkrwgpu3::Live2DContainer::DisplayNames displayNames_;
     // userdata3.json 标记的"马赛克"网格（value == "mosaic"）的 drawable id 集合。
     // 这些网格在 atlas 里只是纯色占位（纯绿），必须跳过不画，否则会看到绿色色块。
     std::vector<std::string> mosaicDrawables_;
-    std::vector<krkrsdl3::Live2DContainer::MotionData> motionData_;
+    std::vector<krkrwgpu3::Live2DContainer::MotionData> motionData_;
     int playingGroup_ = -1; // 当前播放 group 索引（-1=无）
     int playingMotion_ = -1; // 当前播放 motion 索引
     float motionTime_ = 0.0f; // 当前动作已播放时间（秒）
@@ -2064,7 +2064,7 @@ public:
             g_hookedSprite = nullptr;
             g_originalSpriteTexture = nullptr;
         }
-        if (krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend())
+        if (krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend())
         {
             for (void* t : gpuTextures_)
                 if (t)
@@ -2089,7 +2089,7 @@ public:
     // 一次性把 KTX(mip0) 软件解码上传为 GPU 纹理并缓存
     void EnsureGpuTextures()
     {
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend();
         if (!rb || !gpuTextures_.empty())
             return;
         for (const auto& ktx : ktxTextures_)
@@ -2210,7 +2210,7 @@ public:
     }
 
     // 把模型 drawable 画进给定 target；返回实际绘制数
-    int DrawMeshesInto(krkrsdl3::iTVPRenderBackend* rb, void* target, int w, int h)
+    int DrawMeshesInto(krkrwgpu3::iTVPRenderBackend* rb, void* target, int w, int h)
     {
         if (!rb || !target || w <= 0 || h <= 0)
             return 0;
@@ -2281,7 +2281,7 @@ public:
     }
 
     // 把 g_lastFrame 上传为 GPU 纹理（缓存，供缓存帧路径全屏绘制）
-    static void* EnsureCachedTex(krkrsdl3::iTVPRenderBackend* rb)
+    static void* EnsureCachedTex(krkrwgpu3::iTVPRenderBackend* rb)
     {
         if (!rb || g_lastFrame.empty() || g_lastFrameW <= 0 || g_lastFrameH <= 0)
             return nullptr;
@@ -2301,10 +2301,10 @@ public:
     // 上屏由 Live2DOverlayPresentHook 在场景绘制完成后叠加。
     static void CompositeToScreen(Live2DModel* self)
     {
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend();
         if (!rb)
             return;
-        TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
+        TVPSprite* spr = krkrwgpu3::KRKR_Get_Current_Sprite();
         if (!spr)
             return;
 
@@ -2378,7 +2378,7 @@ public:
     // 返回是否真的把模型画到了窗口上（供合成器决定场景是否按「纯黑透明」绘制）
     static bool OverlayToScreen(float x, float y, float w, float h)
     {
-        krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+        krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend();
         if (!rb || !g_screenTarget || w <= 0 || h <= 0)
             return false;
         auto draw = [&](void* texture) {
@@ -2431,10 +2431,10 @@ namespace
 // pre-present 钩子：在 BeginFrame 之前把模型渲染进独立 target（不碰窗口贴图）
 void Live2DPrePresentHook()
 {
-    ++krkrsdl3::g_l2dCompositeCount; // 诊断：门控 FBO0 截屏在 CG 场景触发
+    ++krkrwgpu3::g_l2dCompositeCount; // 诊断：门控 FBO0 截屏在 CG 场景触发
     // 游戏自身的图层桥在驱动时（每帧在 capture 回调里调 model.render），
     // 不再重复合成：内容会由 render() 写进同一个 target。
-    if (krkrsdl3::Live2DBridgeRecentlyActive())
+    if (krkrwgpu3::Live2DBridgeRecentlyActive())
         return;
     Live2DModel* m = g_activeLive2D;
     if (m)
@@ -2457,13 +2457,13 @@ void Live2DUnderlayPresentHook(int winWidth, int winHeight, float x, float y, fl
     if (++hookLog <= 6 || hookLog % 300 == 0)
         LIVE2D_LOG("Live2D underlay hook: drew=%d rect=(%.0f,%.0f,%.0f,%.0f)", drew ? 1 : 0, x, y,
                    w, h);
-    krkrsdl3::TVPSetUnderlayPresented(drew);
+    krkrwgpu3::TVPSetUnderlayPresented(drew);
 }
 } // namespace
 
 #endif
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 bool Live2DCompositeToScreen()
 {
@@ -2671,7 +2671,7 @@ bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
                                                    (iTJSNativeInstance**)&layer)) ||
         !layer)
         return false;
-    krkrsdl3::iTVPRenderBackend* rb = krkrsdl3::TVPGetRenderBackend();
+    krkrwgpu3::iTVPRenderBackend* rb = krkrwgpu3::TVPGetRenderBackend();
     if (!rb)
         return false;
     // 本帧的模型内容由 pre-present 钩子（或回调里的 model.render）写进
@@ -2683,7 +2683,7 @@ bool Live2DBlitToLayer(iTJSDispatch2* layerObj)
     // GLES 图层（AffineSourceGLES 等）调用，若不加判断会把模型的上一帧
     // 复制进无关图层，造成静态场景里的残留叠层。
     {
-        const uint64_t active = krkrsdl3::g_l2dActiveTick;
+        const uint64_t active = krkrwgpu3::g_l2dActiveTick;
         if (active == 0 || (uint64_t)TVPGetRoughTickCount() - active > 1500)
             return false;
     }
@@ -2773,7 +2773,7 @@ bool Live2DBridgeRecentlyActive()
     return g_l2dBridgeBlitTick != 0 &&
            TVPGetRoughTickCount() - g_l2dBridgeBlitTick < 1000;
 }
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 NCB_REGISTER_CLASS(Live2DMatrix)
 {

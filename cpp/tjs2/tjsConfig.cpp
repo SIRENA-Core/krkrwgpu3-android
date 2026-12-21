@@ -303,14 +303,14 @@ tjs_int TJS_timezone()
     std::time_t now = std::time(nullptr);
     std::tm local_tm, utc_tm;
 
-#if defined(_KRKRSDL3_WINDOWS)
+#if defined(_KRKRWGPU3_WINDOWS)
     // Windows
     localtime_s(&local_tm, &now);
     gmtime_s(&utc_tm, &now);
-#elif defined(_KRKRSDL3_ANDROID)
+#elif defined(_KRKRWGPU3_ANDROID)
     localtime_r(&now, &local_tm);
     gmtime_r(&now, &utc_tm);
-#elif defined(_KRKRSDL3_LINUX) || defined(_KRKRSDL3_EMSCRIPTEN) || defined(_KRKRSDL3_OHOS) || defined(__APPLE__)
+#elif defined(_KRKRWGPU3_LINUX) || defined(_KRKRWGPU3_EMSCRIPTEN) || defined(_KRKRWGPU3_OHOS) || defined(__APPLE__)
     localtime_r(&now, &local_tm);
     gmtime_r(&now, &utc_tm);
 #else

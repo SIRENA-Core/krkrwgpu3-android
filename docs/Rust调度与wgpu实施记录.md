@@ -36,10 +36,10 @@ JDK 17、Gradle 8.10、离线重新执行 `:sdk:assembleRelease --no-daemon --of
 
 | 开关 | 库 | 字节 | Build ID | SHA-256 |
 | --- | --- | ---: | --- | --- |
-| 关 / 开 | libkrkrsdl3.so | 28368680 | `ffd7a8cdf8d38a86c937e6e763aa4e85503e9f7d` | `c93123789cd2f24773985e84c23849b46049276ebe79d1ac9a7990d011828e20` |
+| 关 / 开 | libkrkrwgpu3.so | 28368680 | `ffd7a8cdf8d38a86c937e6e763aa4e85503e9f7d` | `c93123789cd2f24773985e84c23849b46049276ebe79d1ac9a7990d011828e20` |
 | 关 / 开 | libSDL3.so | 2360592 | `79a1d8180a0b0db480bda250f98675ca70227efb` | `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159` |
-| 开 / 开 | libkrkrsdl3.so | 28369352 | `319bb29026bb1e75ec43d271f5e15f72a57f7630` | `150d9be73836e3aa6afe49f1e27f3f16274e3c632168942c2946ba3afb0fe1c0` |
-| 开 / 关 | libkrkrsdl3.so | 28353976 | `69193459edd86f2f585180bc7b9926f3030aa7b3` | `7cafdf0f03715a5413bf88a2844e195a37d799f0cc1a74d4669938f5a44a69ea` |
+| 开 / 开 | libkrkrwgpu3.so | 28369352 | `319bb29026bb1e75ec43d271f5e15f72a57f7630` | `150d9be73836e3aa6afe49f1e27f3f16274e3c632168942c2946ba3afb0fe1c0` |
+| 开 / 关 | libkrkrwgpu3.so | 28353976 | `69193459edd86f2f585180bc7b9926f3030aa7b3` | `7cafdf0f03715a5413bf88a2844e195a37d799f0cc1a74d4669938f5a44a69ea` |
 | 开 / 关 | libSDL3.so | 2053272 | `c6ae4383b991cdf2c14bc5555f7273923e47581a` | `9b1ae950c5b90168193f474c3f53dbcf7eba7230729ae025dcdba83f34def790` |
 
 ### 静态与真机验证
@@ -469,7 +469,7 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
 - 复现：宿主参数固定为 fixture 目录、`-savedir=<fixture>/savedata` 与
   `-render=opengl|wgpu|software`。OpenGL 与 wgpu 均表现为标题 → DATA LOAD →
   槽位 01 → LOAD 后整屏黑；进程存活，`GLRender present` 持续，无 TJS 异常，
-  `krkrsdl3-scn` 显示已恢复进入 `01_01.ks.scn`。
+  `krkrwgpu3-scn` 显示已恢复进入 `01_01.ks.scn`。
 - 存档格式排查：同一存档以 `-render=software` 读档正常显示店铺外墙和存档记录的
   英文文本，与 `bookMarkInfo.lastText` 一致。存档文件为 185×104 24bpp BMP 缩略图
   （57878 字节）后追加带 BOM 的 UTF-16LE `(const) %[...]` 结构（saveStruct 偏移
@@ -532,7 +532,7 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
   `-render=wgpu` 启动并走标题 → DATA LOAD → 槽位 01 → LOAD。画面显示巧克力/香草
   E-mote 立绘、音符特效与中文文本；相隔 1.2 s 两帧的 800×800 中心区域有
   122,181/640,000 像素变化，动画在播放。日志报告
-  `LoadModule(emoteplayer.dll) found`、`krkrsdl3-emote: ResourceManager ctor`、
+  `LoadModule(emoteplayer.dll) found`、`krkrwgpu3-emote: ResourceManager ctor`、
   `motionWorkLayer created OK`、`Render backend initialized: wgpu`。
 - Live2D（《炎孕6》）：首轮复制游戏文件到 fixture 时排除了 `plugin/`，标题与读档
   停在空图层黑屏（OpenGL 与 wgpu 一致，探针 `opaque=100% / black=100%`）。定位为
@@ -600,10 +600,10 @@ Android 16、arm64-v8a、4 KiB 页、Mali-G615 MC5。源码 `fa2fec9` 加本项�
   Build ID `8f9e9365d75ebd2abca4be57dc5e6eace9cde99d`。`:sdk:assembleRelease`
   双 ABI 成功（4m4s），AAR 29,470,071 字节 SHA-256
   `3bec61a05cdd413336c7f5b54cfc7027277b4fca11d7cf1406434e29bb26d9a4`；arm64
-  `libkrkrsdl3.so` 32,129,368 字节 SHA-256
+  `libkrkrwgpu3.so` 32,129,368 字节 SHA-256
   `83fd4099b6916562889979f3319a8c98a3d041d7d99c31ede325af4a1787e26a`，Build ID
   `00787b414f03c772e70886feb3484f1422a8f2d6`，含 2 个 EngineOutput JNI 符号且无
-  `krwg_`/`kr_rust_` 导出；v7a `libkrkrsdl3.so` 20,700,364 字节 SHA-256
+  `krwg_`/`kr_rust_` 导出；v7a `libkrkrwgpu3.so` 20,700,364 字节 SHA-256
   `41c4720e6b941066a29f936f169bc2bdf8bfd23d044cfdb9ec774ca1b537a112`，Build ID
   `5e8573866b416dcec2bbd4d2b3b81bb58ac4ad17`，无 wgpu 符号；`classes.jar` 含
   `KRKRActivity` 与 `org/tvp/wgpu/{EngineOutput,OutputLayer}`。
@@ -672,10 +672,10 @@ ETC2 留后续。基线 `74932f8` 加本项修改。
   （Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）。SDK `:sdk:assembleRelease`
   成功（增量 25 s），AAR 29,511,263 字节 SHA-256
   `40a3a93e6e0b997c4f88fa495baa759cb76c927a19c080d8aaed7f8bff16dc9d`；
-  arm64 `libkrkrsdl3.so` 32,226,952 字节 SHA-256
+  arm64 `libkrkrwgpu3.so` 32,226,952 字节 SHA-256
   `9ecc2a52311f266e62fa8623f45d1620e272b0c6a73b7ec4c00ccecd9401789a`，Build ID
   `df3a8ae803383406fd13e723e45c3dfa733dff10`（含 2 个 EngineOutput JNI 符号，
-  无 `krwg_`/`kr_rust_` 导出）；v7a `libkrkrsdl3.so` 20,700,364 字节 SHA-256
+  无 `krwg_`/`kr_rust_` 导出）；v7a `libkrkrwgpu3.so` 20,700,364 字节 SHA-256
   `2e966b3be66cc618d0631fefdfac69648e90f6dc6131dd74fae46e14762033ee`，Build ID
   `75bd0038270270ac8f9ee6fa2e2b1e92455465e1`。用 AAR 内 arm64 两库重装会话宿主后
   `wgpu.py --isolated` 全过，《炎孕6》Live2D 冒烟（`uploads≈23–25/s`、
@@ -709,10 +709,10 @@ TYN 或发布。基线提交 `454f9e6` 加本阶段文档/测试改动。
   `tests/session/baseline_metrics.py`，`tests/session/README.md` 补两节说明；
   方案进度行更新。未改 C++/Java 生产代码、CMake、vcpkg、SDK 或 TYN。
 - 独立构建目录（不入库）：A/B 均为 arm64-v8a、API 28、Release、Ninja、
-  `-DANDROID=true`、`-DCMAKE_PROJECT_krkrsdl3_INCLUDE=$PWD/tests/render/contracts.cmake`、
+  `-DANDROID=true`、`-DCMAKE_PROJECT_krkrwgpu3_INCLUDE=$PWD/tests/render/contracts.cmake`、
   `KR_ENABLE_VULKAN=OFF`、`KR_ENABLE_WGPU=ON`、`KR_WGPU_GPU_MESH=ON`、
   `KR_TEST_WGPU_RETRY=OFF`；A `KR_ENABLE_RUST=OFF`，B `KR_ENABLE_RUST=ON`。
-  构建目标 A：`krkrsdl3 renderer_contract session_contract`；B 另加 `rust_contract`。
+  构建目标 A：`krkrwgpu3 renderer_contract session_contract`；B 另加 `rust_contract`。
   用 `script/package-tyn.sh` 分别打包两库，再以同一 `SESSION_LIBS` 组装
   `tests/session/host` 调试 APK。SDK 默认 `:sdk:assembleRelease`（up-to-date）回归未变。
 - 工具链：JDK 17.0.20、Gradle 8.10（wrapper）、NDK 28.0.13004108、
@@ -721,8 +721,8 @@ TYN 或发布。基线提交 `454f9e6` 加本阶段文档/测试改动。
 
 | 产物 | 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
-| A `libkrkrsdl3.so` | 32,486,600 | `17d1040256a0c1469c0c77f1ab97a964819e7f67` | `abd71a75d26f276104736b5d4bc1a839d745c91e388d56d9e301419672aa1a62` |
-| B `libkrkrsdl3.so` | 32,488,504 | `49a00d6801e1e360365b7dd37f62b224e26c7278` | `0dad50d5e41487b620e5da90b8f50e9b38874cb1fbb7b87cbab00a1e2c16aaf7` |
+| A `libkrkrwgpu3.so` | 32,486,600 | `17d1040256a0c1469c0c77f1ab97a964819e7f67` | `abd71a75d26f276104736b5d4bc1a839d745c91e388d56d9e301419672aa1a62` |
+| B `libkrkrwgpu3.so` | 32,488,504 | `49a00d6801e1e360365b7dd37f62b224e26c7278` | `0dad50d5e41487b620e5da90b8f50e9b38874cb1fbb7b87cbab00a1e2c16aaf7` |
 | A/B `libSDL3.so`（dist 剥离后） | 2,360,592 | `79a1d8180a0b0db480bda250f98675ca70227efb` | `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159` |
 | `SessionTest-A.apk` / `SessionTest-B.apk` | — | — | `359da47d7f257d4f6a43dd9cc96269d3c7aaa8b89651d3efa5d30041b0b6d098` / `5ff3f3baa20782f338a7516fce252483787950a5e96618d845bf9bf07119fc49` |
 | SDK 默认 `sdk-release.aar`（回归） | 29,511,263 | — | `40a3a93e6e0b997c4f88fa495baa759cb76c927a19c080d8aaed7f8bff16dc9d` |
@@ -744,9 +744,9 @@ TYN 或发布。基线提交 `454f9e6` 加本阶段文档/测试改动。
   仍安装 `sdl3[core,vulkan]`；`rust/src` 与 `rust/presenter` 无 SDL 引用或依赖。
   `Platform.cpp:14-25` 的 `TVPExitApplication → _exit` 特例单列，S1 追踪不返回语义。
 - Java 与 JNI 侧：生产 Java 17 文件、6625 行；74 个 `native` 声明（67 个由
-  `libSDL3.so` 实现，7 个由 `libkrkrsdl3.so` 实现）；`SDL_GetAndroidJNIEnv` 仅
+  `libSDL3.so` 实现，7 个由 `libkrkrwgpu3.so` 实现）；`SDL_GetAndroidJNIEnv` 仅
   `android_core.cpp:121,232` 两处；`consumer-rules.pro` 整包保留 `org.libsdl3.app.**`、
-  `org.tvp.krkrsdl3.**`、`org.tvp.wgpu.**`。入口按 17 组（A1–A3、B1–B5、C1–C6、D1–D3）
+  `org.tvp.krkrwgpu3.**`、`org.tvp.wgpu.**`。入口按 17 组（A1–A3、B1–B5、C1–C6、D1–D3）
   映射到 S1–S8 与替代接口，详见两份清单。
 
 ### 构建与静态检查
@@ -804,7 +804,7 @@ SurfaceFlinger `[BBQ] TVP wgpu` latency 到新时间戳，含 adb 往返与轮�
 可能命中 500 ms 保活帧，未与输入事件时间戳对齐；Home 恢复逐轮校验同一 pid、
 `Startup script ended.` 仅一次、generation 2..11 各一次、`dark=0`，恢复用 `am start
 -W --activity-single-top`；退出用 `--ez destroy true` 的 `finish()` 路径，日志顺序
-`onPause() → KRKRSDL3 quit successfully! → Finished main function`，Android 16 会缓存
+`onPause() → KRKRWGPU3 quit successfully! → Finished main function`，Android 16 会缓存
 finish 后的进程，不以 `pidof` 消失计时。A/B 数值接近，差异在单机单轮噪声内；
 S0 只冻结基线，不作调度加速或退化结论。
 
@@ -824,7 +824,7 @@ S0 只冻结基线，不作调度加速或退化结论。
      回退）。另有 `-render=software -render=wgpu`、`--render=software` 等 Java 多绑定
      software 内核的情形当前无绑定日志可观测，记录在 Java 清单 §6.2 #16/#22/#23/#26，
      S1 增加“请求/有效值/是否绑定/实际后端/回退原因”日志后纳入断言。
-   - 原因定位：`KRKRActivity.requestsWgpuOutput()`（`android/sdk/java/org/tvp/krkrsdl3/
+   - 原因定位：`KRKRActivity.requestsWgpuOutput()`（`android/sdk/java/org/tvp/krkrwgpu3/
      KRKRActivity.java:66-82`）与 `TVPInitProgramArguments`/`TVPGetCommandLine`
      （`cpp/core/utils/TVPSettings.cpp:63-115,255-281`）规则不同。
 2. **wgpu 子图层下旧 `ResumeTrace` 的 `firstLit` 未测**：会话测试宿主
@@ -834,7 +834,7 @@ S0 只冻结基线，不作调度加速或退化结论。
    S0 恢复基线以同一 pid、脚本只启动一次、generation 2..N 日志、`restore_ms`/
    `present_ms` 为准；双路首帧探针留在 TYN 宿主适配（读取方不在本仓），S4 新宿主
    需重新实现等价探针。
-3. **宿主销毁后进程被系统缓存**：`finish()` 后日志已出现 `KRKRSDL3 quit successfully!`
+3. **宿主销毁后进程被系统缓存**：`finish()` 后日志已出现 `KRKRWGPU3 quit successfully!`
    与 `Finished main function`，`pidof` 仍返回原 pid（Android 16 缓存空进程），
    等待 pid 消失会误判未退出；复现：`am start -n org.tvp.sessiontest/.Probe --ez destroy
    true` 后观察日志与 `pidof`。脚本改为日志时钟；TJS `System.exit` 走
@@ -867,7 +867,7 @@ S0 只冻结基线，不作调度加速或退化结论。
 与隐藏绑定问题闭环；新增选择/绑定/回退原因日志。首次提交时尚未改变默认渲染行为
 （有效选择结果与既有契约一致），只修正分歧参数与增加可观测性。
 
-- 基线 `9b39a84`。新增 `android/sdk/java/org/tvp/krkrsdl3/RendererArgs.java`（纯 Java，
+- 基线 `9b39a84`。新增 `android/sdk/java/org/tvp/krkrwgpu3/RendererArgs.java`（纯 Java，
   复刻 `TVPInitProgramArguments`/`TVPGetCommandLine`：`--` 终止、pending 折叠或补
   `yes`、`--x` 只去一横、首个 `=` 拆分、首个 `-render` 首匹配、大小写敏感、
   `software/sw` 与 `wgpu` 映射），`KRKRActivity` 改用其判定并记录一次
@@ -881,7 +881,7 @@ S0 只冻结基线，不作调度加速或退化结论。
   `tests/session/RendererArgsTest.java`（54 组主机 JVM 断言）。
 - 构建与静态检查：主机 `javac`+`java RendererArgsTest` 输出 `RendererArgsTest passed`；
   `python3 -m py_compile tests/session/renderer_args.py`、`git diff --check` 通过。
-  A/B 独立目录增量重建并重新打包，新身份：A `libkrkrsdl3.so` 32,487,656 B Build ID
+  A/B 独立目录增量重建并重新打包，新身份：A `libkrkrwgpu3.so` 32,487,656 B Build ID
   `e90bdd713ccc3dbf553ee0ef57eb08044b4a2818` SHA-256
   `41501016029d4cf53f41b397b32dfeab8bd2791552a3de4829c03e75c42c345e`；B 32,489,688 B
   Build ID `c8f6323983ff97f6b86f1ad15ebc29c346752e62` SHA-256
@@ -922,7 +922,7 @@ S0 只冻结基线，不作调度加速或退化结论。
   `output_contract.cpp`（ASan/UBSan）通过；`git diff --check` 通过。新增
   `tests/session/protocol_contract.cpp` 与 `tests/session/README.md` S1b 小节。
 - 构建与设备（TB375FC，Android 16，arm64，wgpu）：A/B 增量重建并重新打包/宿主，
-  新身份 A `libkrkrsdl3.so` 32,491,976 B Build ID
+  新身份 A `libkrkrwgpu3.so` 32,491,976 B Build ID
   `c32811d9df95cf889c3f001c6b5a81d32fa6ff03` SHA-256
   `f26159416ae8f2805d7490f9ca2ec97351e2a84581234f3c8be5f1e4dbd8b185`；B 32,493,576 B
   Build ID `c9f9d8ca6b9a6220a4dc647ce08a994e7ccdd401` SHA-256
@@ -985,7 +985,7 @@ C++ 会话。主机单测、设备契约与 A/B 会话脚本结果一致，清�
   drain、回调重入 post/stop/quit 延迟销毁、失败后 stale、destroy 重入），保留旧 R3
   断言；`tests/render/README.md` 增 S2 小节。
 - 构建与身份（A/B 独立目录增量重建，B 重新编译 `kr_runtime`/`kr_presenter`）：
-  A `libkrkrsdl3.so` 32,491,976 B Build ID `41a84f2451597955bbeb148a9986b11ef82f4c8e`
+  A `libkrkrwgpu3.so` 32,491,976 B Build ID `41a84f2451597955bbeb148a9986b11ef82f4c8e`
   SHA-256 `81cd927f385f5c8571103709ee3342a5c379c442a3dedd4a3575f051441ec7c9`；B
   32,503,736 B Build ID `39dd2bd88848b98c12c77b333c723dfb975bc3f0` SHA-256
   `4ac0741cf7ac17d492813c919ebbbdf56cc740c7f51d26c11cb0871ea0b66c20`；SDL3 同 S0。
@@ -1067,7 +1067,7 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   设备 B/loop 退出 0。
 - 构建与身份（Release arm64-v8a，独立目录；loop 为 `KR_RUST_LOOP=ON` 新目录）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A 回退基线（C++ 调度） | 32,494,856 | `ca400a94c18d63ae4a6cf71c5dfcbb99bf5bf219` | `9a8f4d4945b79da7faa6dd921dc9d0667ccab04ac63140d26fefe771c56b06a1` |
 | B 回调 + Rust 调度 | 32,516,936 | `0bb748a1783ac93a2bac54804666eb9026a64517` | `2fd67cd88e659f75ece723abf2ddea8dd64c1d59ea5916f908fec701f0b5b25e` |
@@ -1123,8 +1123,8 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
 
 结论：新增 `KR_NATIVE_HOST` 平台变体（ANDROID_NATIVE + RUST 调度 + WGPU）与专用
 测试 Activity/原生入口。C 组无 SDLActivity、SDLThread、SDL 窗口/事件/输入驱动，
-`libkrkrsdl3.so` 无 `DT_NEEDED libSDL3.so` 且无任何 `SDL_*` 动态符号，APK 仅含
-`lib/arm64-v8a/libkrkrsdl3.so`、DEX 无 `org.libsdl3.app`。真机 11 项宿主用例两轮
+`libkrkrwgpu3.so` 无 `DT_NEEDED libSDL3.so` 且无任何 `SDL_*` 动态符号，APK 仅含
+`lib/arm64-v8a/libkrkrwgpu3.so`、DEX 无 `org.libsdl3.app`。真机 11 项宿主用例两轮
 通过，A/B 默认组回归无影响，S4 出口满足。
 
 - 基线 `7fb3e33`。CMake 新增 `KR_NATIVE_HOST`（要求 arm64-v8a、`KR_ENABLE_RUST=ON`、
@@ -1170,7 +1170,7 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
 - 测试宿主与脚本（`tests/nativehost/`）：`host` 为独立 Debug Gradle 应用
   `org.tvp.nativehost`（无 appcompat，仅编译 `org.tvp.nativehost` 与
   `android/native/java` 的 `OutputLayer/EngineOutput`，assets=`Res/`，`NATIVE_HOST_LIBS`
-  仅需 `libkrkrsdl3.so`，禁用 release）。`NativeEngineActivity`：全屏 SurfaceView +
+  仅需 `libkrkrwgpu3.so`，禁用 release）。`NativeEngineActivity`：全屏 SurfaceView +
   隐藏 EditText；`EngineOutput.bind` 复用子图层，Surface 可延迟/任意顺序到达；
   `dispatchTouchEvent` 逐指归一化坐标 `nativePointer`；`dispatchKeyEvent` 映射
   Android keyCode→引擎沿用的 SDL scancode（F1=58、Enter=40、Esc=41、Backspace=42、
@@ -1182,7 +1182,7 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   `nativeOnUiResult`；`hostCancelAll` 在停止/销毁时取消本代；测试钩子 `autoDrive
   dialogs|submenu|menu|ime|touch2`、`imeTest`、`destroy`+`destroyDelayMs`、
   `delayedSurface`/`surfaceDelayMs`。`check.py --isolated` 仅安装/使用本包私有
-  fixture 与自建脚本，检查 APK DEX 无 `Lorg/libsdl3/`、APK 仅含 libkrkrsdl3.so、
+  fixture 与自建脚本，检查 APK DEX 无 `Lorg/libsdl3/`、APK 仅含 libkrkrwgpu3.so、
   ELF NEEDED 无 libSDL、动态符号无 `SDL_*`、运行 maps 无 libSDL；覆盖 11 项设备用例。
 - 真机验收（TB375FC，Android 16，arm64，wgpu；原生变体 `S4/native` 独立目录）：
   `check.py --isolated` 连续两轮输出 `cold-start ok`、`touch-corners ok`、
@@ -1200,7 +1200,7 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   退出 0。
 - 构建与身份（Release arm64-v8a，独立目录）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | C 原生宿主（无 SDL 依赖） | 32,511,632 | `e0031effe1c8d5e50e3c8f765271f19d5908faf7` | `1d20cbee55f5de2067d9ed964b982b65b73bcfcc650ebc8f8338a032837c628b` |
 | A 回退组（重建回归） | 32,494,984 | `92154fbbbfacb7b78e20006ac0f29f3e62432bc0` | `887acf7e4fff6e35e2583c766d6d96412b44d148740ed46f8c144de7f64ea6b6` |
@@ -1209,7 +1209,7 @@ A 组保留原 TickEngine 行为。46 项主机 Rust 测试、主机协议/输�
   C 组 `llvm-readelf -d` NEEDED 为 `libm/libandroid/libmediandk/libEGL/libGLESv3/
   liblog/libdl/libc`（无 SDL），`llvm-nm -D` 无 `SDL_*`，导出 12 个
   `Java_org_tvp_nativehost_NativeEngineActivity_*` 与 2 个
-  `Java_org_tvp_wgpu_EngineOutput_*`；APK `lib/arm64-v8a/libkrkrsdl3.so` 单个 32,511,632 B。
+  `Java_org_tvp_wgpu_EngineOutput_*`；APK `lib/arm64-v8a/libkrkrwgpu3.so` 单个 32,511,632 B。
   A/B 重建后 `wgpu.py --isolated`（B 另跑 `scheduler.py`）全过，行为未受 `Output.cpp`
   的 `WakeStartupWait` 增量影响。
 - 未执行与风险：SAF 文件选择器只验证了请求表/接线与销毁取消路径（输入框销毁），
@@ -1239,7 +1239,7 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   两个源清单（A/B/C 共用公共源，各符号单一定义）。公共实现不含 SDL 头/调用。
 - 行为：`TVP_stat`（POSIX stat 秒字段）、`tTVPScreen`（经 `TVPGetWindowSize` 平台
   接口，回退 1280×720）、`TVPConsoleLog`（printf 变参 + 长消息动态缓冲，UTF-8
-  中/日文原样，日志标签统一 `KRSDL3`）、`TVPGetPlatformName`（"Android"）、
+  中/日文原样，日志标签统一 `KRKRWGPU3`）、`TVPGetPlatformName`（"Android"）、
   `TVPGetCurrentLanguage`（`persist.sys.locale`/`ro.product.locale` → xx_YY，缺省
   en_US，无 Activity 可用）、`TVPGetRoughTickCount`（steady_clock 毫秒单调）、
   CPU 检测（`/proc/cpuinfo`、`std::thread::hardware_concurrency`、系统内存/NEON 与
@@ -1264,7 +1264,7 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   （11 项）全过。
 - 产物身份（Release arm64 重建）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,495,192 | `46ca51e5b1e2e5420776f664162ddd66fe7d9097` | `224c7cbcf792568c44e657f9ebada1dd64f266c366fce7a66158655496789248` |
 | B | 32,517,384 | `a58d3fa266c253ae54bc6ca71116d9c14798cde1` | `b312dc02acc678a16f5b0da4abf6a834486f9cc9040b4839683b6ac8a7b92a4e` |
@@ -1295,11 +1295,11 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   StopThread/Sleep 跨线程唤醒/IsCurrentThread/析构安全、线程 ID 唯一稳定、自旋锁、
   `TVPExecThreadTask`、退出回调一次）；命令写入 `tests/session/README.md` S5b 小节。
   `clang++ -std=c++17 -pthread -fsanitize=address,undefined ... thread_contract.cpp
-  common/Threads.cpp` 通过（普通构建与 `_KRKRSDL3_ANDROID` 宏下亦过）；`protocol_contract`、
+  common/Threads.cpp` 通过（普通构建与 `_KRKRWGPU3_ANDROID` 宏下亦过）；`protocol_contract`、
   `output_contract` 回归通过；`git diff --check` 通过。
 - 构建与身份（Release arm64 重建；B `SDL_` 未定义符号 90，C 0）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,502,400 | `d6fa4727de2d8c74b2743fca3fbca5972b29c252` | `d78bc350b0bea4ad386e3fc695369f975773164745f690986bd9c4f144c49091` |
 | B | 32,524,496 | `57b06dc9341511f973f3416c713d5756ee43bc74` | `4eb320991e7d2b8266c18832b2a677461802431dcac9c1c8658fc4eb8b570bf9` |
@@ -1328,7 +1328,7 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   与 APK `AAsset` 资源流（`GetResourceStream`）不变。CMake A/B/C 三组统一引用；
   `sdl3/sdl3_file.cpp`、`native/native_file.cpp` 删除。
 - 测试：`tests/render/contracts.cmake` 增加 `file_contract`（`EXCLUDE_FROM_ALL`、
-  `-UNDEBUG`、链接 `krkrsdl3`）；新增 `tests/session/file_contract.cpp` 覆盖建目录、
+  `-UNDEBUG`、链接 `krkrwgpu3`）；新增 `tests/session/file_contract.cpp` 覆盖建目录、
   空/二进制文件、EOF、各 whence Seek 与边界、GetSize、SetEndOfStorage 截断、Flush、
   WRITE/APPEND/UPDATE、只读 <4 MiB MemBuffer 回退及 0/≥4 MiB 拒绝、中文/日文路径与
   `TVP_stat`、>4 GiB 稀疏文件 64 位偏移、改名/递归复制/列举（小写、跳过 `.`/`..`）/
@@ -1336,15 +1336,15 @@ C 组仍为 0；A/B/C 真机平台脚本与既有回归通过。
   目录（媒体 private-tree 分支按环境输出 skip 说明）。`tests/session/README.md` 增
   S5c 节；`tests/nativehost/README.md` 残留列表更新（文件资源已公共化）。
 - 真机（TB375FC，Android 16，arm64）：`file_contract` A/B（两库）与 C（仅
-  libkrkrsdl3.so）均输出 `FileContract skip: ...` 后 `FileContract passed`、退出 0。
-  排查记录：首次误推送 S5b 时期旧 `dist/libkrkrsdl3.so`（仍编译 SDL file 实现），
+  libkrkrwgpu3.so）均输出 `FileContract skip: ...` 后 `FileContract passed`、退出 0。
+  排查记录：首次误推送 S5b 时期旧 `dist/libkrkrwgpu3.so`（仍编译 SDL file 实现），
   在无 SDL 初始化的 shell 可执行中调用 `SDL_GetPathInfo` 于 libSDL3 空指针崩溃；
   换用 S5c 新鲜构建库后三组通过，验证了公共 POSIX 文件实现去掉该启动依赖的必要性。
   A `wgpu.py`/`platform.py`/`dialogs.py`；B `wgpu.py`/`scheduler.py`/`startup.py`；
   C `tests/nativehost/check.py` 11 项与 `platform.py --native-host` 全过。
 - 产物身份（Release arm64 重建；B `SDL_` 未定义符号 75，C 0）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,494,560 | `0e1bf5541e998fc9112b5c1de179577d77f938c6` | `d53a4adfb67c759fa380eb34306c1fe07f3cea080f6317aaa3317af71c05ca56` |
 | B | 32,516,608 | `b03eac31f20b9e834b6f2f1beaaca0e6f2ef2753` | `4b19d67de57a18f41d7bcc8ca849122c48e6786ddb6d7a048718efc37097dcd4` |
@@ -1376,7 +1376,7 @@ A/B 不再引用 `SDL_GetAndroidJNIEnv` 或 SDL 对话框，`sdl3_dialog.cpp` �
   `nativeReleaseHost`；`sdl3_dialog.cpp` 删除；`EngineSession.cpp` 公共/两种路径
   `CancelDialogWait` 统一经 `platform::QuitPending()`（无直接 `SDL_PumpEvents`/
   `SDL_HasEvent` 调用）。
-- Java：新增 `android/sdk/java/org/tvp/krkrsdl3/HostUiBridge.java`（任意线程调用→
+- Java：新增 `android/sdk/java/org/tvp/krkrwgpu3/HostUiBridge.java`（任意线程调用→
   `runOnUiThread`；请求表 `ConcurrentHashMap<Long,RequestState>` + `AtomicBoolean`
   单次完成；输入框 EditText/确认取消；消息框 AlertDialog 按原下标返回；菜单
   AlertDialog 列表含 CHECKBOX/SUBMENU(" ▸")/SEPARATOR 映射与 origins；SAF 文件/目录
@@ -1392,7 +1392,7 @@ A/B 不再引用 `SDL_GetAndroidJNIEnv` 或 SDL 对话框，`sdl3_dialog.cpp` �
   通过；`git diff --check` 通过；Android-35 `javac` 语法检查 SDK/Probe 通过。
 - 构建与身份（Release arm64 重建；B `SDL_` 未定义 71，C 0）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,515,912 | `3adbf0be5b000571d5e53fedf3cb0bf89829729a` | `d0da5d4d8afd397393f98b6f337313c945df6dded7b60d71ce795b9e3c06d186` |
 | B | 32,537,928 | `aac1b2ca16dd112abf484c7f2d7c848b90eb743e` | `14ac325c8f399c12220acdddb2e0d7ea881249df4036e6a2978d6eaf255cd33a` |
@@ -1404,7 +1404,7 @@ A/B 不再引用 `SDL_GetAndroidJNIEnv` 或 SDL 对话框，`sdl3_dialog.cpp` �
   `dialogs.py`（输入确认/取消、消息框 Right、F1 子菜单）、`startup.py`（无窗口/
   模态销毁）、`wgpu.py`、`platform.py` 通过；另验证输入框阻塞期间宿主销毁：
   `S5D-CANCELLED`/`S5D-AFTER` 各一次、`HostUiBridge finish request=1 kind=0 code=-1`
-  一次、`KRKRSDL3 quit successfully!` 一次。B `renderer_contract`/`session_contract`/
+  一次、`KRKRWGPU3 quit successfully!` 一次。B `renderer_contract`/`session_contract`/
   `rust_contract` 退出 0，`dialogs.py`、`startup.py`、`wgpu.py`、`scheduler.py`
   （loop/resume/background/modal）通过。C `tests/nativehost/check.py` 11 项通过
   （首轮 delayed-surface 等待 `Selected Render` 超时，整轮重跑 11 项全过，判为测试
@@ -1436,7 +1436,7 @@ scheduler/原生宿主 11 项回归通过。S6 阶段完成。
   CPAL（新增 Rust crates/锁文件/许可与跨语言回调所有权，不采用）、Oboe（新增 C++
   prefab/Gradle 依赖与打包维护，不采用）、miniaudio（vendored 第三方源码/许可并重复
   封装 AAudio，不采用）、AAudio（NDK API 26+ 系统库，仅包含头文件取类型/枚举，
-  运行期 `dlopen`/`dlsym` 单例函数表不卸载，`libkrkrsdl3.so` 无 `DT_NEEDED
+  运行期 `dlopen`/`dlsym` 单例函数表不卸载，`libkrkrwgpu3.so` 无 `DT_NEEDED
   libaaudio.so`，可加载性保留 API<26；无第三方依赖，直接控制回调/延迟/欠载/流生命
   周期，多流由系统混音；**采用**）。
 - 实现：每个 `iTVPSoundBuffer` 独立打开 OUTPUT/SHARED/`AAUDIO_FORMAT_PCM_I16` 流，
@@ -1454,7 +1454,7 @@ scheduler/原生宿主 11 项回归通过。S6 阶段完成。
   timeout state=<n> callbackActive=<n>`）再直接 `AAudioStream_close`，不调用
   `requestPause`/`requestStop`/`requestFlush`。稳定日志 `AAudio init/open/open
   failed/open retry/rate fallback/reset gen/error/close submitted= played= underruns=
-  underrunFrames= latencyMs=/unavailable`（标签 `KRSDL3`）。
+  underrunFrames= latencyMs=/unavailable`（标签 `KRKRWGPU3`）。
 - 修复过程：初版直接调用 `requestPause` 时本机流停留在 `PAUSING`（枚举 5），恢复
   `requestStart` 返回 `-885 AAUDIO_ERROR_TIMEOUT`、位置冻结，析构 `requestStop` 停留
   `STOPPING`（枚举 9）超时；改为软件暂停并让回调 STOP 关闭流后全部消失。测试脚本
@@ -1466,7 +1466,7 @@ scheduler/原生宿主 11 项回归通过。S6 阶段完成。
   无 `libSDL3.so`/`libaaudio.so`；SDL3 仍为 `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`
   / Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,526,728 | `2013a55779cd3e2e26c6c33cfafcc1f7e82eb450` | `059e7c76151f0386d029f6158bf4402ac7e0692067260b3400dd5e6f3603c860` |
 | B | 32,548,920 | `b95885341ebea555af822ebee060f13a471fadb5` | `ab9020fd465d384cee51b370e38c383258462858ee6de01ac4e673acef727386` |
@@ -1492,7 +1492,7 @@ scheduler/原生宿主 11 项回归通过。S6 阶段完成。
     251576/216801/4/896；位置 `(320,14118)`/`(330,15872)`/`(314,15104)`，暂停
     `(800,35286)` 不变，恢复 `(1222,53899)`，跳转 `(1494,65894)→(783,34574)`。
   三组均出现递增 `AAudio reset gen=`（打开/跳转/停止/释放），`A6-FREED`/`A6-DONE`/
-  `Startup script ended.`/`KRKRSDL3 quit successfully!` 各一次，无 `AAudio open
+  `Startup script ended.`/`KRKRWGPU3 quit successfully!` 各一次，无 `AAudio open
   failed`/`unavailable`/`error=`/`release wait timeout`/FATAL/脚本错误。回归：
   A `wgpu.py`/`startup.py`/`dialogs.py` 通过；B `wgpu.py`/`scheduler.py`（loop/resume/
   background/modal）/`dialogs.py` 通过；C `tests/nativehost/check.py` 11 项全过
@@ -1569,7 +1569,7 @@ arm64 模拟器用 minSdk 26 D 宿主验证普通 SurfaceView 撤销/重建同�
     `KR software submitted generation %llu` 并更新同一 `displayed` 坐标快照；
     `MapFinger` 使用按 renderer 分派的输出活动性；`DestroyEngine` 关闭两种输出。
     `native_jni.cpp` 新增 `nativeDefaultRenderer`（wgpu/software）；`RendererArgs.java`
-    从 `android/sdk/java` 移入共享 `android/native/java/org/tvp/krkrsdl3/`；
+    从 `android/sdk/java` 移入共享 `android/native/java/org/tvp/krkrwgpu3/`；
     `NativeEngineActivity` 默认参数去掉强制 `-render=wgpu`，用
     `nativeDefaultRenderer()+RendererArgs` 决定是否绑定 wgpu 子图层，父
     `SurfaceView` 固定 `PixelFormat.RGBA_8888`，新增 `hostRequestSoftwareOutput`
@@ -1603,7 +1603,7 @@ arm64 模拟器用 minSdk 26 D 宿主验证普通 SurfaceView 撤销/重建同�
   `5d5d97c2cd8bbc07e6d447052a5cd17200e4762d58cb69090d4835cb54456159`
   / Build ID `79a1d8180a0b0db480bda250f98675ca70227efb`）：
 
-| 组 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | ---: | --- | --- |
 | A | 32,535,560 | `ed7852b0795248e26df594d16a65608f2a02e14b` | `25abced42be4b446c5a3d6be945a33323abe1103acf049f34d3a97ca4c5789f5` |
 | B | 32,557,736 | `3b72599a48aebd57142c6da6198ee0ac4e586ad2` | `056df876d6435bff79186004c1c8e93600e5e2a916f0596af16ca93a0c3aae97` |
@@ -1687,39 +1687,39 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
     vcpkg feature 后全新 A 组首测暴露的问题（无 SDL Vulkan 编译的 SDL3 创窗口
     失败导致 `window create failed` 回退软件），修复后 A 组 wgpu 与软件回退全过。
   - 清理死 SDL/旧胶水文件：删除 `cpp/environ/sdl3/sdl3_input.cpp`（未编译的
-    `SDL3_ttf` 输入 UI）与 `android/sdk/java/org/tvp/krkrsdl3/KRKRCall.java`
+    `SDL3_ttf` 输入 UI）与 `android/sdk/java/org/tvp/krkrwgpu3/KRKRCall.java`
     （仅自身引用 `SDLActivity` 的旧 Java glue）；旧 `android/sdk` 的
     `org.libsdl3.app`/`KRKRActivity` 仅保留给 A/B 兼容包，原生宿主源集不含它们。
   - 新增 `script/package-native.sh`：仅接受 `KR_NATIVE_HOST=ON` 且
-    `USE_SDL3=OFF` 的构建；只复制单一 `libkrkrsdl3.so` 到 dist（dist 不得含
+    `USE_SDL3=OFF` 的构建；只复制单一 `libkrkrwgpu3.so` 到 dist（dist 不得含
     `libSDL*`），校验 AArch64、每个 LOAD 对齐 `0x4000`/`0x10000`、40 hex Build ID、
     NEEDED 无 `libSDL*`/`libaaudio`、动态符号无 `SDL_` 定义/导入/无
-    `krwg_`/`kr_rust_` 泄漏、`krkrsdl3_register_stage` 与
+    `krwg_`/`kr_rust_` 泄漏、`krkrwgpu3_register_stage` 与
     `Java_org_tvp_wgpu_SoftwareOutput_offer/withdraw` 存在、WGPU 构建含
     `EngineOutput_offer/withdraw`、Rust `.sym` 含 `kr_rust_version/probe`；生成
     单库 `runtime.md`（无本地绝对路径，声明 wgpu/software 能力、Source、Build ID、
     SHA 与 engine/Cubism Core 许可，注明 SDL3 未安装未打包）和仅含
-    `libkrkrsdl3.so` 的 `SHA256SUMS`。
+    `libkrkrwgpu3.so` 的 `SHA256SUMS`。
   - 新增 `script/check-native.py`：`--build/--dist` 加可选 `--map/--apk/--bin`；
-    屏蔽 `krsdl3`/`krkrsdl3` 合法名称后检查 CMakeCache（native/USE_SDL3=OFF/
+    屏蔽 `krkrwgpu3`/`krkrwgpu3` 合法名称后检查 CMakeCache（native/USE_SDL3=OFF/
     KR_ENABLE_VULKAN=OFF）、vcpkg_installed 目录/status/info 无 sdl 且含
     ffmpeg/freetype 等 24 个唯一包/无 sdl3 与 sdl3-ttf、compile_commands.json
-    无 `/sdl3/`/旧宿主源/`_KRKRSDL3_USE_SDL3`/`KR_ENABLE_VULKAN=1` 且包含
-    native_entry/audio_aaudio/software_output、build.ninja 的 `libkrkrsdl3.so`
+    无 `/sdl3/`/旧宿主源/`_KRKRWGPU3_USE_SDL3`/`KR_ENABLE_VULKAN=1` 且包含
+    native_entry/audio_aaudio/software_output、build.ninja 的 `libkrkrwgpu3.so`
     链接块无 SDL、链接映射非空且无 SDL、dist 单库 SHA/runtime 标记/ELF/符号/sym、
-    APK 的 `lib/` 仅 `lib/arm64-v8a/libkrkrsdl3.so`、classes*.dex 无
+    APK 的 `lib/` 仅 `lib/arm64-v8a/libkrkrwgpu3.so`、classes*.dex 无
     `Lorg/libsdl3/`/`SDLActivity`/`SDLThread`/`SDLSurface`/`org.libsdl3`、assets
     非空无 SDL 名、APK 内 ELF 同样检查。旧 `script/package-tyn.sh` 未改动并继续
     校验 A/B 双库身份。
   - 测试脚本 `tests/nativehost/software.py` 增加启动后与恢复后 `run-as cat
-    /proc/<pid>/maps` 断言无 `libSDL` 且含 `libkrkrsdl3.so`。README
+    /proc/<pid>/maps` 断言无 `libSDL` 且含 `libkrkrwgpu3.so`。README
     （`tests/session/README.md`、`tests/nativehost/README.md`）补充 S8 构建、
     feature 拆分、打包/检查脚本与完整游戏路线说明。
 - 构建与身份（全新构建目录 + 全新 vcpkg 安装树；`Release arm64-v8a API 28 NDK
   28.0.13004108`；C/D 启用 `CMAKE_EXPORT_COMPILE_COMMANDS=ON` 与
   `-Wl,-Map=...`）：
 
-| 组 | 构建目录 | `libkrkrsdl3.so` 字节 | Build ID | SHA-256 |
+| 组 | 构建目录 | `libkrkrwgpu3.so` 字节 | Build ID | SHA-256 |
 | --- | --- | ---: | --- | --- |
 | A（兼容） | `S8/A` | 32,535,560 | `55101dac257f6d0c8e090078faeb7138be7fee7a` | `13218ee38ed30f16ddbe82577308d2f1e029ee7495f638448fd3f62cc10842bf` |
 | B（兼容） | `S8/B` | 32,557,704 | `6b1b697878edba134b9984c9f83958ea760ef0d2` | `36aad173cc7889ff13b4bf097ff032c9d69b736dce4c6366fade69423424b524` |
@@ -1732,15 +1732,15 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
   `9b1ae950c5b90168193f474c3f53dbcf7eba7230729ae025dcdba83f34def790`；旧
   `package-tyn.sh` 校验通过，A/B `SDL_` 未定义均 42 且无 SDL_Render* 符号。
   C/D 原生构建 `vcpkg_installed` 无任何 sdl 路径/info/status 包，`compile_commands`
-  分别 313/312 条且无 SDL/旧宿主源/禁止宏，`libkrkrsdl3.map` 32,723,575 /
-  24,239,074 字节无 SDL；`libkrkrsdl3.so` NEEDED 8 项无 SDL/libaaudio，`SDL_`
+  分别 313/312 条且无 SDL/旧宿主源/禁止宏，`libkrkrwgpu3.map` 32,723,575 /
+  24,239,074 字节无 SDL；`libkrkrwgpu3.so` NEEDED 8 项无 SDL/libaaudio，`SDL_`
   动态定义/导入 0，无 `krwg_`/`kr_rust_` 动态导出；`script/check-native.py` 对 C/D
   均输出 `PASS cmake/config`、`PASS vcpkg (24 packages, no SDL)`、
   `PASS compile_commands`、`PASS build/link inputs`、`PASS link map`、
   `PASS dist`、`PASS apk (4 dex, 2 assets entries, no SDL)` 与
   `native no-SDL checks passed`。宿主 APK SHA-256：S8/C
   `5f89c515dfd7a505bbe9fece3e5173ffbec9c2a2f3bc0bb6a94a0f2f2e44f3f5`（APK lib
-  仅 `lib/arm64-v8a/libkrkrsdl3.so`，assets 根为 `D3DEmote.tjs` 与
+  仅 `lib/arm64-v8a/libkrkrwgpu3.so`，assets 根为 `D3DEmote.tjs` 与
   `DroidSansFallback.ttf`）、S8/D
   `55940be58c62a31decb0587497c9c690ec4d22ba7b0097716f4cb573f53f6b60`；兼容
   `SessionTest-A/B.apk` 哈希 `0cd91860087616c6e0c54caaf5b43b929b3b4a7c2b44b3f3fa86d555bf0f7620`
@@ -1761,7 +1761,7 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
       “Pâtisserie La Soleil / Kashou”剧情对话；点击 Q.S 后隔离 savedata 生成
       `data100.bmp`(136464 B)/`datasc.ksd`(5580 B)/`datasu.ksd`(3986 B)；点击 Q.L
       并点击推进后恢复同一剧情对话；`/proc/9575/maps` 中 `libSDL` 0 行、
-      `libkrkrsdl3` 3 行；BACK 后 `KRKRSDL3 quit successfully!` 一次，无
+      `libkrkrwgpu3` 3 行；BACK 后 `KRKRWGPU3 quit successfully!` 一次，无
       ShowException/FATAL/TJS 脚本错误。
     * D（`S8/D/NativeHost-D.apk`，默认 software）：`Render selection:
       requested=(none) effective=software`、`KR software ready: native`、
@@ -1769,7 +1769,7 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
       buffer=2944x1840 stride=2944 format=1`、`KR software submitted generation 1`；
       同一路线进入语言页/标题/剧情对话，Q.S 生成隔离 `data100.bmp`(136916 B)/
       `datasc.ksd`(5576 B)/`datasu.ksd`(3950 B)，Q.L 恢复剧情，`/proc/10348/maps`
-      中 `libSDL` 0 行、`libkrkrsdl3` 3 行；BACK 正常退出且无错误日志。C/D 画面
+      中 `libSDL` 0 行、`libkrkrwgpu3` 3 行；BACK 正常退出且无错误日志。C/D 画面
       方向、颜色与文字内容均通过真机截图核对；未覆盖标题 DATA LOAD/CONFIG/EXTRA
       子页与更长章节。
 - 未执行与风险：未生成新的原生 SDK AAR（旧 `android/sdk` AAR 继续作为 A/B 兼容
@@ -1778,7 +1778,7 @@ A/B 新配置兼容构建与旧双库打包通过。S8 阶段完成。
   路径（S7 已验证同一 SurfaceHolder 软件路径，S8 只改构建/依赖）；未覆盖其他游戏、
   v7a、长稳/性能与所有菜单分支；遗留的旧 SDL_GPU 对照构建与 `SDL_GetNumRenderDrivers`
   仅存在于兼容配置，不影响原生无 SDL 证明；`script/check-native.py` 以
-  `krsdl3` 名称屏蔽避免误报，检查的是本次全新 C/D 构建与 APK（含 DEX/资产/ELF/
+  `krkrwgpu3` 名称屏蔽避免误报，检查的是本次全新 C/D 构建与 APK（含 DEX/资产/ELF/
   链接映射/maps）。失败回退：回 `d8c6bcc` 并配对重建该提交的 A/B/C/D 宿主与库，
   不混装不同阶段宿主/运行库。
 - 下阶段准入：S9 第二平台完整游戏（首选 macOS Metal），先审计 Android 专用
@@ -1801,14 +1801,14 @@ C++ TVP/TJS2/KAG 核心与 wgpu presenter 的 Metal Surface；完成目录与 XP
 
 - 基线 `0ffae0b`。改动：
   - `CMakeLists.txt` 在 `APPLE AND NOT ANDROID` 时走 `macos/CMakeLists.txt` 并
-    提前返回；`macos/CMakeLists.txt` 复用 `KRKRSDL_CORE_SRC`/`KRKRSDL_PLUGINS_SRC`/
-    `KRKRSDL_TJS2_SRC` 公共源清单，排除 `krkrlive2d.cpp`、`krkrgles.cpp` 与
+    提前返回；`macos/CMakeLists.txt` 复用 `KRKRWGPU3_CORE_SRC`/`KRKRWGPU3_PLUGINS_SRC`/
+    `KRKRWGPU3_TJS2_SRC` 公共源清单，排除 `krkrlive2d.cpp`、`krkrgles.cpp` 与
     `live2d/*`，用 cargo 构建 `libkr_presenter.a`（`--locked --release --features
     scheduler`），链接 Homebrew SDL3/FFmpeg/png/freetype/jpeg/libvorbis/opus/
     webp/oniguruma/plutovg/z 与 Cocoa/Metal/QuartzCore/OpenGL/AudioToolbox/
     CoreAudio/CoreVideo/CoreGraphics/ImageIO/Foundation/IOKit。
   - 公共可移植补丁：`PlatformServices.h`/`PlatformLog.cpp` 在非 Android 用枚举
-    与 stderr `[KRSDL3]` 输出；`PlatformInfo.cpp`/`FileStream.cpp` 为非 Apple
+    与 stderr `[KRKRWGPU3]` 输出；`PlatformInfo.cpp`/`FileStream.cpp` 为非 Apple
     `st_*tim` 提供 Apple `st_*timespec` 辅助、`TVPGetPlatformName` macOS、
     `TVPGetCurrentLanguage` 环境变量回退、资源路径处理；`unix_file.cpp` 的
     `/proc/meminfo` 打不开时返回 0；`tjsConfig.cpp` 接受 `__APPLE__`；
@@ -1819,7 +1819,7 @@ C++ TVP/TJS2/KAG 核心与 wgpu presenter 的 Metal Surface；完成目录与 XP
     `capture_layers`，C ABI 新增 `krwg_surface_capture`（测试/诊断用，把
     `last_layers` 重建到离屏 Rgba8 纹理后回读，不影响正常上屏）；`krwg.h` 同步
     声明。
-  - `macos/macos_output.cpp/.h`：用 `SDL_MetalView` 实现 `krkrsdl3::wg` 的
+  - `macos/macos_output.cpp/.h`：用 `SDL_MetalView` 实现 `krkrwgpu3::wg` 的
     Prepare/Close/Queue/Present/Texture/Target/Mesh/Read 与 `CaptureFrame`。
   - `macos/macos_platform.mm`：SDL3 Cocoa 窗口 + `SDL_Metal_CreateView`、鼠标/
     键盘/文本/缩放/最小化恢复/关闭事件翻译；`KR_MAC_AUTOMATION` 自动化
@@ -1842,7 +1842,7 @@ C++ TVP/TJS2/KAG 核心与 wgpu presenter 的 Metal Surface；完成目录与 XP
 
 | 产物 | 字节 | UUID / SHA-256 |
 | --- | ---: | --- |
-| `krkrsdl3_macos` | 17,217,472 | UUID `2CCDC7F1-29E0-356D-A0D1-26050A7B754F`；SHA-256 `057522a9a7bd532133f5799dec0a3b41ed0d69adc9a3184c8d467ca0bcb65b72` |
+| `krkrwgpu3_macos` | 17,217,472 | UUID `2CCDC7F1-29E0-356D-A0D1-26050A7B754F`；SHA-256 `057522a9a7bd532133f5799dec0a3b41ed0d69adc9a3184c8d467ca0bcb65b72` |
 | `cargo-presenter/release/libkr_presenter.a` | 30,514,808 | SHA-256 `91763ac88525fef8407c74e36d535b31d054d387e935a6df62eed8e4d78fcc67` |
 
 - 验证（真机 macOS 27.2.1 / Apple M1 Pro / 1920×1080 副屏；游戏用已有隔离副本
@@ -1903,7 +1903,7 @@ S10 阶段在本仓库范围内完成并单独提交。
 - 基线 `08cc865`（S9）。改动：仅新增 `docs/原生宿主交接清单.md` 并更新本记录/
   方案进度；未改运行时代码、未改 TYN、未发布。
 - 交付身份核验：用 S9 源码当前重建的 A/B/C/D 库重新打包
-  `S10/A-dist`/`B-dist`/`C-dist`/`D-dist`。A `libkrkrsdl3.so` 32,535,672 B /
+  `S10/A-dist`/`B-dist`/`C-dist`/`D-dist`。A `libkrkrwgpu3.so` 32,535,672 B /
   Build ID `5b146e8c185904a2c6de2ee11b0645d4f284865e` / SHA-256
   `0aabeaf6f0f2e8d1eea458a038b58cff75a3d7729b82282aa53a93e6b9032bdb`；B
   32,557,832 B / `cb4a1721af03747dbb228efc9ee7cc8a0065683a` /
@@ -1940,7 +1940,7 @@ S10 阶段在本仓库范围内完成并单独提交。
 
 - 基线 `2f777ef`。改动：删除 `.github/workflows/tyn-runtime.yml`（原 build 调
   `script/package-tyn.sh`、上传双库 artifact，release job 用 `gh release create`
-  发布 `libkrkrsdl3.so`+`libSDL3.so`；`workflow_dispatch` 含 vulkan/rust_probe/
+  发布 `libkrkrwgpu3.so`+`libSDL3.so`；`workflow_dispatch` 含 vulkan/rust_probe/
   publish 输入；使用 `cubism-build` 环境与 `.vcpkg-cache` 缓存）。推送前远端同一
   工作流 id `455312578` 已用 `gh workflow disable` 置为 `disabled_manually`。
 - 排查：仓库仅此一个工作流，`.github/workflows/` 现为空；`.github` 下无
@@ -1978,10 +1978,10 @@ S10 阶段在本仓库范围内完成并单独提交。
   `cargo +stable clippy --features scheduler --locked -- -D warnings` 通过；
   `cargo +stable fmt --check` 仅报告既有未改文件（clock.rs/event.rs 等）的基线差异，
   本项未改无关格式；`git diff --check` 通过。
-- 构建与身份（增量）：C 组 `libkrkrsdl3.so` 32,557,192 B / Build ID
+- 构建与身份（增量）：C 组 `libkrkrwgpu3.so` 32,557,192 B / Build ID
   `bfd1ae45299f3a777581ceb9a01d8f47e35fc856` / SHA-256
   `21ca90c6d74da5428fcde9ed36a25fd7675a2329e4aa0e5f1d195ae2eeecc7b8`；C
-  `rust_contract` 7,481,280 B；B 组 `libkrkrsdl3.so` 32,558,232 B / Build ID
+  `rust_contract` 7,481,280 B；B 组 `libkrkrwgpu3.so` 32,558,232 B / Build ID
   `508a230cbfa902a7c9b1408089d4da2700b73f22` / SHA-256
   `9b9c0e0687d060114a99a9d6614965cc0bb883d8a5e69b4cad73a5bf4117f15c`（验证 SDL
   调用方编译）。新 C 库重建测试宿主 `NativeHost-debug.apk` 18,315,622 B / SHA-256
@@ -1994,7 +1994,7 @@ S10 阶段在本仓库范围内完成并单独提交。
   `tests/session/audio.py --isolated --native-host` 通过（3 路 open/close、reset
   代际与无错误）。模态与后台销毁路径通过说明等待可退出且清理一次。
 - 未覆盖与风险：进程强制结束不走会话清理；未在 A/B 真机宿主重跑全部用例（仅 B 组
-  编译通过；Android A/B 分支未改行为）；macOS 仅调用处注释变化，`krkrsdl3_macos`
+  编译通过；Android A/B 分支未改行为）；macOS 仅调用处注释变化，`krkrwgpu3_macos`
   增量编译链接通过（17,217,472 B），未重跑完整 G2 回归。回退：撤回本项会话/契约/
   测试改动，恢复旧库与旧测试宿主 APK，不混装。
 
@@ -2036,16 +2036,16 @@ C++ 用户消息/定时器与 Rust 会话唤醒源全部接入，保留 16 ms �
 - 静态检查：`cargo test --features scheduler --locked` 54 项通过；`cargo +stable
   clippy --features scheduler --locked -- -D warnings` 通过；`git diff --check` 通过。
   `cargo +stable fmt --check` 对既有未改文件仍有基线差异，未改无关格式。
-- 构建与身份（增量，Release arm64-v8a）：C `libkrkrsdl3.so` 32,558,840 B / Build ID
+- 构建与身份（增量，Release arm64-v8a）：C `libkrkrwgpu3.so` 32,558,840 B / Build ID
   `1346f94fd6f9f6f83e9ed1f6a3361a8cea65b57b` / SHA-256
   `9f2508789dc29577523ea6449534cf1a613e076c5e0e48555a5364ebb1bb63c1`；C
-  `pump_contract` 7,350,480 B、`rust_contract` 7,481,504 B；B `libkrkrsdl3.so`
+  `pump_contract` 7,350,480 B、`rust_contract` 7,481,504 B；B `libkrkrwgpu3.so`
   32,558,712 B / Build ID `45915c6f4de6d5e5537584c6e8851c5312a97343` / SHA-256
   `3460e99e7d5443d03f44f762efbf02d9c84181f4f74a38f2098ec1c25a9ed9b9`；D
-  `libkrkrsdl3.so` 28,760,136 B / Build ID
+  `libkrkrwgpu3.so` 28,760,136 B / Build ID
   `5ea9510a35ecf14e86c488e576fc97c62035ae98` / SHA-256
   `70dd604b871ab2a80b7d63599241b68b27a53fd29cdec8dce7c21d1af5688df4`；D
-  `pump_contract` 7,350,448 B；`krkrsdl3_macos` 增量编译链接通过。C 测试宿主
+  `pump_contract` 7,350,448 B；`krkrwgpu3_macos` 增量编译链接通过。C 测试宿主
   `NativeHost-debug.apk` 33,143,936 B / SHA-256
   `6ba62f80c789593b9855b2a9b61953d9d0b77719401d94658582346884b64861`（仅测试宿主，
   包含 02+03 改动）。
@@ -2119,7 +2119,7 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     播放不崩溃。
   - 测试：新增 `tests/audio/aaudio_fake.{h,cpp}`（完整 fake AAudio 函数表、open/
     start 失败脚本、实际采样率/通道/格式/状态注入、回调阻塞 gate、计数/析构 hook）
-    与 `tests/audio/audio_contract.cpp`（自包含日志/转换 stub，不链 krkrsdl3/SDL）；
+    与 `tests/audio/audio_contract.cpp`（自包含日志/转换 stub，不链 krkrwgpu3/SDL）；
     `tests/render/contracts.cmake` 新增 `audio_contract` 目标（`KR_TEST_AAUDIO_FAKE=1`）；
     新增 `tests/session/audio_failure.py`（自建 200000 Hz 单声道 PCM16 坏 WAV，引擎
     RIFF 可打开但 AAudio 采样率上限拒绝；断言 open/play/stop/重试/查询 status=stop、
@@ -2131,10 +2131,10 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
   unavailable...` 并返回 nullptr（BGM/语音 `status=stop` 不崩溃、视频无声继续），
   最低出声支持仍为 Android 8.0/API 26；本项真机为 Android 16/API 36，未在 API26–28
   真机验证出声。
-- 静态/编译：`git diff --check` 通过；C 构建 `krkrsdl3/rust_contract/pump_contract/
-  audio_contract`、A/B 构建 `krkrsdl3`、D 构建 `krkrsdl3/audio_contract`、
-  `krkrsdl3_macos` 增量编译链接均通过。身份（Release arm64-v8a，增量）：C
-  `libkrkrsdl3.so` 32,563,720 B / Build ID `18ee7c4fbab52812295222e36183c8a61d610808`
+- 静态/编译：`git diff --check` 通过；C 构建 `krkrwgpu3/rust_contract/pump_contract/
+  audio_contract`、A/B 构建 `krkrwgpu3`、D 构建 `krkrwgpu3/audio_contract`、
+  `krkrwgpu3_macos` 增量编译链接均通过。身份（Release arm64-v8a，增量）：C
+  `libkrkrwgpu3.so` 32,563,720 B / Build ID `18ee7c4fbab52812295222e36183c8a61d610808`
   / SHA-256 `b3f103350ae975c864a67d49f823b7f3c566a79090bd79427f00ab7a3918ba09`；C/D
   `audio_contract` 3,685,512 B；A 32,540,920 B / `bc17f6ac5b9d3de02cc115f34ffa1f69719a12a0`
   / `a7b29b844c02d27b5135ce296c5307cac99629972d17a19bb1b111ba0d4f2716`；B
@@ -2161,7 +2161,7 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     `pump_contract`/`rust_contract` rc=0。
   - 后台/恢复自建夹具（4 秒 440 Hz 音调，Timer 每 400 ms 记录）：同 pid，位置
     384→784→…→3584（自然结束回 0），状态 play→stop，`BG-PLAY`/`BG-DONE`/
-    `Startup script ended.`/`KRKRSDL3 quit successfully!` 各一次，无 `AAudio error=`/
+    `Startup script ended.`/`KRKRWGPU3 quit successfully!` 各一次，无 `AAudio error=`/
     `AAudio open failed`。
 - 未测与风险：蓝牙/有线音频设备切换（设备未连接外部音频设备，无法物理触发路由
   切换；仅 fake 断线与状态断开覆盖）；音频焦点抢占/恢复（引擎不管理平台音频焦点，
@@ -2182,10 +2182,10 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     `build-c` 配置 `KR_NATIVE_HOST=ON/KR_ENABLE_RUST=ON/KR_ENABLE_WGPU=ON/
     KR_ENABLE_VULKAN=OFF/KR_RUST_SCHEDULER=ON/KR_RUST_LOOP=OFF`、Release、arm64-v8a、
     android-28、`CMAKE_EXPORT_COMPILE_COMMANDS=ON`、链接 map、contracts.cmake，
-    核对 cache 实际 `USE_SDL3=OFF` 等，构建 `krkrsdl3 rust_contract pump_contract
+    核对 cache 实际 `USE_SDL3=OFF` 等，构建 `krkrwgpu3 rust_contract pump_contract
     audio_contract`，`package-native.sh` 出 `dist-c`，用同一库构建隔离
     `NativeHost-debug.apk`，运行 `check-native.py --apk --map --expect-wgpu on` 与
-    负向拒绝自测，上传 artifact `native-arm64-single`（仅 `libkrkrsdl3.so`、
+    负向拒绝自测，上传 artifact `native-arm64-single`（仅 `libkrkrwgpu3.so`、
     `SHA256SUMS`、`runtime.md`）；`redownload-verify` 在新 job 下载 artifact 并按
     精确三项文件/单行校验/SHA-256/`check-native.py --dist-only` 复核；
     `verify-d` 干净 `build-d` 配置 `KR_ENABLE_WGPU=OFF` 只构建校验 D 组且不上传/
@@ -2199,9 +2199,9 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     C/D vcpkg 二进制缓存目录与 key 分离（`.vcpkg-cache-c`/`.vcpkg-cache-d`）；actions
     按既有 pinned SHA。
   - `script/package-native.sh`：dist 打包前拒绝非白名单条目/符号链接，打包后复核
-    恰好 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md` 三个普通文件；runtime.md 新增
+    恰好 `libkrkrwgpu3.so`、`SHA256SUMS`、`runtime.md` 三个普通文件；runtime.md 新增
     `Platform:`、`Minimum:`（C API29+ wgpu / D API26+ 软件验证 / AAudio API26+）、
-    `Host constraints:`（仅加载 libkrkrsdl3.so、org.tvp.wgpu EngineOutput/
+    `Host constraints:`（仅加载 libkrkrwgpu3.so、org.tvp.wgpu EngineOutput/
     SoftwareOutput 与当前 org.tvp.nativehost.NativeEngineActivity JNI 桥、生产 TYN
     桥未包含）、`Fallback:`（wgpu 默认、启动失败回退原生软件、无 GLES/GL/Vulkan/SDL
     回退；D 仅软件）等字段。
@@ -2209,7 +2209,7 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
     `KR_NATIVE_HOST=ON`、`USE_SDL3=OFF`、`KR_ENABLE_VULKAN=OFF`、
     `KR_ENABLE_RUST=ON`、`KR_RUST_SCHEDULER=ON`、Release，新增
     `--expect-wgpu {on,off,any}`（默认 any，`--dist-only` 默认 on）；dist 精确三项
-    普通文件（拒绝符号链接/额外项）、`SHA256SUMS` 恰好一行仅 `libkrkrsdl3.so`、
+    普通文件（拒绝符号链接/额外项）、`SHA256SUMS` 恰好一行仅 `libkrkrwgpu3.so`、
     runtime.md 全 marker 无本地路径；新增 `--dist-only --dist` 供下载后/发布前无
     构建树复核。
   - 新增 `script/test-native-guards.sh`：正向（build+dist 与 dist-only）通过后对
@@ -2220,7 +2220,7 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 本地验证（S8 C/D 构建目录 + 04 测试宿主 APK，非干净目录）：
   - `bash script/package-native.sh C /tmp/kr05-dist-c`（Build ID `18ee7c4f...`）、D
     `/tmp/kr05-dist-d`（`d95b75fe...`）成功；`check-native.py --build C --dist
-    /tmp/kr05-dist-c --apk NativeHost-debug.apk --map C/libkrkrsdl3.map
+    /tmp/kr05-dist-c --apk NativeHost-debug.apk --map C/libkrkrwgpu3.map
     --expect-wgpu on` 全 PASS（cmake/config、vcpkg 24 包无 SDL、compile_commands
     318 项、build/link、link map 32,728,551 B、dist、apk 4 dex/2 assets、无 SDL）；
     D `--expect-wgpu off` 全 PASS（compile_commands 317 项、map 24,242,881 B）；
@@ -2233,13 +2233,13 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
 - 远端首轮运行与 artifact 身份：`git push origin main` 后在 `main`（提交
   `58efa911f46f17708f08c62b2859ab8c81d12e87`）以 `gh workflow run
   native-runtime.yml --ref main -f publish=false` 触发 verify-only 运行
-  **50364445286**（<https://github.com/SIRENA-Core/krsdl3-android/actions/runs/50364445286>）：
+  **50364445286**（<https://github.com/SIRENA-Core/krkrwgpu3-android/actions/runs/50364445286>）：
   `verify-c` success、`verify-d` success、`redownload-verify` success、`publish`
   skipped（publish=false，未授权未触发）。`gh run download 50364445286 -n
-  native-arm64-single` 实际 artifact 恰好三文件：`libkrkrsdl3.so` 32,562,176 B /
+  native-arm64-single` 实际 artifact 恰好三文件：`libkrkrwgpu3.so` 32,562,176 B /
   Build ID `411f324afbdf9f64231963d5874ace413581a54b` / SHA-256
   `142267f2269c4b3728d558558dd5ac2cbb4e052e38de975623ce3c27825178d3`、
-  `SHA256SUMS` 81 B（单行仅 `libkrkrsdl3.so`）、`runtime.md` 1,577 B（`Source:
+  `SHA256SUMS` 81 B（单行仅 `libkrkrwgpu3.so`）、`runtime.md` 1,577 B（`Source:
   58efa911...`、`Platform:`/`Minimum:`/`Host constraints:`/`Fallback:` 等字段）；
   下载到本地后用 `check-native.py --dist-only --expect-wgpu on` 再次 PASS
   （Build ID/NEEDED 8/白名单/SHA/runtime 标记）。`gh release list` 无新 Release
@@ -2274,10 +2274,10 @@ BGM/语音/视频在打开失败时不再空指针崩溃。蓝牙/有线切换�
   `/Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/readme-clone`，HEAD `ad262d5`，
   `CUBISM_CORE_ROOT` 指向本机已授权副本）按 README 原样执行 C 组 configure
   （Release/arm64-v8a/android-28/flag 与工作流一致）、`cmake --build build-c
-  --target krkrsdl3 rust_contract pump_contract audio_contract`、`package-native.sh
+  --target krkrwgpu3 rust_contract pump_contract audio_contract`、`package-native.sh
   build-c dist-c`、同库构建 `NativeHost-debug.apk`、`check-native.py --build
-  build-c --dist dist-c --apk ... --map build-c/libkrkrsdl3.map --expect-wgpu on`
-  与 `test-native-guards.sh` 全部通过：dist `libkrkrsdl3.so` 32,564,072 B / Build ID
+  build-c --dist dist-c --apk ... --map build-c/libkrkrwgpu3.map --expect-wgpu on`
+  与 `test-native-guards.sh` 全部通过：dist `libkrkrwgpu3.so` 32,564,072 B / Build ID
   `a47faab4c4e1adcee5a801bf2a36752b76411131` / SHA-256
   `6ca4681ac0e84418879e22a376f6754659b55c714e33e67c686bd92f9284ca39`；checker
   PASS cmake/config（USE_SDL3=OFF、wgpu ON、rust ON）、vcpkg 24 包无 SDL、
@@ -2340,12 +2340,12 @@ underlay 直连/GPU 网格与 bottomUpReadback 契约。
   默认 optimized，Android 通过 `__system_property_get("debug.kr.l2d.legacy")`
   非空且非 0 切回原始 `BlitLayerLegacy` 逐像素除法对照，其他平台用
   `KR_L2D_LEGACY_BLIT`；`tests/render/README.md` 补字段/开关说明。
-- 构建身份（C，Release arm64-v8a）：`libkrkrsdl3.so` 32,566,056 B / Build ID
+- 构建身份（C，Release arm64-v8a）：`libkrkrwgpu3.so` 32,566,056 B / Build ID
   `e18225d4b0d4886b0f053bafd74e1bb20f34873c` / SHA-256
   `047165603bb4a6aed516c1a654872e55cdb7fc61b99ccd9bb3eb66300a7c94ec`；测试宿主
   `NativeHost-C-l2d.apk` 33,146,827 B / SHA-256
   `90684ed4fa75e6fd76caf4b3b04b3b2ee370b1bc1346e6342696382e684ae76a`（仅测试）。
-  D 组亦增量重编通过（`libkrkrsdl3.so` 28,767,304 B）。
+  D 组亦增量重编通过（`libkrkrwgpu3.so` 28,767,304 B）。
 - 真机测量（TB375FC Android 16 arm64 Mali-G615，炎孕6 隔离副本 4.7GB 含 plugin/
   读档包副本；走标题→つづきから→ロード 001-01→YES 进入 Live2D 场景；日志
   `Live2D hooks registered`、`Live2DModel.draw masks drawables=114 masked=13`、
@@ -2438,26 +2438,26 @@ CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、G
     `missing texture`。Android C/D 库与契约目标重新构建通过；C 组更新库在
     TB375FC 上启动《猫娘乐园1》标题页（`/tmp/android_c09_title.png`）显示正常。
 - 构建与产物身份（macOS `Release`，Xcode 27.0/SDK 27.0，Rust 1.96.0，
-  构建目录 `krsdl3-build/S9/macos`，`cmake --build ... --target krkrsdl3_macos`
+  构建目录 `krsdl3-build/S9/macos`，`cmake --build ... --target krkrwgpu3_macos`
   无待办；`cargo test --locked --release` 3 项通过）：
 
 | 产物 | 字节 | UUID/哈希 |
 | --- | ---: | --- |
-| `krkrsdl3_macos` | 17,283,648 | UUID `6D935384-6955-371E-96E4-050F79B3E3A0`；SHA-256 `70b0f2b91685768e2af0a61ac21926cd74aebb97cae66b526369b49190aae8a8` |
+| `krkrwgpu3_macos` | 17,283,648 | UUID `6D935384-6955-371E-96E4-050F79B3E3A0`；SHA-256 `70b0f2b91685768e2af0a61ac21926cd74aebb97cae66b526369b49190aae8a8` |
 
   另在全新目录 `S12/macos-clean` 重新 configure/build（Release，`-j 4`）成功：
-  `krkrsdl3_macos` 17,283,712 B / SHA-256
+  `krkrwgpu3_macos` 17,283,712 B / SHA-256
   `0d869018e1e1daccb5a7d114445d469977f2235a1bca3e822301656a0b29cde7`，
   `otool -L` 无 SDL，`/tmp/mac_scene` 启动/截图 640×360/quit rc0。
 
-  Android 回归产物：C `libkrkrsdl3.so` 32,568,616 B Build ID
+  Android 回归产物：C `libkrkrwgpu3.so` 32,568,616 B Build ID
   `e2800ae937e45ad307f4e1c9fd231205149f9b88` SHA-256
   `5a46fc3325f559453734285ea754a5acfc611215beac109560276666587c820e`；
-  D `libkrkrsdl3.so` 28,767,304 B Build ID
+  D `libkrkrwgpu3.so` 28,767,304 B Build ID
   `7065413a0c592ee6271402a52eb60163da58b8db`（未受软件路径改动影响，与 08 相同）；
   测试宿主 `/tmp/NativeHost-C-09.apk` 18,319,134 B SHA-256
   `6ee399044b3db933c89158d980807019d792adac95b52d174b1d146bb07fd127`。
-- 动态依赖与进程映射：`otool -L krkrsdl3_macos` 仅列 ffmpeg/libpng/freetype/
+- 动态依赖与进程映射：`otool -L krkrwgpu3_macos` 仅列 ffmpeg/libpng/freetype/
   jpeg-turbo/libvorbis/opusfile/webp/oniguruma/plutovg/libz 与 Cocoa、Metal、
   QuartzCore、OpenGL、AudioToolbox、CoreAudio、CoreGraphics、ImageIO、
   CoreVideo、Foundation、IOKit、libobjc/libSystem 等系统库，无 SDL；运行
@@ -2519,7 +2519,7 @@ CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、G
   - README 记录两个加载等待与夹具原稿规则。
 - 最终真机长稳（均平板 HA2DY81R/TB375FC，Android 16/API 36，arm64-v8a，4 KiB 页，
   Mali-G615 MC5，2944×1840，隔离 fixture；只写测试包私有 `files/fixture`）：
-  - C 组（wgpu/Vulkan，`/tmp/NativeHost-C-09.apk` 内 `libkrkrsdl3.so` Build ID
+  - C 组（wgpu/Vulkan，`/tmp/NativeHost-C-09.apk` 内 `libkrkrwgpu3.so` Build ID
     `e2800ae937e45ad307f4e1c9fd231205149f9b88`，SHA-256
     `5a46fc3325f559453734285ea754a5acfc611215beac109560276666587c820e`）：
     `/tmp/soak_c_20_final.log` PASS，`minutes=22.45 phases=g2_new=ok,g2_emote=ok,
@@ -2555,7 +2555,7 @@ CoreAudio + 原生 UI/IME；共享 wgpu 后端补齐 GPU target 窗口绘制、G
   - Pixel_10a AVD：Android 17/API 37，16 KiB 页（`getconf PAGE_SIZE=16384`，
     `system-images/android-37.2/google_apis_playstore_ps16k/arm64-v8a`，1080×2424）；
     C 组 APK（08 库）启动/渲染/退出正常，日志 `KR wgpu ready: Vulkan`、
-    `Render backend initialized: wgpu`、`KRKRSDL3 quit successfully!`，截图
+    `Render backend initialized: wgpu`、`KRKRWGPU3 quit successfully!`，截图
     `/tmp/emu_c_scene.png`；未在该 AVD 跑 20min 混合。
   - `kr_api26` AVD：Android 8.0/API 26，arm64-v8a，2560×1600，SwiftShader；D 组
     `-DANDROID_PLATFORM=android-26` 构建（含 `glob_compat.cpp`）产物

@@ -190,9 +190,9 @@ void TVPDoTryBlock(tTVPTryBlockFunction tryblock,
 
 #include "ncbind/ncbind.hpp"
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
-#define PLUGIN_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-plugin", __VA_ARGS__)
+#define PLUGIN_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-plugin", __VA_ARGS__)
 #else
 #include "Platform.h"
 #define PLUGIN_LOGI(...) TVPConsoleLog(__VA_ARGS__)

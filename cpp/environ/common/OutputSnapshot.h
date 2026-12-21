@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 struct OutputSize
 {
@@ -35,4 +35,4 @@ struct OutputSnapshot
         return true;
     }
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

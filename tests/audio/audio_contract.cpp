@@ -1,7 +1,7 @@
 // Self-contained contract test for cpp/environ/android/audio_aaudio.cpp.
 //
 // The test links audio_aaudio.cpp compiled with KR_TEST_AAUDIO_FAKE=1 and
-// tests/audio/aaudio_fake.cpp. It does not link krkrsdl3 or SDL; the log and
+// tests/audio/aaudio_fake.cpp. It does not link krkrwgpu3 or SDL; the log and
 // PCM conversion stubs below provide only the symbols audio_aaudio.cpp uses.
 #include "tjsCommHead.h"
 #include "PlatformAudio.h"
@@ -64,7 +64,7 @@ void ClearLogs()
 }
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace native
 {
@@ -104,7 +104,7 @@ void LogError(const char* format, ...)
     va_end(args);
 }
 } // namespace native
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 void TVPConvertPCMTo16bits(tjs_int16* output, const void* input, const tTVPWaveFormat& format,
                            tjs_int count, bool downmix)

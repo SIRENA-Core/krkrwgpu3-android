@@ -18,7 +18,7 @@ void UpdateSurface(int width, int height, bool destroyed);
 
 // native_session.cpp
 void RunNativeEngine(uint64_t generation, std::vector<std::string> args);
-void PostEngineEvent(const krkrsdl3::EngineEvent& event);
+void PostEngineEvent(const krkrwgpu3::EngineEvent& event);
 
 // native_ui.cpp
 void CancelHostUiRequests();

@@ -199,7 +199,7 @@ void TestPointerContract()
 
         char small[9];
         std::memset(small, 'x', sizeof(small));
-        const size_t needed = krkrsdl3_layer_accessibility_json(small, sizeof(small));
+        const size_t needed = krkrwgpu3_layer_accessibility_json(small, sizeof(small));
         CHECK(needed > sizeof(small));
         CHECK(small[sizeof(small) - 1] == '\0');
         CHECK(std::string(small) == "{\"root\":");

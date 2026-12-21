@@ -31,7 +31,7 @@
 #include "WindowIntf.h"
 #include "tjsInterCodeGen.h"
 #include "tjsObject.h"
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
 #endif
 
@@ -1084,7 +1084,7 @@ void TVPExecuteStorage(const ttstr& name,
 }
 //---------------------------------------------------------------------------
 //---------------------------------------------------------------------------
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 // 诊断辅助：把脚本原样 dump 到 savedata 便于分析（受保护 xp3 内的字节码也能导出）
 static void DumpScriptToSavedata(const tjs_char* name,
                                  const tjs_char* outname,
@@ -1107,7 +1107,7 @@ static void DumpScriptToSavedata(const tjs_char* name,
                 {
                     fwrite(buf.data(), 1, (size_t)size, f);
                     fclose(f);
-                    __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd",
+                    __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-loadwd",
                                         "dumped %s to %s (%llu bytes)",
                                         ttstr(name).AsStdString().c_str(),
                                         out.AsStdString().c_str(),
@@ -1119,7 +1119,7 @@ static void DumpScriptToSavedata(const tjs_char* name,
     }
     catch (...)
     {
-        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "dump %s failed",
+        __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-loadwd", "dump %s failed",
                             ttstr(name).AsStdString().c_str());
     }
 }
@@ -1148,12 +1148,12 @@ void TVPExecuteStorage(const ttstr& name,
         }
     }
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
     // 诊断：打印 win32dialog.tjs 的实际加载路径（区分根目录明文版 vs xp3 内字节码版）
     if (name == TJS_N("win32dialog.tjs"))
     {
         ttstr ph(TVPSearchPlacedPath(name));
-        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd",
+        __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-loadwd",
                             "loading win32dialog.tjs place=%s", ph.AsStdString().c_str());
         // 执行前检查全局 WIN32Dialog 状态（异常时输出 EX）
         try
@@ -1164,12 +1164,12 @@ void TVPExecuteStorage(const ttstr& name,
                       "WIN32Dialog.Header)+' I='+(typeof WIN32Dialog.Items);}catch(e){return "
                       "'EX:'+e;}})()"),
                 &v1);
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "BEFORE %s",
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-loadwd", "BEFORE %s",
                                 ttstr(v1.AsStringNoAddRef()).AsStdString().c_str());
         }
         catch (...)
         {
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-loadwd", "BEFORE EX(throw)");
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-loadwd", "BEFORE EX(throw)");
         }
     }
 
@@ -1193,7 +1193,7 @@ void TVPExecuteStorage(const ttstr& name,
     }
 #endif
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
     // 诊断：AfterInit 执行前探测 kag / SystemAction / SystemHook 状态
     {
         ttstr lname(name);

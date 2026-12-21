@@ -40,7 +40,7 @@ void logCompatOnce(const tjs_char *module, const tjs_char *message) {
     if(emitted[key])
         return;
     emitted[key] = true;
-    TVPAddLog(ttstr(TJS_N("krkrsdl3 compat plugin ")) + module + TJS_N(": ") +
+    TVPAddLog(ttstr(TJS_N("krkrwgpu3 compat plugin ")) + module + TJS_N(": ") +
               message);
 }
 
@@ -880,7 +880,7 @@ void registerLayeredWindowCompat() {
     }
     global->Release();
     TVPAddLog(TJS_N(
-        "krkrsdl3 compat plugin layeredwindow.dll: host Layer tree owns dialog composition"));
+        "krkrwgpu3 compat plugin layeredwindow.dll: host Layer tree owns dialog composition"));
 }
 
 void unregisterLayeredWindowCompat() {

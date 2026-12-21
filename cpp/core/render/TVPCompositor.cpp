@@ -1,6 +1,6 @@
 #include "tjsCommHead.h"
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
 #endif
 
@@ -10,7 +10,7 @@
 #include "wgpu/Output.h"
 #include <unordered_map>
 #endif
-#include "krkrsdl3_stage.h"
+#include "krkrwgpu3_stage.h"
 #ifdef KR_ENABLE_VULKAN
 #include "vulkan/Presenter.h"
 #include <unordered_map>
@@ -35,7 +35,7 @@
 //---------------------------------------------------------------------------
 static std::vector<TVPSprite*> renderTexture;
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // SDL can deliver Android lifecycle events outside the render thread.
 static std::atomic<bool> TVPPresentRequested{true};
@@ -120,8 +120,8 @@ bool checkGLExtension(const std::string& extname)
 }
 
 // 全部都在这里搞定
-static GLuint krkrsdl3_program = 0, krkrsdl3_vao = 0, krkrsdl3_vbo = 0, krkrsdl3_ebo = 0;
-#if _KRKRSDL3_GL
+static GLuint krkrwgpu3_program = 0, krkrwgpu3_vao = 0, krkrwgpu3_vbo = 0, krkrwgpu3_ebo = 0;
+#if _KRKRWGPU3_GL
 const char* vertexShaderSrc = R"(
 #version 330 core
 layout (location = 0) in vec3 aPos;
@@ -244,8 +244,8 @@ GLuint createProgram()
 
 bool CheckWindowProgram()
 {
-    krkrsdl3_program = createProgram();
-    return krkrsdl3_program != 0;
+    krkrwgpu3_program = createProgram();
+    return krkrwgpu3_program != 0;
 }
 #else
 bool CheckWindowProgram()
@@ -312,7 +312,7 @@ public:
 } // namespace
 
 extern "C" __attribute__((visibility("default")))
-int32_t krkrsdl3_register_stage(const KrStageHost* host)
+int32_t krkrwgpu3_register_stage(const KrStageHost* host)
 {
     if (stageBusy)
         return 0;
@@ -347,16 +347,16 @@ static void GL_BaseSet(int w, int h)
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (krkrsdl3_program == 0 || glIsProgram(krkrsdl3_program) != GL_TRUE)
-        krkrsdl3_program = createProgram();
-    if (!krkrsdl3_vao)
+    if (krkrwgpu3_program == 0 || glIsProgram(krkrwgpu3_program) != GL_TRUE)
+        krkrwgpu3_program = createProgram();
+    if (!krkrwgpu3_vao)
     {
-        glGenVertexArrays(1, &krkrsdl3_vao);
-        glGenBuffers(1, &krkrsdl3_vbo);
-        glGenBuffers(1, &krkrsdl3_ebo);
+        glGenVertexArrays(1, &krkrwgpu3_vao);
+        glGenBuffers(1, &krkrwgpu3_vbo);
+        glGenBuffers(1, &krkrwgpu3_ebo);
         // VBO
-        glBindVertexArray(krkrsdl3_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, krkrsdl3_vbo);
+        glBindVertexArray(krkrwgpu3_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, krkrwgpu3_vbo);
         // 顶点数据
         float vertices[] = {
             // 位置          // 纹理坐标
@@ -367,7 +367,7 @@ static void GL_BaseSet(int w, int h)
         };
         glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
         // EBO
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, krkrsdl3_ebo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, krkrwgpu3_ebo);
         unsigned int indices[] = {
             0, 1, 2, // 第一个三角形
             2, 3, 0  // 第二个三角形
@@ -382,38 +382,38 @@ static void GL_BaseSet(int w, int h)
                               (void*)(3 * sizeof(float)));
         glEnableVertexAttribArray(1);
     }
-    glUseProgram(krkrsdl3_program);
-    glBindVertexArray(krkrsdl3_vao);
+    glUseProgram(krkrwgpu3_program);
+    glBindVertexArray(krkrwgpu3_vao);
 }
 static void GL_BaseShutdown()
 {
-    if (krkrsdl3_ebo)
+    if (krkrwgpu3_ebo)
     {
-        glDeleteBuffers(1, &krkrsdl3_ebo);
-        krkrsdl3_ebo = 0;
+        glDeleteBuffers(1, &krkrwgpu3_ebo);
+        krkrwgpu3_ebo = 0;
     }
-    if (krkrsdl3_vbo)
+    if (krkrwgpu3_vbo)
     {
-        glDeleteBuffers(1, &krkrsdl3_vbo);
-        krkrsdl3_vbo = 0;
+        glDeleteBuffers(1, &krkrwgpu3_vbo);
+        krkrwgpu3_vbo = 0;
     }
-    if (krkrsdl3_vao)
+    if (krkrwgpu3_vao)
     {
-        glDeleteVertexArrays(1, &krkrsdl3_vao);
-        krkrsdl3_vao = 0;
+        glDeleteVertexArrays(1, &krkrwgpu3_vao);
+        krkrwgpu3_vao = 0;
     }
-    if (krkrsdl3_program)
+    if (krkrwgpu3_program)
     {
-        glDeleteProgram(krkrsdl3_program);
-        krkrsdl3_program = 0;
+        glDeleteProgram(krkrwgpu3_program);
+        krkrwgpu3_program = 0;
     }
 }
 static void GL_DrawTexture(TVPSprite* sp, int w, int h)
 {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, (GLuint)sp->texture.gpuTexture);
-    glUniform1i(glGetUniformLocation(krkrsdl3_program, "texture1"), 0);
-    glUniform2f(glGetUniformLocation(krkrsdl3_program, "windowSize"), w, h);
+    glUniform1i(glGetUniformLocation(krkrwgpu3_program, "texture1"), 0);
+    glUniform2f(glGetUniformLocation(krkrwgpu3_program, "windowSize"), w, h);
     float currScale = std::min(((float)w) / sp->width, ((float)h) / sp->height);
     sp->scale = currScale;
     float scaledW = currScale * sp->width;
@@ -422,8 +422,8 @@ static void GL_DrawTexture(TVPSprite* sp, int w, int h)
     sp->xPos = xPos;
     float yPos = (h - scaledH) / 2.0;
     sp->yPos = yPos;
-    glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Position"), xPos / w, yPos / h);
-    glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), scaledW / w, scaledH / h);
+    glUniform2f(glGetUniformLocation(krkrwgpu3_program, "texture_Position"), xPos / w, yPos / h);
+    glUniform2f(glGetUniformLocation(krkrwgpu3_program, "texture_Size"), scaledW / w, scaledH / h);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
 #endif
@@ -990,7 +990,7 @@ public:
     void EndFrame() override
     {
         if (frameW > 0 && frameH > 0 && !framePixels.empty())
-            krkrsdl3::software::PresentFrame(reinterpret_cast<const uint8_t*>(framePixels.data()),
+            krkrwgpu3::software::PresentFrame(reinterpret_cast<const uint8_t*>(framePixels.data()),
                                              frameW, frameH, frameW * 4);
     }
     void* CreateWindowTexture(int width, int height) override
@@ -1862,7 +1862,7 @@ public:
 };
 
 #if defined(KR_ENABLE_GL_RENDERER)
-#if _KRKRSDL3_GL
+#if _KRKRWGPU3_GL
 static const char* meshVertexShaderSrc = R"(
 #version 330 core
 layout (location = 0) in vec2 aPos;
@@ -1980,7 +1980,7 @@ void main()
 )";
 #endif
 
-#if _KRKRSDL3_GL
+#if _KRKRWGPU3_GL
 static const char* layerFragmentShaderSrc = R"(
 #version 330 core
 out vec4 FragColor;
@@ -2413,10 +2413,10 @@ public:
         // 这里显式恢复窗口四边形所需的全部状态，不能假定 BeginFrame 的 GL_BaseSet 仍然有效。
         glDisable(GL_DEPTH_TEST);
         BindWindowOutput(WinWidth, WinHeight);
-        glUseProgram(krkrsdl3_program);
-        glBindVertexArray(krkrsdl3_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, krkrsdl3_vbo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, krkrsdl3_ebo);
+        glUseProgram(krkrwgpu3_program);
+        glBindVertexArray(krkrwgpu3_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, krkrwgpu3_vbo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, krkrwgpu3_ebo);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         if (premultiplied)
@@ -2443,11 +2443,11 @@ public:
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texId);
-        glUniform1i(glGetUniformLocation(krkrsdl3_program, "texture1"), 0);
-        glUniform1i(glGetUniformLocation(krkrsdl3_program, "dialogAlpha"), DialogAlpha ? 1 : 0);
-        glUniform1i(glGetUniformLocation(krkrsdl3_program, "flipV"), FlipV ? 1 : 0);
-        glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Position"), posX, posY);
-        glUniform2f(glGetUniformLocation(krkrsdl3_program, "texture_Size"), width, height);
+        glUniform1i(glGetUniformLocation(krkrwgpu3_program, "texture1"), 0);
+        glUniform1i(glGetUniformLocation(krkrwgpu3_program, "dialogAlpha"), DialogAlpha ? 1 : 0);
+        glUniform1i(glGetUniformLocation(krkrwgpu3_program, "flipV"), FlipV ? 1 : 0);
+        glUniform2f(glGetUniformLocation(krkrwgpu3_program, "texture_Position"), posX, posY);
+        glUniform2f(glGetUniformLocation(krkrwgpu3_program, "texture_Size"), width, height);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
     }
     bool CopyTexture(TVPSprite* sp,
@@ -2571,7 +2571,7 @@ public:
         glBindFramebuffer(GL_FRAMEBUFFER, CurrentTarget->fbo);
         glViewport(0, 0, CurrentTarget->width, CurrentTarget->height);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-#if _KRKRSDL3_GL
+#if _KRKRWGPU3_GL
         glClearDepth(-1.0f);
 #else
         glClearDepthf(-1.0f);
@@ -2661,10 +2661,10 @@ public:
         glBindTexture(GL_TEXTURE_2D, texture->id);
         glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8e8c, width, height, 0,
                                (GLsizei)level0Size, data);
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
         if (const GLenum err = glGetError())
         {
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-gles",
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-gles",
                                 "ETC2 upload err=0x%x w=%d h=%d size=%zu", err, width, height,
                                 level0Size);
         }
@@ -3338,4 +3338,4 @@ void TVPClearAllTexture()
     TVPRequestPresent();
 }
 
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

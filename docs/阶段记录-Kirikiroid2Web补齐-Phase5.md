@@ -33,7 +33,7 @@
 | 检查 | 结果 |
 |---|---|
 | `git diff --check` | 通过 |
-| macOS 宿主构建 | 通过（`cmake --build .../S9/macos --target krkrsdl3_macos -j 8`） |
+| macOS 宿主构建 | 通过（`cmake --build .../S9/macos --target krkrwgpu3_macos -j 8`） |
 | Android C 组（wgpu） | 通过（S12/C-inject，含 W1 后端与 Phase 5 改动） |
 | Android D 组（软件） | 通过（S12/D-api26） |
-| 运行时冒烟 | Phase 5 的脚本冒烟待真机/宿主恢复 GUI 会话后执行（本轮 `krkrsdl3_macos` 报 `KR Metal output unavailable: surface open failed`，为环境窗口会话问题，非编译错误） |
+| 运行时冒烟 | Phase 5 的脚本冒烟待真机/宿主恢复 GUI 会话后执行（本轮 `krkrwgpu3_macos` 报 `KR Metal output unavailable: surface open failed`，为环境窗口会话问题，非编译错误） |

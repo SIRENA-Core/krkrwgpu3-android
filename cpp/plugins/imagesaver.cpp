@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "PluginStub.h" 移除; "GraphicsLoaderIntf.h" ->
+ *   - include 适配 krkrwgpu3: "PluginStub.h" 移除; "GraphicsLoaderIntf.h" ->
  *     "TVPGraphicsLoader.h"(TVPClearGraphicCache); "ncbind.hpp" ->
  *     "ncbind/ncbind.hpp"; 新增 "TVPStorage.h"(TVPCreateStream) +
  *     "TVPMsg.h"(TVPThrowExceptionMessage/TVPAddLog)

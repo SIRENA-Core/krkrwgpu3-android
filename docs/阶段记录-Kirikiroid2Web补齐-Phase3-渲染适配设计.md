@@ -1,7 +1,7 @@
 # Phase 3 渲染适配设计（motionplayer → 当前渲染栈）
 
 - 依据：只读调研代理对 krkr2-web `cpp/plugins/motionplayer` 与当前 `cpp/core/render`、`DrawDeviceD3D`、`tjsNativeLayer` 的逐点映射
-- 结论：**不能**直接沿用参照的 `TVPGetRenderManager("opengl")` / 软件 manager；也**不必**把上层类型全量改写成 `iTVPRenderBackend`。采用兼容层：保留 `iTVPRenderManager` / `iTVPTexture2D` 形态，内部委托当前 `krkrsdl3::iTVPRenderBackend`（software + wgpu），GL 直调改后端 stencil API。
+- 结论：**不能**直接沿用参照的 `TVPGetRenderManager("opengl")` / 软件 manager；也**不必**把上层类型全量改写成 `iTVPRenderBackend`。采用兼容层：保留 `iTVPRenderManager` / `iTVPTexture2D` 形态，内部委托当前 `krkrwgpu3::iTVPRenderBackend`（software + wgpu），GL 直调改后端 stencil API。
 
 ## 1. 参照渲染调用点
 
@@ -18,7 +18,7 @@
 
 ## 2. 当前可用替代
 
-- `krkrsdl3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h:34-211`）：`CreateTarget/SetTarget/ClearTarget/LockTarget/GetTargetTexture/UpdateTargetTexture/CreateTexture/UpdateTexture/DestroyTexture/SetMask/SetBlendMode/DrawMesh/LayerSetBlend/LayerDrawRect`；混合码 `MBC_PMA_*`。
+- `krkrwgpu3::iTVPRenderBackend`（`cpp/core/render/TVPCompositor.h:34-211`）：`CreateTarget/SetTarget/ClearTarget/LockTarget/GetTargetTexture/UpdateTargetTexture/CreateTexture/UpdateTexture/DestroyTexture/SetMask/SetBlendMode/DrawMesh/LayerSetBlend/LayerDrawRect`；混合码 `MBC_PMA_*`。
 - 软件实现 `TVPCompositor.cpp:431-1365`：RGBA 目标；`BlendPixels:496-570` 仅支持 0/1/3/4/6/21/30-32；`DrawMesh:1134`；`SetMask` alpha≥128；无 stencil / alpha-test。
 - wgpu 实现 `cpp/core/render/wgpu/Backend.inc` + Rust `rust/presenter/{krwg.h,gpu.rs,mesh.wgsl,lib.rs}`：仅 alpha/mul/uniform/PMA；`depth_stencil: None`；`KrMeshCmd` 无 stencil/alpha-test 字段。
 - `iTVPRenderManager` 接口仍编译（`RenderManager.h`），但 `"opengl"` manager 被 `KR_ENABLE_GL_RENDERER` 排除，默认只有 software；`TVPSetRenderManager` 无调用点，wgpu 下 `TVPIsSoftwareRenderManager()` 仍为 true。
@@ -28,7 +28,7 @@
 ## 3. 适配架构
 
 1. **新增 `motion::CompatRenderManager : iTVPRenderManager` + `motion::BackendTexture2D : iTVPTexture2D`**（`cpp/plugins/motionplayer/RenderCompat.*`、`BackendTexture2D.*`）：
-   - 内部全部委托 `krkrsdl3::TVPGetRenderBackend()`；`GetRenderMethod/GetOrCompileRenderMethod` 以名称+参数槽模拟（`StretchType`、`Color4B`、`Opa`、`AlphaTest` 阈值等）。
+   - 内部全部委托 `krkrwgpu3::TVPGetRenderBackend()`；`GetRenderMethod/GetOrCompileRenderMethod` 以名称+参数槽模拟（`StretchType`、`Color4B`、`Opa`、`AlphaTest` 阈值等）。
    - `BackendTexture2D` 持有后端 texture/target handle + CPU shadow（实现 `GetTextureHandle/IsCPUResident/GetScanLineForRead/Update`；局部矩形更新暂按 shadow 后整幅上传）。
    - 上层 `iTVPTexture2D` 持有者（ResourceManager/SourceCache/EmoteEngine/Player/LayerBitmap）不改类型。
 2. **`iTVPRenderBackend` 新增能力（默认空实现 + 能力位）**：

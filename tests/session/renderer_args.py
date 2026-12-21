@@ -15,7 +15,7 @@ printed.
 Preconditions
 -------------
 - The tests/session/host debug package is installed with SESSION_LIBS holding
-  the wgpu kernel (libSDL3.so and libkrkrsdl3.so), on an API 29+ arm64 device.
+  the wgpu kernel (libSDL3.so and libkrkrwgpu3.so), on an API 29+ arm64 device.
 - ANDROID_SERIAL selects that device; invoke with --isolated.
 - The script only operates on the isolated session test package, uses its own
   startup script, never reads or writes commercial game assets or user saves,
@@ -180,7 +180,7 @@ def wait_for_pid(serial, seconds=3.0):
 
 def read_logs(serial, pid):
     return adb_shell(serial, "logcat", "-d", "--pid=" + pid,
-                     "-s", "KRSDL3", "SDL/APP", "KRKRActivity", "KRWgpu", timeout=8)
+                     "-s", "KRKRWGPU3", "SDL/APP", "KRKRActivity", "KRWgpu", timeout=8)
 
 
 def first_text(matches, empty_text, formatter):

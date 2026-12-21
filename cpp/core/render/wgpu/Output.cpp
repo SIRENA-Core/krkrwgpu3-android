@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace krkrsdl3::wg
+namespace krkrwgpu3::wg
 {
 namespace
 {
@@ -109,7 +109,7 @@ Java_org_tvp_wgpu_EngineOutput_offer(JNIEnv* env, jclass, jlong id, jobject surf
         pending.swap(next);
     }
     ready.notify_one();
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
     return true;
 }
 
@@ -122,7 +122,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_EngineOutput_withdraw(JNIEnv
             old.swap(pending);
     }
     if (old)
-        krkrsdl3::platform::Wake();
+        krkrwgpu3::platform::Wake();
 }
 
 bool HasDisplayedSurface()
@@ -314,4 +314,4 @@ bool DrawMesh(const KrMeshCmd& cmd,
     return presenter &&
            krwg_draw_mesh(presenter, &cmd, vertices, vertexCount, indices, indexCount);
 }
-} // namespace krkrsdl3::wg
+} // namespace krkrwgpu3::wg

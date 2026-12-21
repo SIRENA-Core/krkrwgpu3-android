@@ -21,7 +21,7 @@
 | 3 | 游戏脚本 `AffineSourceLive2D.tjs` 字符串表：`Live2DModel`、`Live2DDevice`、`Live2DAdaptor`、`createModel`、`device.render`、`drawAffineGLES`、`getExpressionCount`、`getMotionGroupCount`、`setParameterValue`、`progress` 等全套 Live2D API | 设备 savedata 的 TJS 字节码转储（UTF-16 字符串表） |
 | 4 | 脚本 `d_057_live2d.tjs` 字符串表：`Plugins.link("krkrlive2d.dll")` | 同上 |
 | 5 | 本工程 `krkrgles.dll` 为空壳注册（`REGISTER_EMPTY_PLUGIN(krkrgles)`，注释"见移植计划 Phase 6"）；`krkrlive2d.dll` **完全未注册** | [dummyPluginStubs.cpp](../cpp/plugins/dummyPluginStubs.cpp) |
-| 6 | 上游 krkrsdl3 / RinneMobile / 本工程均无任何 Live2D 实现（`grep live2d` 无命中） | 代码库全量检索 |
+| 6 | 上游 krkrwgpu3 / RinneMobile / 本工程均无任何 Live2D 实现（`grep live2d` 无命中） | 代码库全量检索 |
 | 7 | **PC 版 `krkrlive2d.dll` 链接 Cubism 4 Core**（`csmGetMocVersion`、`csmHasMocConsistency`、`csmReviveMocInPlace`、`MOC3` 等字符串）→ 游戏模型为 **.moc3 / Cubism 3/4**，非老式 v2 `.moc` | DLL 字符串分析（从设备 pull 后 `strings`） |
 | 8 | `krkrgles.dll` 注册类：`GLESAdaptor`（ncbind） | 同上 |
 | 9 | **`live2d.xp3` 实测：共 36 个文件，全部为 `.l2d`**（自写 XP3 解析器按内核 XP3Archive.cpp 逻辑列举；arc 合计与文件尺寸吻合，解读可信） | 从设备拉取 440MB 归档本地分析 |
@@ -106,7 +106,7 @@
 - 解析工具：自写 Python XP3 列举器（按内核 XP3Archive.cpp 的 index/File/info 结构 + 实测偏移，数据区从偏移 19 起、按 arc 累计定位段），已在本地完整列举/解包全部 36 个模型（临时脚本 `/tmp/yanyun6/xp3_list.py`，Phase 2 落地时迁入仓库 tools/ 复用）；清单见**附录 A**。
 
 **待办（测试床）**：
-- 建立"最小复现脚本"：在游戏项目外新增一个 demo 场景（或临时 .tjs），固定加载某一个模型并循环渲染，便于日志/截图对比（`krkrsdl3-loadwd` 已有 tjs dump 能力可复用为加载钩子）。
+- 建立"最小复现脚本"：在游戏项目外新增一个 demo 场景（或临时 .tjs），固定加载某一个模型并循环渲染，便于日志/截图对比（`krkrwgpu3-loadwd` 已有 tjs dump 能力可复用为加载钩子）。
 
 **验证**：demo 脚本在 stub（Phase 0）下不崩；`.l2d` 可经 `TVPCreateStream` 读取 → zip 解包 → Core 加载。
 
@@ -120,7 +120,7 @@
 - Android 构建：vcpkg/CMake 引入 arm64 预编译 `.so`（或源码编译 Core for Android）。
 - **`.l2d` 解包器**：zip 读取（可复用 Kirikiroid2/minizip——仓库已有 unzip.c）+ 内部条目定位（.moc3 / model3.json）；**纹理引用 png→ktx 扩展名映射**。
 - **KTX1 贴图加载**：解析 KTX1 头（glInternalFormat=0x8e8c ETC2、4096²、2 级 mipmap）→ `glCompressedTexImage2D` 直传；需评估 4096² 内存与上传耗时（首帧阻塞）。
-- 封装层 `krkrsdl3::Live2DCore`（独立于 TJS）：`Load(bytes)` → `csmReviveMocInPlace` / `csmInstantiateModel` → 暴露 drawable 数组、part 参数、参数 id/最小值/最大值、model matrix。
+- 封装层 `krkrwgpu3::Live2DCore`（独立于 TJS）：`Load(bytes)` → `csmReviveMocInPlace` / `csmInstantiateModel` → 暴露 drawable 数组、part 参数、参数 id/最小值/最大值、model matrix。
 - TJS 绑定（替换 Phase 0 的 no-op）：`Live2DModel.load(storage)` 走封装层；`getExpressionCount/getMotionGroupCount/getParameterCount/getPartCount/getEventCount` 等查询从实例读出**真实值**（这是让脚本分支正确、CG 能"走完流程"的关键）。
 
 **验证**：demo 日志输出该模型真实参数/drawable 数量；贴图上传成功（GL 无报错）；对照 PC 版（若有）或文档值。
@@ -145,7 +145,7 @@
 
 - 接入 `csmMotion`（.mtn3）播放：`Live2DModel.startMotion/stopMotion/progress/isPlaying/getCurrentMotions`（当前 no-op）接真实状态机；`setExpression/fixExpression` 接 `csmExpression`（.exp3）。
 - 参数驱动：`setParameterValue/setDiffParameterValue/getParameterValue`；`sync` + voice 值（`setVoiceValue/setVoiceMode`）接 game 脚本的语音口型；`setBlinkingMode/addEyeBlinkId` 接 `csmEyeBlink`。
-- `updateTime`/时钟源：用 krkrsdl3 统一定时器，避免脚本时间源漂移。
+- `updateTime`/时钟源：用 krkrwgpu3 统一定时器，避免脚本时间源漂移。
 - 简化项（可后置）：physics、mosaic、variableMotion、对称/反转。
 
 **验证**：demo 中角色呼吸/眨眼/口型/表情切换可见；`getExpressionCount` 等返回值与模型实际一致（游戏 UI 的 Live2D 设置页能列出项目）。
@@ -155,7 +155,7 @@
 ### Phase 5 — KAG 集成与真机验证
 
 - 让 `AffineSourceLive2D` 的期望流程完整跑通：`createModel → load → device.render → drawAffineGLES → progress`。
-- 与汉化共存：本游戏已走 patch.xp3 优先的 AutoPath（first-wins），模型/脚本命中源验证（复用 `krkrsdl3-scn` 风格的命中日志按需扩展）。
+- 与汉化共存：本游戏已走 patch.xp3 优先的 AutoPath（first-wins），模型/脚本命中源验证（复用 `krkrwgpu3-scn` 风格的命中日志按需扩展）。
 - 性能与内存：大贴图（2K/4K atlas）GL 上传节流（脏区域、mipmap 按需）、多模型缓存（模型常驻 LRU）、退出 CG 时释放 Core 实例。
 - 真机验收：跑通 `§2.1` 验收清单；logcat 采集一轮；对比 PC 截图关键帧。
 
@@ -216,17 +216,17 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 **完成改动**：
 | 文件 | 内容 |
 |---|---|
-| `cpp/plugins/krkrlive2d.cpp`（新增） | 注册 `krkrlive2d.dll`：Live2DModel（62 个方法 + device 属性）/Live2DDevice/Live2DMatrix，no-op 实现；load 读取存储并记日志（`krkrsdl3-live2d` tag） |
+| `cpp/plugins/krkrlive2d.cpp`（新增） | 注册 `krkrlive2d.dll`：Live2DModel（62 个方法 + device 属性）/Live2DDevice/Live2DMatrix，no-op 实现；load 读取存储并记日志（`krkrwgpu3-live2d` tag） |
 | `cpp/plugins/krkrgles.cpp`（新增） | 注册 `krkrgles.dll`：GLESModule/GLESAdaptor/OGLDrawDevice，方法面对齐 AetherKiri；createModel/createDevice/createMatrix 经 `new Live2DModel()` 等表达式创建（需 krkrlive2d 模块已注册） |
 | `cpp/plugins/dummyPluginStubs.cpp` | 移除 `krkrgles` 空壳注册（避免模块名冲突） |
 | `cpp/plugins/CMakeLists.txt` | 加入 krkrgles.cpp / krkrlive2d.cpp |
 
-**构建与部署**：`out/android-arm64` ninja 编译通过（NDK 27.1）；libkrkrsdl3.so（28MB）部署至 TyranorNext `engine/src/main/jniLibs/arm64-v8a/`。
+**构建与部署**：`out/android-arm64` ninja 编译通过（NDK 27.1）；libkrkrwgpu3.so（28MB）部署至 TyranorNext `engine/src/main/jniLibs/arm64-v8a/`。
 
 **修复项**：`StorageIntf.h` 不存在 → 换 `TVPStorage.h`（TVPCreateStream 声明处）。
 
 **待用户验证**（= §2.1 Phase 0 验收）：
-- yanyun6krkr 动态 CG 场景：不再出现 `CALLD on void` / MemberNotFound 弹窗；可正常存/读档；CG 仍黑屏（预期）；日志应出现 `LoadModule(krkrlive2d.dll)` 与 `krkrsdl3-live2d` 的 load/render 记录。
+- yanyun6krkr 动态 CG 场景：不再出现 `CALLD on void` / MemberNotFound 弹窗；可正常存/读档；CG 仍黑屏（预期）；日志应出现 `LoadModule(krkrlive2d.dll)` 与 `krkrwgpu3-live2d` 的 load/render 记录。
 - 回归：M2 / DRACU-RIOT / 7days 冒烟。
 
 ### Phase 1 — 素材确认与格式定案（2026-09-09）
@@ -240,12 +240,12 @@ docs/Live2D动态CG移植计划.md        // 本文档（随阶段更新执行�
 |---|---|
 | `cpp/plugins/live2d/l2d_container.{h,cpp}`（新增） | `.l2d` zip 极简解析（Central Directory + raw deflate）+ KTX1 头解析（internalFormat/尺寸/mip），独立于 Core 可编译 |
 | `cpp/core/render/TVPCompositor.h/.cpp` | `iTVPRenderBackend` 新增 `CreateETC2Texture()`（默认 nullptr 不支持）；GL 后端实现 ETC2 多 mip `glCompressedTexImage2D` 直传（GLES3 核心格式 0x8e8c，扫描线自动 4 字节对齐） |
-| `cpp/plugins/krkrlive2d.cpp` | `Live2DModel.load` 不再纯 no-op：读 .l2d 后解析容器并输出摘要日志（`krkrsdl3-live2d`：entries/moc3/ktx/motion3 计数 + 首个 KTX 格式）——Core 到位前即可真机验证容器层 |
+| `cpp/plugins/krkrlive2d.cpp` | `Live2DModel.load` 不再纯 no-op：读 .l2d 后解析容器并输出摘要日志（`krkrwgpu3-live2d`：entries/moc3/ktx/motion3 计数 + 首个 KTX 格式）——Core 到位前即可真机验证容器层 |
 | `cpp/plugins/CMakeLists.txt` | 加入 l2d_container.cpp |
 
 **构建与部署**：ninja 编译通过（18 目标）；.so 部署至 TyranorNext jniLibs。
 
-**验证预期（随 Phase 0 一起）**：logcat `krkrsdl3-live2d` 应输出 `container id=N entries=5 moc3=1 ktx=1 motion3=3` 及 `ktx ... internalFormat=0x8e8c 4096x4096 mips=2`。
+**验证预期（随 Phase 0 一起）**：logcat `krkrwgpu3-live2d` 应输出 `container id=N entries=5 moc3=1 ktx=1 motion3=3` 及 `ktx ... internalFormat=0x8e8c 4096x4096 mips=2`。
 
 **待办（依赖 Cubism Core SDK）**：Core 实例化（csmReviveMocInPlace/csmInstantiateModel）、model3.json 解析、motion/exp 播放、drawable → DrawMesh 渲染（Phase 2b~4）。
 
@@ -272,7 +272,7 @@ CMake 在 arm64-v8a 时链接并编译封装层（其他 ABI 自动跳过）。
 **改动**：
 | 文件 | 内容 |
 |---|---|
-| `cpp/plugins/live2d/live2d_core.{h,cpp}`（新增） | `krkrsdl3::Live2DModelCore`：moc3 → `csmReviveMocInPlace`（64B 对齐缓冲）+ `csmInitializeModelInPlace`（16B 对齐）→ 参数/Part/Drawable 查询、`Update()`、`ResetModel()`（参数回默认值）、画布信息 |
+| `cpp/plugins/live2d/live2d_core.{h,cpp}`（新增） | `krkrwgpu3::Live2DModelCore`：moc3 → `csmReviveMocInPlace`（64B 对齐缓冲）+ `csmInitializeModelInPlace`（16B 对齐）→ 参数/Part/Drawable 查询、`Update()`、`ResetModel()`（参数回默认值）、画布信息 |
 | `cpp/plugins/krkrlive2d.cpp` | `Live2DModel` 持有 Core 实例：`load` 成功后加载 .moc3 并输出统计日志；`getParameterCount/getPartCount/getParameterValue/setParameterValue/getParameterInfo` 改为真实查询（arm64；其他 ABI 保持 no-op） |
 | `cpp/plugins/CMakeLists.txt` / `cpp/cmake_main.txt` | live2d_core.cpp arm64 门控 + 头文件目录 + 静态库链接 |
 
@@ -280,7 +280,7 @@ CMake 在 arm64-v8a 时链接并编译封装层（其他 ABI 自动跳过）。
 - `cg_mv003_41.moc3`：Load=1，params=112 / parts=35 / drawables=91，canvas=**1920×1080** ppu=2000；drawable 与参数 id/值/范围均正常（ArtMesh*、ParamAngleX/EyesOpen…）
 - `ev_cg006_01.moc3`：params=35 / parts=49 / drawables=307，canvas=1920×1080 ppu=1080 ✓
 
-**待真机验证（部署 .so 后）**：logcat `krkrsdl3-live2d` 应输出 `Live2DModel.core id=N params=152 parts=98 drawables=282 canvas=1920x1080 ...`（已确认）。
+**待真机验证（部署 .so 后）**：logcat `krkrwgpu3-live2d` 应输出 `Live2DModel.core id=N params=152 parts=98 drawables=282 canvas=1920x1080 ...`（已确认）。
 **后续（Phase 3/4）**：drawable → DrawMesh 渲染、motion3.json 动画、KAG 集成。
 
 ### Phase 3a — drawable→DrawMesh 渲染管线（2026-09-09，待真机看 PNG）

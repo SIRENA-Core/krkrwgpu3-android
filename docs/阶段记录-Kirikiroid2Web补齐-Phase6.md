@@ -8,8 +8,8 @@
 
 | 文件/目录 | 内容 |
 |---|---|
-| `macos/CMakeLists.txt` | 将除 `macos_main.cpp` 外的宿主源抽为 OBJECT 库 `krkrsdl3_macos_core`，`krkrsdl3_macos` 通过 `$<TARGET_OBJECTS:...>` 链接；新增 `KR_BUILD_PLUGIN_TESTS`（默认 ON）并引入 `tests/plugin-tests` |
-| `tests/plugin-tests/CMakeLists.txt` | 新增 `plugin_tests` 可执行目标，链接 `krkrsdl3_macos_core` 对象与宿主库，定义 `TEST_FILES_PATH`，添加 ctest 用例；测试侧启用 `-ffp-contract=off` |
+| `macos/CMakeLists.txt` | 将除 `macos_main.cpp` 外的宿主源抽为 OBJECT 库 `krkrwgpu3_macos_core`，`krkrwgpu3_macos` 通过 `$<TARGET_OBJECTS:...>` 链接；新增 `KR_BUILD_PLUGIN_TESTS`（默认 ON）并引入 `tests/plugin-tests` |
+| `tests/plugin-tests/CMakeLists.txt` | 新增 `plugin_tests` 可执行目标，链接 `krkrwgpu3_macos_core` 对象与宿主库，定义 `TEST_FILES_PATH`，添加 ctest 用例；测试侧启用 `-ffp-contract=off` |
 | `tests/plugin-tests/run.sh` | host 测试运行脚本（支持 `PLUGIN_TESTS_BIN`/`KR_BUILD_DIR`，透传过滤参数） |
 | `tests/plugin-tests/main.cpp`、`test_config.h`、`support/ncb_test_support.h`、`tvp_get_list_at.cpp` | 测试入口、夹具路径与 TJS/ncbind 测试支持、存储列表 helper |
 | `tests/plugin-tests/files/tjs2/test.tjs` | 自建最小 TJS 夹具（不复制游戏资产） |
@@ -24,7 +24,7 @@
 | 项 | 结果 |
 |---|---|
 | `cmake --build .../S9/macos --target plugin_tests -j 8` | PASS |
-| `cmake --build .../S9/macos --target krkrsdl3_macos -j 8` | PASS（OBJECT 库重构后宿主可执行仍正常链接） |
+| `cmake --build .../S9/macos --target krkrwgpu3_macos -j 8` | PASS（OBJECT 库重构后宿主可执行仍正常链接） |
 | `./tests/plugin-tests/run.sh` | **398 cases：359 passed / 0 failed / 39 skipped** |
 | `[ttstr_hash]` 过滤运行 | 13 passed |
 | `ctest -N` | 发现 `plugin_tests` |

@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "ncbind.hpp" -> "ncbind/ncbind.hpp";
+ *   - include 适配 krkrwgpu3: "ncbind.hpp" -> "ncbind/ncbind.hpp";
  *     "tjs.h" 移除（ncbind 已传递）
  *   - TJS_W(...) 全部替换为 TJS_N(...)（本项目窄字符构建, tjs_char=char, 内部 UTF-8）
  *   - 与原版一致的兼容定位: WaveDSPFilter 为"参数持有 + 音频直通"实现,

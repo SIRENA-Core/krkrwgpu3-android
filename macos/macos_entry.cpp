@@ -50,14 +50,14 @@ bool applicationEntered = false;
 bool videoReady = false;
 bool presenting = false;
 std::atomic<uint64_t> outputGeneration{1};
-krkrsdl3::OutputSnapshot displayed;
+krkrwgpu3::OutputSnapshot displayed;
 std::string windowTitle = "TVP Engine";
 bool windowFullscreen = true;
 int storedWidth = 1280;
 int storedHeight = 720;
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -72,7 +72,7 @@ bool QuerySize(OutputSize& size)
     return w > 0 && h > 0;
 }
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 namespace
 {
@@ -117,12 +117,12 @@ const char* SchedReasonName(uint32_t reason)
 
 uint64_t SchedId()
 {
-    return krkrsdl3::HostSessionId();
+    return krkrwgpu3::HostSessionId();
 }
 
 uint64_t SchedNow()
 {
-    return krkrsdl3::platform::NowNs();
+    return krkrwgpu3::platform::NowNs();
 }
 
 // The native engine loop waits between ticks with platform::WaitEvent() using
@@ -208,7 +208,7 @@ struct SchedSummaryScope
         stats.size = static_cast<uint32_t>(sizeof(stats));
         if (kr_sched_get_stats(session, &stats) != KR_SCHED_OK)
             return;
-        krkrsdl3::native::LogInfo("KRSched rounds=%llu presents=%llu retries=%llu advance_us=%llu "
+        krkrwgpu3::native::LogInfo("KRSched rounds=%llu presents=%llu retries=%llu advance_us=%llu "
                 "queue_us=%llu reason=%s wait_ms=%u next_deadline_ms=%llu",
                 static_cast<unsigned long long>(stats.rounds),
                 static_cast<unsigned long long>(stats.presents),
@@ -220,23 +220,23 @@ struct SchedSummaryScope
     }
 };
 
-krkrsdl3::EngineResult FailOutput(const char* stage)
+krkrwgpu3::EngineResult FailOutput(const char* stage)
 {
     if (!outputFailed)
     {
         outputFailed = true;
         if (const uint64_t session = SchedId())
             kr_sched_report_fatal(session, SchedNow());
-        krkrsdl3::native::LogError("Render output unavailable: %s", stage);
+        krkrwgpu3::native::LogError("Render output unavailable: %s", stage);
         TVPShowSimpleMessageBox(TJS_N("Display output failed. Close the game and try again."),
                                 TVPGetPackageVersionString());
     }
-    return krkrsdl3::EngineResult::Failure;
+    return krkrwgpu3::EngineResult::Failure;
 }
 
 // Retry the same scene twice promptly, then allow time for Surface replacement.
 // Count failed submissions, not time spent paused or waiting for a drawable.
-krkrsdl3::EngineResult RetryPresent(const char* operation)
+krkrwgpu3::EngineResult RetryPresent(const char* operation)
 {
     const uint64_t session = SchedId();
     KrSchedRetryOut out{};
@@ -244,25 +244,25 @@ krkrsdl3::EngineResult RetryPresent(const char* operation)
     if (!session || kr_sched_report_retry(session, SchedNow(), &out) != KR_SCHED_OK)
         return FailOutput(operation);
     if (out.first_warning)
-        krkrsdl3::native::LogWarn("Render present failed: %s", operation);
+        krkrwgpu3::native::LogWarn("Render present failed: %s", operation);
     if (out.fail)
         return FailOutput(operation);
-    krkrsdl3::TVPRequestPresent();
-    return krkrsdl3::EngineResult::Continue;
+    krkrwgpu3::TVPRequestPresent();
+    return krkrwgpu3::EngineResult::Continue;
 }
 
 bool ActiveOutputDisplayedSurface()
 {
-    return krkrsdl3::wg::HasDisplayedSurface();
+    return krkrwgpu3::wg::HasDisplayedSurface();
 }
 
 bool MapFinger(float x, float y, int& px, int& py)
 {
     if (!ActiveOutputDisplayedSurface())
         return false;
-    auto sprite = krkrsdl3::KRKR_Get_Current_Sprite();
-    krkrsdl3::OutputSize current;
-    return sprite && krkrsdl3::platform::QuerySize(current) && current == displayed.size &&
+    auto sprite = krkrwgpu3::KRKR_Get_Current_Sprite();
+    krkrwgpu3::OutputSize current;
+    return sprite && krkrwgpu3::platform::QuerySize(current) && current == displayed.size &&
            sprite->width == displayed.gameW && sprite->height == displayed.gameH &&
            sprite->scale == displayed.scale && sprite->xPos == displayed.left &&
            sprite->yPos == displayed.top && displayed.Map(outputGeneration.load(), x, y, px, py);
@@ -304,10 +304,10 @@ void HostOnDeviceLost(void*) {}
 
 void HostOnDeviceReset(void*) {}
 
-const krkrsdl3::EngineEventHost& EventHost()
+const krkrwgpu3::EngineEventHost& EventHost()
 {
-    static const krkrsdl3::EngineEventHost host = [] {
-        krkrsdl3::EngineEventHost value;
+    static const krkrwgpu3::EngineEventHost host = [] {
+        krkrwgpu3::EngineEventHost value;
         value.context = nullptr;
         value.mapPointer = HostMapPointer;
         value.windowLogicalSize = HostWindowLogicalSize;
@@ -323,76 +323,76 @@ const krkrsdl3::EngineEventHost& EventHost()
 }
 } // namespace
 
-krkrsdl3::EngineResult krkrsdl3::StartEngine(int argc, char* argv[])
+krkrwgpu3::EngineResult krkrwgpu3::StartEngine(int argc, char* argv[])
 {
     inBackground.store(false);
     outputFailed = false;
     if (kr_rust_version() != KR_RUST_ABI_VERSION ||
         kr_rust_probe(KR_RUST_ABI_VERSION, 41, RustProbeIncrement) != 0)
     {
-        krkrsdl3::native::LogInfo("Rust scheduler ABI probe failed");
+        krkrwgpu3::native::LogInfo("Rust scheduler ABI probe failed");
         return EngineResult::Failure;
     }
     if (kr_sched_abi_version() != KR_SCHED_ABI_VERSION)
     {
-        krkrsdl3::native::LogInfo("Rust scheduler ABI v%u mismatch", KR_SCHED_ABI_VERSION);
+        krkrwgpu3::native::LogInfo("Rust scheduler ABI v%u mismatch", KR_SCHED_ABI_VERSION);
         return EngineResult::Failure;
     }
-    krkrsdl3::native::LogInfo("Rust scheduler ABI v%u probe passed", KR_RUST_ABI_VERSION);
+    krkrwgpu3::native::LogInfo("Rust scheduler ABI v%u probe passed", KR_RUST_ABI_VERSION);
 
     // exeName gameName args
     if (argc < 2)
     {
-        krkrsdl3::native::LogInfo("At least two parameters are required.");
+        krkrwgpu3::native::LogInfo("At least two parameters are required.");
         return EngineResult::Failure;
     }
     if (!TVPParseArguments(argc, argv))
         return EngineResult::Failure;
 
-    krkrsdl3::mac::RegisterUiBackend();
-    krkrsdl3::platform::InitializePump();
+    krkrwgpu3::mac::RegisterUiBackend();
+    krkrwgpu3::platform::InitializePump();
     videoReady = true;
     TVPSelectRenderer();
     if (TVPSettings.renderer != "wgpu")
     {
-        krkrsdl3::native::LogInfo("macOS host requires wgpu Metal (selected renderer: %s)",
+        krkrwgpu3::native::LogInfo("macOS host requires wgpu Metal (selected renderer: %s)",
                                   TVPSettings.renderer.c_str());
         return EngineResult::Failure;
     }
     if (!wg::Prepare(true))
     {
         const char* reason = wg::LastError();
-        krkrsdl3::native::LogError("KR Metal output unavailable: %s",
+        krkrwgpu3::native::LogError("KR Metal output unavailable: %s",
                                    reason ? reason : "unknown");
         return EngineResult::Failure;
     }
-    krkrsdl3::native::LogInfo("KR wgpu ready: Metal");
+    krkrwgpu3::native::LogInfo("KR wgpu ready: Metal");
 
     applicationEntered = true;
     if (!::Application->StartApplication())
     {
-        krkrsdl3::native::LogInfo("Game Start Failed.");
+        krkrwgpu3::native::LogInfo("Game Start Failed.");
         return EngineResult::Failure;
     }
     if (SessionStopping() || ::Application->StartupAborted())
         return EngineResult::Success;
 
-    krkrsdl3::mac::RestartAutomation();
+    krkrwgpu3::mac::RestartAutomation();
     // 初始帧数
     return HostTick();
 }
 
-krkrsdl3::EngineResult krkrsdl3::HandleEngineEvent(const krkrsdl3::EngineEvent& event)
+krkrwgpu3::EngineResult krkrwgpu3::HandleEngineEvent(const krkrwgpu3::EngineEvent& event)
 {
     return DispatchEngineEvent(event, EventHost());
 }
 
-krkrsdl3::EngineResult krkrsdl3::TickEngine()
+krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
 {
     SchedSummaryScope summary;
     const uint64_t session = SchedId();
     if (!session)
-        return krkrsdl3::EngineResult::Failure;
+        return krkrwgpu3::EngineResult::Failure;
 
     uint32_t flags = 0;
     if (::Application->IsTarminate())
@@ -404,12 +404,12 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
     if (inBackground.load())
         flags |= KR_SCHED_ENTER_BACKGROUND;
 
-    krkrsdl3::OutputSize size;
+    krkrwgpu3::OutputSize size;
     bool haveSize = false;
     if (!(flags & (KR_SCHED_ENTER_OUTPUT_FAILED | KR_SCHED_ENTER_TERMINATE |
                    KR_SCHED_ENTER_PRESENTING | KR_SCHED_ENTER_BACKGROUND)))
     {
-        haveSize = krkrsdl3::platform::QuerySize(size);
+        haveSize = krkrwgpu3::platform::QuerySize(size);
         if (!haveSize || !size.Valid())
             flags |= KR_SCHED_ENTER_SIZE_INVALID;
     }
@@ -420,32 +420,32 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
     enter.now_ns = SchedNow();
     KrSchedPlan plan{};
     if (!SchedEnter(enter, plan))
-        return krkrsdl3::EngineResult::Failure;
+        return krkrwgpu3::EngineResult::Failure;
 
     if (plan.action == KR_SCHED_ACTION_FAIL)
-        return krkrsdl3::EngineResult::Failure;
+        return krkrwgpu3::EngineResult::Failure;
     if (plan.action == KR_SCHED_ACTION_TERMINATE)
     {
         const uint64_t advanceBegin = SchedNow();
         KR_SCENE_TIME(run, ::Application->Run());
         SchedNoteAdvance(SchedNow() - advanceBegin);
-        return krkrsdl3::EngineResult::Success;
+        return krkrwgpu3::EngineResult::Success;
     }
     if (plan.action == KR_SCHED_ACTION_WAIT)
     {
         if (plan.request_present)
-            krkrsdl3::TVPRequestPresent();
+            krkrwgpu3::TVPRequestPresent();
         if (plan.wait_ms != 0)
             SchedWait(plan.wait_ms);
-        return krkrsdl3::EngineResult::Continue;
+        return krkrwgpu3::EngineResult::Continue;
     }
     if (!haveSize || !size.Valid())
     {
         // SIZE_INVALID normally produces a wait plan; never advance without a
         // valid drawable size.
-        krkrsdl3::TVPRequestPresent();
+        krkrwgpu3::TVPRequestPresent();
         SchedWait(16);
-        return krkrsdl3::EngineResult::Continue;
+        return krkrwgpu3::EngineResult::Continue;
     }
 
     const auto generation = outputGeneration.load();
@@ -462,19 +462,19 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
         SchedNoteAdvance(SchedNow() - advanceBegin);
         // Run may enter a nested modal event loop and lose the surface.
         if (outputFailed)
-            return krkrsdl3::EngineResult::Failure;
+            return krkrwgpu3::EngineResult::Failure;
         if (SessionStopping() || inBackground.load() || SchedFailedPresents() != 0)
-            return krkrsdl3::EngineResult::Continue;
+            return krkrwgpu3::EngineResult::Continue;
     }
-    krkrsdl3::OutputSize current;
-    if (!krkrsdl3::platform::QuerySize(current) || !(current == size) ||
+    krkrwgpu3::OutputSize current;
+    if (!krkrwgpu3::platform::QuerySize(current) || !(current == size) ||
         generation != outputGeneration.load())
     {
-        krkrsdl3::TVPRequestPresent();
-        return krkrsdl3::EngineResult::Continue;
+        krkrwgpu3::TVPRequestPresent();
+        return krkrwgpu3::EngineResult::Continue;
     }
     if (!(size == displayed.size) || generation != displayed.generation)
-        krkrsdl3::TVPRequestPresent();
+        krkrwgpu3::TVPRequestPresent();
     struct PresentScope
     {
         PresentScope() { presenting = true; }
@@ -494,7 +494,7 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
         SchedNoteGeneration(id);
         KrSchedPresentIn presentIn{};
         presentIn.size = static_cast<uint32_t>(sizeof(presentIn));
-        presentIn.requested = krkrsdl3::TVPConsumePresentRequest() ? 1u : 0u;
+        presentIn.requested = krkrwgpu3::TVPConsumePresentRequest() ? 1u : 0u;
         presentIn.surface_ready = previous == id ? 1u : 0u;
         presentIn.now_ns = SchedNow();
         KrSchedPresentOut presentOut{};
@@ -503,14 +503,14 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
         if (!presentOut.present)
         {
             SchedWait(presentOut.wait_ms);
-            return krkrsdl3::EngineResult::Continue;
+            return krkrwgpu3::EngineResult::Continue;
         }
-        krkrsdl3::TVPRenderOnce(rw, rh);
+        krkrwgpu3::TVPRenderOnce(rw, rh);
         const int result = wg::Present(id);
         if (result == -2)
         {
             SchedReportNoWindow();
-            return krkrsdl3::EngineResult::Continue; // No game window yet.
+            return krkrwgpu3::EngineResult::Continue; // No game window yet.
         }
         if (result < 0)
             return FailOutput("wgpu submit");
@@ -518,7 +518,7 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
             return RetryPresent("wgpu acquire");
         recoveredAttempts = SchedReportPresented(id);
         if (!wgpuPresented || previous != id)
-            krkrsdl3::native::LogInfo("KR wgpu submitted generation %llu",
+            krkrwgpu3::native::LogInfo("KR wgpu submitted generation %llu",
                                       static_cast<unsigned long long>(id));
         wgpuPresented = true;
     }
@@ -543,12 +543,12 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
         displayed.scale = sprite->scale;
     }
     if (recoveredAttempts)
-        krkrsdl3::native::LogInfo("Render present recovered after %u failed attempts",
+        krkrwgpu3::native::LogInfo("Render present recovered after %u failed attempts",
                 static_cast<unsigned>(recoveredAttempts));
-    return krkrsdl3::EngineResult::Continue;
+    return krkrwgpu3::EngineResult::Continue;
 }
 
-void krkrsdl3::DestroyEngine()
+void krkrwgpu3::DestroyEngine()
 {
     if (!videoReady)
         return;
@@ -561,16 +561,16 @@ void krkrsdl3::DestroyEngine()
         }
         catch (...)
         {
-            krkrsdl3::native::LogError("Application cleanup failed");
+            krkrwgpu3::native::LogError("Application cleanup failed");
         }
     }
     applicationEntered = false;
-    krkrsdl3::TVPShutdownRenderBackend();
+    krkrwgpu3::TVPShutdownRenderBackend();
 #if defined(KR_ENABLE_WGPU)
     wg::Close();
 #endif
-    krkrsdl3::native::LogInfo("KRKRSDL3 quit successfully!");
-    krkrsdl3::platform::ShutdownPump();
+    krkrwgpu3::native::LogInfo("KRKRWGPU3 quit successfully!");
+    krkrwgpu3::platform::ShutdownPump();
     inBackground.store(false);
     outputFailed = false;
     presenting = false;
@@ -585,13 +585,13 @@ int TVPDrawSceneOnce(int interval)
     const int remain = interval - static_cast<int>(curTick - lastTick);
     if (remain <= 0)
     {
-        krkrsdl3::mac::PumpEvents();
-        if (krkrsdl3::HostTick() != krkrsdl3::EngineResult::Continue)
+        krkrwgpu3::mac::PumpEvents();
+        if (krkrwgpu3::HostTick() != krkrwgpu3::EngineResult::Continue)
         {
             ::Application->Terminate();
             return 0;
         }
-        if (krkrsdl3::SessionStopping())
+        if (krkrwgpu3::SessionStopping())
             ::Application->Terminate();
         lastTick = curTick;
         return 0;
@@ -605,42 +605,42 @@ namespace
 std::atomic<uint64_t> g_hostSession{0};
 } // namespace
 
-namespace krkrsdl3::mac
+namespace krkrwgpu3::mac
 {
 void SetHostSession(uint64_t session)
 {
     g_hostSession.store(session, std::memory_order_release);
 }
-} // namespace krkrsdl3::mac
+} // namespace krkrwgpu3::mac
 
-uint64_t krkrsdl3::HostSessionId()
+uint64_t krkrwgpu3::HostSessionId()
 {
     return g_hostSession.load(std::memory_order_acquire);
 }
 
-void krkrsdl3::RequestSessionStop()
+void krkrwgpu3::RequestSessionStop()
 {
     const uint64_t id = HostSessionId();
     if (id)
         kr_session_request_stop(id);
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
 }
 
-bool krkrsdl3::SessionStopping()
+bool krkrwgpu3::SessionStopping()
 {
     const uint64_t id = HostSessionId();
     return id != 0 && kr_session_stopping(id) != 0;
 }
 
-bool krkrsdl3::CancelDialogWait()
+bool krkrwgpu3::CancelDialogWait()
 {
     const uint64_t id = HostSessionId();
     if (SessionStopping() || (id != 0 && kr_session_pending_quit(id)))
         return true;
-    return krkrsdl3::platform::QuitPending();
+    return krkrwgpu3::platform::QuitPending();
 }
 
-krkrsdl3::EngineResult krkrsdl3::HostTick()
+krkrwgpu3::EngineResult krkrwgpu3::HostTick()
 {
     const uint64_t id = HostSessionId();
     if (!id)
@@ -648,7 +648,7 @@ krkrsdl3::EngineResult krkrsdl3::HostTick()
     return static_cast<EngineResult>(kr_session_tick(id));
 }
 
-krkrsdl3::EngineResult krkrsdl3::HostEvent(const EngineEvent& event)
+krkrwgpu3::EngineResult krkrwgpu3::HostEvent(const EngineEvent& event)
 {
     const uint64_t id = HostSessionId();
     if (!id)

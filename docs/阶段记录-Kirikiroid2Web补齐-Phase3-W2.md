@@ -16,7 +16,7 @@
 ## 关键适配
 
 - **窄字符与头映射**：`TJS_W→TJS_N`（含 main.cpp 模块名 `motionplayer.dll`/`emoteplayer.dll` 注册语义）；`ncbind/ncbind.hpp`；`MsgIntf.h`→`TVPMsg.h`、`DebugIntf.h`→`TVPDebug.h`、`StorageIntf.h`→`archive/TVPStorage.h`、`ScriptMgnIntf.h`→`TVPScript.h`、`LayerIntf.h`→`tjsNativeLayer.h`、`LayerBitmapIntf.h`→`render/LayerBitmap.h`、`BitmapIntf.h`→`tjsNativeBitmap.h`、`GraphicsLoaderIntf.h`→`media/image/TVPGraphicsLoader.h`、`EventIntf.h`→`main/TVPEvent.h`、`WindowIntf.h` 同名、`tvpgl.h`→`gl/tvpgl.h`；`Material` 相关 spdlog 改 `CompatLog.h` 转 `TVPAddLog`。
-- **渲染兼容层**：`CompatRenderManager : iTVPRenderManager` 委托 `krkrsdl3::iTVPRenderBackend`：
+- **渲染兼容层**：`CompatRenderManager : iTVPRenderManager` 委托 `krkrwgpu3::iTVPRenderBackend`：
   - `GetRenderMethod/GetOrCompileRenderMethod/CompileRenderMethod` 返回 `CompatRenderMethod`（记录 Motion 混合模式、alpha test、color/opacity/alpha_threshold 参数），映射 `AlphaBlend_color[_a]`/`PsAdd/Sub/Mul/ScreenBlend_color` 及 `*_AlphaTest` 到 W1 的 `MotionBlendMode`/`SetAlphaTest`；
   - `OperateTriangles` 将参照目标像素坐标/裁剪转换为后端 NDC 顶点+UV 索引后调用 `SetTarget/SetMotionBlend/SetAlphaTest/DrawMesh`，并维护目标代理/回写（`EnsureTargetHandle/EnsureSourceHandle/NotifyTargetDrawn` 等）；
   - `BeginStencil/EndStencil/applyStencilState` 转发 W1 后端 stencil 接口；`SetRenderTarget` 转发后端 `SetTarget`；`IsSoftware()` 返回 true，使 `PlayerRenderInternal` 走 accurate SLA 软件像素路径（`PrivateMotionGLL` GPU `Draw_GPU` 路径未启用）；
@@ -39,7 +39,7 @@
 | 检查 | 结果 |
 |---|---|
 | `git diff --check` | 通过 |
-| macOS 宿主 | `cmake --build .../S9/macos --target krkrsdl3_macos -j 8` → PASS（完整链接） |
+| macOS 宿主 | `cmake --build .../S9/macos --target krkrwgpu3_macos -j 8` → PASS（完整链接） |
 | Android C 组（wgpu） | S12/C-inject → PASS（284 目标，链接成功） |
 | Android D 组（软件） | S12/D-api26 → PASS |
 | 运行时冒烟 | macOS 宿主本轮报 `KR Metal output unavailable: surface open failed`（窗口会话环境问题），未执行 Motion 反射冒烟；转由 Android 真机/后续阶段验证 |

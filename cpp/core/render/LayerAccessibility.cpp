@@ -206,7 +206,7 @@ std::string TVPBuildLayerAccessibilityJson(tTVPLayerManager* manager)
     return out;
 }
 
-extern "C" size_t krkrsdl3_layer_accessibility_json(char* buffer, size_t capacity)
+extern "C" size_t krkrwgpu3_layer_accessibility_json(char* buffer, size_t capacity)
 {
     try
     {

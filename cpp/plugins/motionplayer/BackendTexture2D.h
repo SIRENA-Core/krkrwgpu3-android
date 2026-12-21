@@ -1,6 +1,6 @@
 #pragma once
 
-// iTVPTexture2D implementation backed by the current krkrsdl3 render backend
+// iTVPTexture2D implementation backed by the current krkrwgpu3 render backend
 // (software / wgpu) with a CPU shadow.  Used by the motionplayer compatibility
 // render layer so existing reference code that creates/updates/reads
 // iTVPTexture2D objects continues to work unchanged.
@@ -11,7 +11,7 @@
 #include "tjsCommHead.h"
 #include "RenderManager.h"
 
-namespace krkrsdl3 {
+namespace krkrwgpu3 {
 class iTVPRenderBackend;
 }
 
@@ -78,7 +78,7 @@ public:
 private:
     friend class CompatRenderManager;
 
-    krkrsdl3::iTVPRenderBackend* ResolveBackend();
+    krkrwgpu3::iTVPRenderBackend* ResolveBackend();
     void EnsureShadowStorage();
     bool EnsureShadowValid();
     void CreateTextureResourceIfNeeded();
@@ -91,7 +91,7 @@ private:
                               int width,
                               int height);
 
-    krkrsdl3::iTVPRenderBackend* Backend = nullptr;
+    krkrwgpu3::iTVPRenderBackend* Backend = nullptr;
     void* TextureHandle = nullptr;
     void* TargetHandle = nullptr;
     void* TargetSamplingHandle = nullptr;

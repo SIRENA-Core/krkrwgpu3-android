@@ -8,7 +8,7 @@
 #include "PlatformVideo.h"
 #include "krnull.h"
 
-#ifdef _KRKRSDL3_USE_FFMPEG
+#ifdef _KRKRWGPU3_USE_FFMPEG
 #include "KRMovieOverlay.h"
 #include "KRMovieLayer.h"
 #endif
@@ -70,7 +70,7 @@ void GetVideoOverlayObject(iTVPVideoCallback* callbackwin,
                            uint64_t size,
                            iTVPVideoOverlay** out)
 {
-#ifdef _KRKRSDL3_USE_FFMPEG
+#ifdef _KRKRWGPU3_USE_FFMPEG
     *out = new KRMovie::MoviePlayerOverlay;
     if (*out)
         static_cast<KRMovie::MoviePlayerOverlay*>(*out)->BuildGraph(callbackwin, stream, streamname,
@@ -87,7 +87,7 @@ void GetVideoLayerObject(iTVPVideoCallback* callbackwin,
                          uint64_t size,
                          iTVPVideoOverlay** out)
 {
-#ifdef _KRKRSDL3_USE_FFMPEG
+#ifdef _KRKRWGPU3_USE_FFMPEG
     *out = new KRMovie::MoviePlayerLayer;
     if (*out)
         static_cast<KRMovie::MoviePlayerLayer*>(*out)->BuildGraph(callbackwin, stream, streamname,
@@ -104,7 +104,7 @@ void GetMixingVideoOverlayObject(iTVPVideoCallback* callbackwin,
                                  uint64_t size,
                                  iTVPVideoOverlay** out)
 {
-#ifdef _KRKRSDL3_USE_FFMPEG
+#ifdef _KRKRWGPU3_USE_FFMPEG
     *out = new KRMovie::MoviePlayerOverlay;
     if (*out)
         static_cast<KRMovie::MoviePlayerOverlay*>(*out)->BuildGraph(callbackwin, stream, streamname,
@@ -121,7 +121,7 @@ void GetMFVideoOverlayObject(iTVPVideoCallback* callbackwin,
                              uint64_t size,
                              iTVPVideoOverlay** out)
 {
-#ifdef _KRKRSDL3_USE_FFMPEG
+#ifdef _KRKRWGPU3_USE_FFMPEG
     *out = new KRMovie::MoviePlayerOverlay;
     if (*out)
         static_cast<KRMovie::MoviePlayerOverlay*>(*out)->BuildGraph(callbackwin, stream, streamname,

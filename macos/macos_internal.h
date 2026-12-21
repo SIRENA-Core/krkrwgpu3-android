@@ -3,7 +3,7 @@
 #include "common/EngineEvent.h"
 #include <cstdint>
 
-namespace krkrsdl3::mac
+namespace krkrwgpu3::mac
 {
 void SetSession(uint64_t session);
 uint64_t SessionId();
@@ -19,4 +19,4 @@ void BumpOutputGeneration();
 void SetHostSession(uint64_t session);
 void RegisterUiBackend();
 void RestartAutomation();
-} // namespace krkrsdl3::mac
+} // namespace krkrwgpu3::mac

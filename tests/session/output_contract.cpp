@@ -7,7 +7,7 @@
 
 int main()
 {
-    krkrsdl3::SurfaceGate gate;
+    krkrwgpu3::SurfaceGate gate;
     const auto id = gate.Create();
     assert(id && gate.Begin() == id && !gate.Begin());
     std::atomic<bool> closed{false};
@@ -46,7 +46,7 @@ int main()
     }
     owner.Reset();
 
-    krkrsdl3::OutputSnapshot frame{4, {800, 500, 1600, 1000}, true, 640, 360, 0, 50, 2.5f};
+    krkrwgpu3::OutputSnapshot frame{4, {800, 500, 1600, 1000}, true, 640, 360, 0, 50, 2.5f};
     int x, y;
     assert(!frame.Map(3, 0, 0, x, y));
     for (int i : {0, 639})

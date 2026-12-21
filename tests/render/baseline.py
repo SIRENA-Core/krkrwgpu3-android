@@ -12,7 +12,7 @@ import time
 from frame_intervals import PACKAGE, shell
 
 HERE = Path(__file__).resolve().parent
-KERNEL = "files/engine_runtime/krkrsdl3/libkrkrsdl3.so"
+KERNEL = "files/engine_runtime/krkrwgpu3/libkrkrwgpu3.so"
 SCENE = "files/fixture/startup.tjs"
 GROUPS = {
     "A": ("opengl", []),
@@ -48,7 +48,7 @@ def main():
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
                     try:
-                        pid = device("pidof", PACKAGE + ":krkrsdl3")
+                        pid = device("pidof", PACKAGE + ":krkrwgpu3")
                     except subprocess.CalledProcessError as error:
                         if error.returncode != 1:
                             raise
@@ -56,7 +56,7 @@ def main():
                         continue
                     if not pid.isdigit():
                         raise SystemExit("Ambiguous isolated engine process")
-                    logs = device("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", "SDL/APP")
+                    logs = device("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", "SDL/APP")
                     if "Render backend initialized: " + backend in logs:
                         break
                     time.sleep(0.5)
@@ -75,7 +75,7 @@ def main():
                 result = subprocess.check_output(
                     [sys.executable, str(HERE / "frame_intervals.py"),
                      "--serial", args.serial, "--seconds", "60"], text=True)
-                if device("pidof", PACKAGE + ":krkrsdl3") != pid:
+                if device("pidof", PACKAGE + ":krkrwgpu3") != pid:
                     raise SystemExit("Process changed, discard run")
                 print(result.strip(), flush=True)
                 samples[group].append(float(re.search(r"P95=([0-9.]+)ms", result)[1]))

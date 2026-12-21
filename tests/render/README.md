@@ -1,4 +1,4 @@
-# krkrsdl3 真机渲染回归
+# krkrwgpu3 真机渲染回归
 
 > **legacy A/B 冻结说明（2026-12-19）**：本文档的 `tests/render/tyn/` TYN 宿主、SDL3/GLES 回归、`KR_ENABLE_VULKAN` 对照和 `script/package-tyn.sh` 流程属于已冻结的 legacy A/B 路线，仅用于本地兼容回归，不再扩展且不接入 CI。原生 C/D 测试见 [tests/nativehost/README.md](../nativehost/README.md)；C/D 的渲染/表层契约见 [tests/core/README.md](../core/README.md)。
 
@@ -9,7 +9,7 @@
 需要独立的 [TYN 工作区](https://github.com/SIRENA-Core/Tyranor-Next)，先按其构建说明准备 Siglus 等依赖。在 TYN 根目录执行以下命令，`KR` 指向本仓库的绝对路径。
 
 ```sh
-export KR=/path/to/krsdl3-android
+export KR=/path/to/krkrwgpu3-android
 TYRANOR_APPLICATION_ID=com.tyranor.next.krprobe TYRANOR_APP_LABEL=KRProbe \
   ./gradlew -I "$KR/tests/render/tyn/probe.gradle" :app:assembleDebug --no-configuration-cache
 ```
@@ -59,21 +59,21 @@ python3 "$KR/tests/render/frame_intervals.py" --serial "$ANDROID_SERIAL" --secon
 
 ```sh
 cmake -S "$KR" -B "$TEST_BUILD" \
-  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$KR/tests/render/faults.cmake" -DRENDER_FAULT=2
-cmake --build "$TEST_BUILD" --target krkrsdl3
+  -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$KR/tests/render/faults.cmake" -DRENDER_FAULT=2
+cmake --build "$TEST_BUILD" --target krkrwgpu3
 ```
 
 隔离宿主首次成功启动解压运行库后，可在其私有目录临时替换内核。先确认本机文件和设备端临时文件的 SHA-256 一致再改名。每轮重新启动后再次核对文件，若被重新解压覆盖则该轮无效。保持 SDL3 和 TYN 的身份检查不变。只使用前文安装的测试包。
 
 ```sh
 P=com.tyranor.next.krprobe
-D=files/engine_runtime/krkrsdl3
+D=files/engine_runtime/krkrwgpu3
 adb shell am force-stop "$P"
-adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev/null &&
+adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrwgpu3.so" >/dev/null &&
   adb shell run-as "$P" chmod 400 "$D/candidate" &&
-  test "$(shasum -a 256 "$TEST_BUILD/libkrkrsdl3.so" | cut -c1-64)" = \
+  test "$(shasum -a 256 "$TEST_BUILD/libkrkrwgpu3.so" | cut -c1-64)" = \
        "$(adb shell run-as "$P" sha256sum "$D/candidate" | cut -c1-64)" &&
-  adb shell run-as "$P" mv "$D/candidate" "$D/libkrkrsdl3.so"
+  adb shell run-as "$P" mv "$D/candidate" "$D/libkrkrwgpu3.so"
 ```
 
 链接器只包装内核对 SDL 的直接调用。每组使用新进程和自建场景。除第 4 组外使用默认 GLES。
@@ -91,9 +91,9 @@ adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev
 
 ## GLES 舞台接口 V1
 
-[公开 C 头文件](../../cpp/core/render/krkrsdl3_stage.h)由内核维护，TYN 在 `engine/src/main/cpp/` 保存同名副本。两边独立构建，升级前用 `cmp` 比较。此接口只覆盖 GLES 3。默认不注册，软件合成不调用。旧发布库没有此符号，宿主仍按已验证身份选择旧桥。
+[公开 C 头文件](../../cpp/core/render/krkrwgpu3_stage.h)由内核维护，TYN 在 `engine/src/main/cpp/` 保存同名副本。两边独立构建，升级前用 `cmp` 比较。此接口只覆盖 GLES 3。默认不注册，软件合成不调用。旧发布库没有此符号，宿主仍按已验证身份选择旧桥。
 
-- 宿主在运行 SDL 主循环的同一线程调用 `krkrsdl3_register_stage`，按版本、结构体大小、后端和能力位注册。表按值复制，回调代码必须存活到同一线程在帧间传入空指针注销。禁止抛异常、重入或跨线程操作 GL。
+- 宿主在运行 SDL 主循环的同一线程调用 `krkrwgpu3_register_stage`，按版本、结构体大小、后端和能力位注册。表按值复制，回调代码必须存活到同一线程在帧间传入空指针注销。禁止抛异常、重入或跨线程操作 GL。
 - PrePresent 执行后，`begin` 接收主图尺寸和物理窗口尺寸。主图不可用时传 0×0。返回 0 让本帧直出。接受时宿主提供自己的完整 RGBA8 帧缓冲，底边为 y=0，保留原合成的透明度和混合方式。颜色纹理及深度模板附件由宿主管理，内核只借用到本帧结束。
 - 内核按原有顺序绘制下层、主图和叠加层。`mapRect` 将归一化窗口矩形转换为目标矩形，原始输入坐标与缩放不变。它只覆盖经合成器提交的绘制。直接绑定默认帧缓冲的第三方插件需单独验证。
 - 每次接受后调用一次 `finish`。成功时宿主输出至默认帧缓冲，滤镜失败时画出未处理的完整画布。中断时取消本帧，SDL 仍唯一负责交换。`invalidate` 在 GLES 后端关闭前通知代际失效，宿主不能假定此时仍能删除 GL 对象。
@@ -102,7 +102,7 @@ adb shell -T run-as "$P" tee "$D/candidate" < "$TEST_BUILD/libkrkrsdl3.so" >/dev
 
 ```sh
 "$NDK_BIN/aarch64-linux-android28-clang" -std=c11 -Wall -Wextra -Werror \
-  "$KR/tests/render/stage_contract.c" -L"$TEST_BUILD" -lkrkrsdl3 -o stage_contract
+  "$KR/tests/render/stage_contract.c" -L"$TEST_BUILD" -lkrkrwgpu3 -o stage_contract
 # 设备临时目录内
 LD_LIBRARY_PATH=. ./stage_contract
 ```
@@ -118,7 +118,7 @@ SDL_GPU 实验构建另行配置。与故障注入分开使用。
 
 ```sh
 cmake -S "$KR" -B "$TEST_BUILD" \
-  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$KR/tests/render/contracts.cmake"
+  -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$KR/tests/render/contracts.cmake"
 cmake --build "$TEST_BUILD" --target renderer_contract stage_contract
 ```
 
@@ -154,7 +154,7 @@ python3 -B "$KR/tests/render/baseline.py" --serial "$ANDROID_SERIAL" --kernel-sh
 ```sh
 python3 -B tests/render/mesh_reference.py "$TEST_BUILD"
 cmake -S . -B "$TEST_BUILD" -DKR_MESH_REFERENCE=ON -DKR_SCENE_TRACE=OFF
-cmake --build "$TEST_BUILD" --target krkrsdl3
+cmake --build "$TEST_BUILD" --target krkrwgpu3
 ```
 
 按 [SDK 测试宿主说明](../session/README.md)打包，使用独立样本副本。
@@ -215,10 +215,10 @@ post/stop/quit、延迟销毁、销毁期间消息与回调注销、并发生产
 arm64 构建中执行：
 
 ```sh
-cmake --build "$BUILD_B" --target krkrsdl3 rust_contract
+cmake --build "$BUILD_B" --target krkrwgpu3 rust_contract
 ```
 
-将 `rust_contract`、`libkrkrsdl3.so` 与配套 `libSDL3.so` 放入设备独立临时目录，
+将 `rust_contract`、`libkrkrwgpu3.so` 与配套 `libSDL3.so` 放入设备独立临时目录，
 以 `LD_LIBRARY_PATH=. ./rust_contract` 运行。测试先断言旧 R3 版本/probe/dispatch
 与七轮纳秒开销输出，再校验 S2 结构布局、create 校验与单进程单次创建、非 owner
 拒绝与跨线程 post 文本副本、队列先于当前事件、Close 计数与 tick 顺序、回调内
@@ -274,7 +274,7 @@ C++ 单步行为。`-DKR_RUST_LOOP=ON` 启用独立 SDL 变体（默认 OFF，�
 ## Live2D 图层回填计时与对照
 
 游戏脚本经 `glesCapture`/`glesCopyLayer` 回填 Live2D 帧时，内核按原有稀疏日志节奏
-（前 3 次及每 300 次）在 `krkrsdl3-live2d` 日志输出 `Live2DBridge.stats` 一行：
+（前 3 次及每 300 次）在 `krkrwgpu3-live2d` 日志输出 `Live2DBridge.stats` 一行：
 `frames` 为累计回填帧数，`last/avg/max_*_ms` 分别对应 `readback`（`LockTarget`
 含 GPU 提交等待与行翻）、`transform`（缩放/翻行/反预乘写入图层位图）、`update`
 （`Update` 提交）及 `unlock`（`UnlockTarget`）耗时，`legacy` 表示当前转换路径

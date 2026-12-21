@@ -3,7 +3,7 @@
 > 日期：2026-09-10
 > 游戏：yanyun6krkr（焰筵六）
 > 场景：`sc_4_041_01h`（动态 CG，模型 `ev_cg041_01.l2d`）
-> 仓库：`/Users/weiss/opencode/krkrsdl3`（分支：安卓 so 库）
+> 仓库：`/Users/weiss/opencode/krkrwgpu3`（分支：安卓 so 库）
 > 交接人：前一轮 AI 开发（Trae）
 
 ---
@@ -120,10 +120,10 @@ mip0 从 +4 开始）解码。
 
 ```bash
 # 编译（macOS，NDK 27.1）
-ninja -C /Users/weiss/opencode/krkrsdl3/out/android-arm64 libkrkrsdl3.so
+ninja -C /Users/weiss/opencode/krkrwgpu3/out/android-arm64 libkrkrwgpu3.so
 # 部署（两个宿主工程都要，改完必须重新打 APK 才生效！）
-cp out/android-arm64/libkrkrsdl3.so /Users/weiss/opencode/rma/TyranorNext/engine/src/main/jniLibs/arm64-v8a/
-cp out/android-arm64/libkrkrsdl3.so /Users/weiss/opencode/RinneMobile/engine/src/main/jniLibs/arm64-v8a/
+cp out/android-arm64/libkrkrwgpu3.so /Users/weiss/opencode/rma/TyranorNext/engine/src/main/jniLibs/arm64-v8a/
+cp out/android-arm64/libkrkrwgpu3.so /Users/weiss/opencode/RinneMobile/engine/src/main/jniLibs/arm64-v8a/
 ```
 
 **血泪教训：只更新 jniLibs 不重新打包 APK = 设备跑旧代码（浪费两轮）。**
@@ -134,7 +134,7 @@ cp out/android-arm64/libkrkrsdl3.so /Users/weiss/opencode/RinneMobile/engine/src
   tex0 左上 512² 原始分辨率）；
 - 像素统计：`Live2DModel.cg60 opaque=... lit=...`（合成 60 帧时输出；
   **不同输入下数字必然变化，可用于验证新代码是否生效**）；
-- logcat tag：`krkrsdl3-live2d`。
+- logcat tag：`krkrwgpu3-live2d`。
 
 ## 5. 建议的排查路线（按优先级）
 

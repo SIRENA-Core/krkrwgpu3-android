@@ -15,7 +15,7 @@ std::condition_variable waitChanged;
 uint64_t wakeGeneration = 0;
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -86,4 +86,4 @@ uint64_t NowNs()
     return ns > 0 ? static_cast<uint64_t>(ns) : 0;
 }
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

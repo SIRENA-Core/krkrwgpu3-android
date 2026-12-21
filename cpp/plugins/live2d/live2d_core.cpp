@@ -8,7 +8,7 @@
 
 #include "Live2DCubismCore.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace
 {
@@ -300,4 +300,4 @@ void Live2DModelCore::ResetModel()
         std::memcpy(csmGetParameterValues(ToModel(model_)), defs,
                     (size_t)paramCount_ * sizeof(float));
 }
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

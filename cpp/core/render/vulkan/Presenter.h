@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL_render.h>
 
-namespace krkrsdl3::vk
+namespace krkrwgpu3::vk
 {
 // SDLThread owns this presenter. SDL_GPU owns the device, queue and swapchain.
 bool Open(SDL_Window* window, bool sharpen);

@@ -74,8 +74,8 @@ def assert_no_sdl_maps(pid):
     maps = shell("run-as", PACKAGE, "cat", f"/proc/{pid}/maps")
     if "libSDL" in maps:
         raise SystemExit("process maps contain an SDL library")
-    if "libkrkrsdl3.so" not in maps:
-        raise SystemExit("process maps do not contain libkrkrsdl3.so")
+    if "libkrkrwgpu3.so" not in maps:
+        raise SystemExit("process maps do not contain libkrkrwgpu3.so")
 
 
 def check_frame(logs, alpha_expected):
@@ -220,7 +220,7 @@ def main():
     # BACK finishes the Activity and the engine exits once.
     shell("input", "keyevent", "KEYCODE_BACK")
     logs = wait_quit(pid, 20)
-    assert_once(logs, "KRKRSDL3 quit successfully!", "software")
+    assert_once(logs, "KRKRWGPU3 quit successfully!", "software")
     assert_once(logs, "Startup script ended.", "software")
     if "KR wgpu ready:" in logs and explicit:
         raise SystemExit("explicit software logged wgpu ready")

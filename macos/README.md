@@ -17,7 +17,7 @@ AudioToolbox/CoreAudio/CoreGraphics/ImageIO/CoreVideo/Foundation/IOKit，
 
 ```sh
 cmake -S . -B ../../krsdl3-build/S9/macos -DCMAKE_BUILD_TYPE=Release
-cmake --build ../../krsdl3-build/S9/macos --target krkrsdl3_macos -j 8
+cmake --build ../../krsdl3-build/S9/macos --target krkrwgpu3_macos -j 8
 ```
 
 Rust presenter/调度静态库由 CMake 的 `cargo build --locked --release --features
@@ -26,7 +26,7 @@ scheduler` 在构建目录 `cargo-presenter/` 中生成，并链接进单一可�
 ## 运行
 
 ```sh
-./krkrsdl3_macos <game-dir-or-xp3> [-render=wgpu] -savedir=/path/to/savedata/
+./krkrwgpu3_macos <game-dir-or-xp3> [-render=wgpu] -savedir=/path/to/savedata/
 ```
 
 必须使用 wgpu Metal（默认即 wgpu；`-render=software` 不受支持）。游戏目录与单个
@@ -59,7 +59,7 @@ XP3 参数均支持。宿主的资源查找在可执行文件目录、`Res/` 与
   `WaveSoundBuffer` 状态、播放位置与等待音效结束；暂停为软件静音不消费队列，
   Stop/Reset 清队并递增代际，释放时停止并注销 AudioUnit，控制线程与回调共同持有对象，最后一个回调在后台队列安排析构。
   `TVPInitDirectSound`/`TVPUninitDirectSound` 幂等；打开失败记录
-  `[KRSDL3] audio open failed ...` 并返回空指针。
+  `[KRKRWGPU3] audio open failed ...` 并返回空指针。
 - 宿主 UI：`NSAlert` 消息/输入/菜单框（按传入按钮顺序返回下标或取消 -1），
   `NSOpenPanel`/`NSSavePanel` 文件与目录选择，同步在引擎主线程调用。
 

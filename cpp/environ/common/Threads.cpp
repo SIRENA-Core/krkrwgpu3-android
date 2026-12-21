@@ -294,7 +294,7 @@ int TVPDrawThreadNum = 1;
 int TVPGetThreadNum(void)
 {
     tjs_int threadNum = TVPDrawThreadNum ? TVPDrawThreadNum : TVPGetProcessorNum();
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
     // On mobile, using every logical core for one blend competes with the
     // script, audio and render threads, and frequently wakes efficiency cores.
     // Explicit -drawthread values remain authoritative; only auto is capped.

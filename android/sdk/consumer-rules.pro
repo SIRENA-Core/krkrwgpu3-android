@@ -12,7 +12,7 @@
 #   public *;
 #}
 
--keep class org.tvp.krkrsdl3.** { *; }
+-keep class org.tvp.krkrwgpu3.** { *; }
 
 -keep class org.tvp.wgpu.** { *; }
 

@@ -8,7 +8,7 @@
 #include "TVPSettings.h"
 #include "tvpinputdefs.h"
 
-#ifdef _KRKRSDL3_GL
+#ifdef _KRKRWGPU3_GL
 #include "glad/glad.h"
 #else
 #include "glad/glad_egl.h"
@@ -31,7 +31,7 @@ SDL_GLContext tvp_glContext = NULL;
 int winWidth = 1280, winHeight = 720;
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -75,7 +75,7 @@ void CreateWindowWithProperties(SDL_PropertiesID props)
 
 void DestroyWindow()
 {
-    krkrsdl3::software::DetachNativeWindow();
+    krkrwgpu3::software::DetachNativeWindow();
     if (tvp_window)
     {
         SDL_DestroyWindow(tvp_window);
@@ -105,7 +105,7 @@ bool InitSoftwareRenderer()
         if (!SDL_GetWindowSizeInPixels(tvp_window, &w, &h) || w <= 0 || h <= 0)
             SDL_GetWindowSize(tvp_window, &w, &h);
     }
-    if (!window || !krkrsdl3::software::AttachNativeWindow(window, w, h))
+    if (!window || !krkrwgpu3::software::AttachNativeWindow(window, w, h))
     {
         SDL_Log("Failed to initialize native software output");
         return false;
@@ -117,7 +117,7 @@ bool InitSoftwareRenderer()
 
 bool InitOpenGL()
 {
-#ifdef _KRKRSDL3_GL
+#ifdef _KRKRWGPU3_GL
     // 使用opengl3.3
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -130,14 +130,14 @@ bool InitOpenGL()
     tvp_glContext = tvp_window ? SDL_GL_CreateContext(tvp_window) : NULL;
     bool glReady = tvp_glContext && SDL_GL_MakeCurrent(tvp_window, tvp_glContext);
     // 使用SDL3上下文
-#ifdef _KRKRSDL3_GL
+#ifdef _KRKRWGPU3_GL
     if (glReady)
         glReady = gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #else
     if (glReady)
         glReady = gladLoadEGLLoader((GLADloadproc)SDL_GL_GetProcAddress);
 #endif
-    if (glReady && !krkrsdl3::CheckWindowProgram())
+    if (glReady && !krkrwgpu3::CheckWindowProgram())
     {
         SDL_SetError("GLES window shader unavailable");
         glReady = false;
@@ -150,7 +150,7 @@ bool InitOpenGL()
     if (!SDL_GL_SetSwapInterval(1))
         SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "GLES swap interval unavailable");
     // GL相关信息初始化
-    krkrsdl3::fetchGLInfo();
+    krkrwgpu3::fetchGLInfo();
     return true;
 }
 
@@ -162,7 +162,7 @@ bool FallbackToSoftware(SDL_PropertiesID props)
         SDL_GL_DestroyContext(tvp_glContext);
         tvp_glContext = NULL;
     }
-    krkrsdl3::software::DetachNativeWindow();
+    krkrwgpu3::software::DetachNativeWindow();
     if (tvp_window)
     {
         SDL_DestroyWindow(tvp_window);
@@ -185,45 +185,45 @@ void DestroyGLContext()
 
 void DestroyRenderer()
 {
-    krkrsdl3::software::DetachNativeWindow();
+    krkrwgpu3::software::DetachNativeWindow();
     tvp_renderer = NULL;
 }
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 void TVPSetWindowTitle(const char* title)
 {
-    SDL_SetWindowTitle(krkrsdl3::platform::Window(), title);
+    SDL_SetWindowTitle(krkrwgpu3::platform::Window(), title);
 }
 
 std::string TVPGetWindowTitle()
 {
-    return SDL_GetWindowTitle(krkrsdl3::platform::Window());
+    return SDL_GetWindowTitle(krkrwgpu3::platform::Window());
 }
 
 void TVPSetWindowFullscreen(bool isFullscreen)
 {
-    SDL_SetWindowFullscreen(krkrsdl3::platform::Window(), isFullscreen);
+    SDL_SetWindowFullscreen(krkrwgpu3::platform::Window(), isFullscreen);
 }
 
 void TVPGetWindowSize(int* w, int* h)
 {
-    SDL_GetWindowSize(krkrsdl3::platform::Window(), w, h);
+    SDL_GetWindowSize(krkrwgpu3::platform::Window(), w, h);
 }
 
 void TVPSetWindowSize(int w, int h)
 {
-    SDL_SetWindowSize(krkrsdl3::platform::Window(), w, h);
+    SDL_SetWindowSize(krkrwgpu3::platform::Window(), w, h);
 }
 
 void TVPShowIME(int x, int y, int w, int h)
 {
-    SDL_StartTextInput(krkrsdl3::platform::Window());
+    SDL_StartTextInput(krkrwgpu3::platform::Window());
 }
 
 void TVPHideIME()
 {
-    SDL_StopTextInput(krkrsdl3::platform::Window());
+    SDL_StopTextInput(krkrwgpu3::platform::Window());
 }
 
 int TVPConvertKeyCodeToVKCode(int keyCode)

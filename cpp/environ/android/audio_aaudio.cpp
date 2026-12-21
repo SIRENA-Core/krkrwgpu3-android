@@ -173,7 +173,7 @@ void LoadAAudioOnce()
         const char* err = dlerror();
         api.reason = err && *err ? err : "dlopen(libaaudio.so) failed";
         api.loaded = false;
-        krkrsdl3::native::LogError(
+        krkrwgpu3::native::LogError(
             "AAudio unavailable: %s (requires Android 8.0 / API 26)", api.reason.c_str());
         return;
     }
@@ -218,7 +218,7 @@ void LoadAAudioOnce()
     {
         api.reason = "missing symbol " + missing;
         api.loaded = false;
-        krkrsdl3::native::LogError(
+        krkrwgpu3::native::LogError(
             "AAudio unavailable: %s (requires Android 8.0 / API 26)", api.reason.c_str());
         return;
     }
@@ -371,12 +371,12 @@ public:
         uint32_t bytesPerSample = 0;
         if (_bufCount <= 0 || _bufCount > 256)
         {
-            krkrsdl3::native::LogError("AAudio open failed: invalid buffer count %d", _bufCount);
+            krkrwgpu3::native::LogError("AAudio open failed: invalid buffer count %d", _bufCount);
             return false;
         }
         if (!ValidateWaveFormat(_format, reason, bytesPerSample))
         {
-            krkrsdl3::native::LogError(
+            krkrwgpu3::native::LogError(
                 "AAudio open failed: invalid format rate=%u channels=%u bits=%u bytes=%u "
                 "float=%d (%s)",
                 static_cast<unsigned>(_format.SamplesPerSec),
@@ -392,7 +392,7 @@ public:
 
         if (!EnsureAAudioLoaded())
         {
-            krkrsdl3::native::LogError("AAudio open failed: AAudio unavailable: %s",
+            krkrwgpu3::native::LogError("AAudio open failed: AAudio unavailable: %s",
                                        GetApi().reason.c_str());
             return false;
         }
@@ -405,7 +405,7 @@ public:
         if (TryOpenStream(sourceRate, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, &stream, &result))
             goto opened;
 
-        krkrsdl3::native::LogWarn(
+        krkrwgpu3::native::LogWarn(
             "AAudio open retry: rate=%u mode=none reason=%d (%s)",
             static_cast<unsigned>(sourceRate), static_cast<int>(result), ResultText(result));
         if (TryOpenStream(sourceRate, AAUDIO_PERFORMANCE_MODE_NONE, &stream, &result))
@@ -413,20 +413,20 @@ public:
 
         if (sourceRate != 48000)
         {
-            krkrsdl3::native::LogWarn(
+            krkrwgpu3::native::LogWarn(
                 "AAudio rate fallback: source=%u retry=48000 reason=%d (%s)",
                 static_cast<unsigned>(sourceRate), static_cast<int>(result),
                 ResultText(result));
             if (TryOpenStream(48000, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, &stream, &result))
                 goto opened;
-            krkrsdl3::native::LogWarn(
+            krkrwgpu3::native::LogWarn(
                 "AAudio open retry: rate=48000 mode=none reason=%d (%s)",
                 static_cast<int>(result), ResultText(result));
             if (TryOpenStream(48000, AAUDIO_PERFORMANCE_MODE_NONE, &stream, &result))
                 goto opened;
         }
 
-        krkrsdl3::native::LogError(
+        krkrwgpu3::native::LogError(
             "AAudio open failed: rate=%u channels=%u bits=%u float=%d result=%d (%s)",
             static_cast<unsigned>(sourceRate), static_cast<unsigned>(_channels),
             static_cast<unsigned>(_format.BitsPerSample), _isFloat ? 1 : 0,
@@ -450,7 +450,7 @@ public:
         _streamRate = static_cast<uint32_t>(actualRate);
         if (_streamRate != _sourceRate)
         {
-            krkrsdl3::native::LogWarn("AAudio rate fallback: source=%u stream=%u",
+            krkrwgpu3::native::LogWarn("AAudio rate fallback: source=%u stream=%u",
                                       static_cast<unsigned>(_sourceRate),
                                       static_cast<unsigned>(_streamRate));
             _resampling = true;
@@ -511,12 +511,12 @@ public:
                                    : (_perfModeUsed >= 0
                                           ? static_cast<aaudio_performance_mode_t>(_perfModeUsed)
                                           : AAUDIO_PERFORMANCE_MODE_NONE);
-        krkrsdl3::native::LogInfo(
+        krkrwgpu3::native::LogInfo(
             "AAudio open rate=%d channels=%d bursts=%d bufferFrames=%d mode=%s", actualRate,
             actualChannels, _framesPerBurst, _bufferSizeFrames, ModeName(loggedMode));
         if (_framesPerBurst <= 0 && _bufferSizeFrames <= 0)
         {
-            krkrsdl3::native::LogWarn("AAudio latency unavailable: bursts=0 bufferFrames=0");
+            krkrwgpu3::native::LogWarn("AAudio latency unavailable: bursts=0 bufferFrames=0");
         }
         _activeStream.store(_stream, std::memory_order_release);
         return true;
@@ -570,7 +570,7 @@ public:
             _playing.store(false, std::memory_order_release);
             if (result != AAUDIO_ERROR_INVALID_STATE)
             {
-                krkrsdl3::native::LogWarn("AAudio start failed result=%d (%s)",
+                krkrwgpu3::native::LogWarn("AAudio start failed result=%d (%s)",
                                           static_cast<int>(result), ResultText(result));
             }
         }
@@ -596,7 +596,7 @@ public:
         }
         if (generation != 0)
         {
-            krkrsdl3::native::LogInfo("AAudio reset gen=%llu",
+            krkrwgpu3::native::LogInfo("AAudio reset gen=%llu",
                                       static_cast<unsigned long long>(generation));
         }
     }
@@ -611,7 +611,7 @@ public:
         }
         if (generation != 0)
         {
-            krkrsdl3::native::LogInfo("AAudio reset gen=%llu",
+            krkrwgpu3::native::LogInfo("AAudio reset gen=%llu",
                                       static_cast<unsigned long long>(generation));
         }
     }
@@ -869,7 +869,7 @@ private:
             actualChannels = static_cast<int32_t>(_channels);
         if (actualChannels != static_cast<int32_t>(_channels))
         {
-            krkrsdl3::native::LogError(
+            krkrwgpu3::native::LogError(
                 "AAudio open failed: channel mismatch requested=%u actual=%d",
                 static_cast<unsigned>(_channels), actualChannels);
             errorResult = AAUDIO_ERROR_ILLEGAL_ARGUMENT;
@@ -880,7 +880,7 @@ private:
             aaudio_format_t actualFormat = api.getFormat(stream);
             if (actualFormat != AAUDIO_FORMAT_PCM_I16)
             {
-                krkrsdl3::native::LogError(
+                krkrwgpu3::native::LogError(
                     "AAudio open failed: format mismatch requested=I16 actual=%d",
                     static_cast<int>(actualFormat));
                 errorResult = AAUDIO_ERROR_INVALID_FORMAT;
@@ -928,7 +928,7 @@ private:
         }
         const uint64_t underruns = _underruns.load(std::memory_order_relaxed);
         const uint64_t underrunFrames = _underrunFrames.load(std::memory_order_relaxed);
-        krkrsdl3::native::LogInfo(
+        krkrwgpu3::native::LogInfo(
             "AAudio close submitted=%llu played=%llu underruns=%llu "
             "underrunFrames=%llu latencyMs=%.2f",
             static_cast<unsigned long long>(submitted),
@@ -952,7 +952,7 @@ private:
             {
                 const int active = _callbackActive.load(std::memory_order_acquire);
                 const int state = static_cast<int>(api.getState(_stream));
-                krkrsdl3::native::LogWarn(
+                krkrwgpu3::native::LogWarn(
                     "AAudio release timeout state=%d callbackActive=%d deferred", state, active);
                 return false;
             }
@@ -960,7 +960,7 @@ private:
             const aaudio_result_t closeResult = api.closeStream(stream);
             if (closeResult != AAUDIO_OK)
             {
-                krkrsdl3::native::LogWarn("AAudio close failed result=%d (%s)",
+                krkrwgpu3::native::LogWarn("AAudio close failed result=%d (%s)",
                                           static_cast<int>(closeResult),
                                           ResultText(closeResult));
             }
@@ -968,7 +968,7 @@ private:
             if (!WaitCallbacksIdle(kPostCloseDrainMs))
             {
                 const int active = _callbackActive.load(std::memory_order_acquire);
-                krkrsdl3::native::LogWarn(
+                krkrwgpu3::native::LogWarn(
                     "AAudio release timeout state=%d callbackActive=%d deferred",
                     static_cast<int>(AAUDIO_STREAM_STATE_CLOSED), active);
                 return false;
@@ -979,7 +979,7 @@ private:
         if (_callbackActive.load(std::memory_order_acquire) != 0)
         {
             const int active = _callbackActive.load(std::memory_order_acquire);
-            krkrsdl3::native::LogWarn(
+            krkrwgpu3::native::LogWarn(
                 "AAudio release timeout state=%d callbackActive=%d deferred",
                 static_cast<int>(AAUDIO_STREAM_STATE_CLOSED), active);
             return false;
@@ -1020,9 +1020,9 @@ private:
 
         const int errorCode = _errorCode.exchange(0, std::memory_order_acq_rel);
         if (errorCode != 0)
-            krkrsdl3::native::LogError("AAudio error=%d", errorCode);
+            krkrwgpu3::native::LogError("AAudio error=%d", errorCode);
         else if (stateDisconnected)
-            krkrsdl3::native::LogWarn("AAudio disconnected");
+            krkrwgpu3::native::LogWarn("AAudio disconnected");
 
         _needsReopen.store(true, std::memory_order_release);
 
@@ -1033,14 +1033,14 @@ private:
             if (!WaitCallbacksIdle(kCallbackDrainMs))
             {
                 const int active = _callbackActive.load(std::memory_order_acquire);
-                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                krkrwgpu3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
                 return false;
             }
             AAudioStream* oldStream = _stream;
             const aaudio_result_t closeResult = api.closeStream(oldStream);
             if (closeResult != AAUDIO_OK)
             {
-                krkrsdl3::native::LogWarn("AAudio close failed result=%d (%s)",
+                krkrwgpu3::native::LogWarn("AAudio close failed result=%d (%s)",
                                           static_cast<int>(closeResult),
                                           ResultText(closeResult));
             }
@@ -1048,7 +1048,7 @@ private:
             if (!WaitCallbacksIdle(kPostCloseDrainMs))
             {
                 const int active = _callbackActive.load(std::memory_order_acquire);
-                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                krkrwgpu3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
                 return false;
             }
         }
@@ -1058,7 +1058,7 @@ private:
             if (!WaitCallbacksIdle(kCallbackDrainMs))
             {
                 const int active = _callbackActive.load(std::memory_order_acquire);
-                krkrsdl3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
+                krkrwgpu3::native::LogWarn("AAudio reopen deferred callbackActive=%d", active);
                 return false;
             }
         }
@@ -1117,7 +1117,7 @@ private:
                 if (result == AAUDIO_OK)
                     result = AAUDIO_ERROR_INTERNAL;
                 lastResult = result;
-                krkrsdl3::native::LogWarn(
+                krkrwgpu3::native::LogWarn(
                     "AAudio reopen attempt=%d failed result=%d (%s)", attempt,
                     static_cast<int>(result), ResultText(result));
                 continue;
@@ -1157,7 +1157,7 @@ private:
             }
             if (queueCleared)
             {
-                krkrsdl3::native::LogWarn(
+                krkrwgpu3::native::LogWarn(
                     "AAudio reopen rate change old=%u new=%u queue cleared",
                     static_cast<unsigned>(previousRate), static_cast<unsigned>(newRate));
             }
@@ -1189,7 +1189,7 @@ private:
                     _streamError.store(true, std::memory_order_release);
                     _needsReopen.store(true, std::memory_order_release);
                     lastResult = startResult;
-                    krkrsdl3::native::LogWarn(
+                    krkrwgpu3::native::LogWarn(
                         "AAudio reopen attempt=%d failed result=%d (%s)", attempt,
                         static_cast<int>(startResult), ResultText(startResult));
                     continue;
@@ -1205,19 +1205,19 @@ private:
                                               ? static_cast<aaudio_performance_mode_t>(
                                                     _perfModeUsed)
                                               : AAUDIO_PERFORMANCE_MODE_NONE);
-            krkrsdl3::native::LogInfo(
+            krkrwgpu3::native::LogInfo(
                 "AAudio open rate=%d channels=%d bursts=%d bufferFrames=%d mode=%s",
                 actualRate, actualChannels, _framesPerBurst, _bufferSizeFrames,
                 ModeName(loggedMode));
             if (_framesPerBurst <= 0 && _bufferSizeFrames <= 0)
             {
-                krkrsdl3::native::LogWarn(
+                krkrwgpu3::native::LogWarn(
                     "AAudio latency unavailable: bursts=0 bufferFrames=0");
             }
             return true;
         }
 
-        krkrsdl3::native::LogError("AAudio reopen failed attempts=%d result=%d (%s)",
+        krkrwgpu3::native::LogError("AAudio reopen failed attempts=%d result=%d (%s)",
                                    kReopenAttempts, static_cast<int>(lastResult),
                                    ResultText(lastResult));
         _streamError.store(true, std::memory_order_release);
@@ -1228,7 +1228,7 @@ private:
             std::lock_guard<std::mutex> lk(_mtx);
             ClearQueueLocked();
         }
-        krkrsdl3::native::LogWarn("AAudio reopen cleared pending queue");
+        krkrwgpu3::native::LogWarn("AAudio reopen cleared pending queue");
         return false;
     }
 
@@ -1255,7 +1255,7 @@ private:
             if (!_latencyWarned)
             {
                 _latencyWarned = true;
-                krkrsdl3::native::LogWarn("AAudio latency unavailable: stream not open");
+                krkrwgpu3::native::LogWarn("AAudio latency unavailable: stream not open");
             }
             return 0;
         }
@@ -1531,7 +1531,7 @@ void TVPInitDirectSound(int freq)
     static std::once_flag initOnce;
     std::call_once(initOnce, [] {
         if (EnsureAAudioLoaded())
-            krkrsdl3::native::LogInfo("AAudio init: libaaudio.so loaded");
+            krkrwgpu3::native::LogInfo("AAudio init: libaaudio.so loaded");
     });
 }
 
@@ -1546,14 +1546,14 @@ iTVPSoundBuffer* TVPCreateSoundBuffer(tTVPWaveFormat& fmt, int bufcount)
 {
     if (bufcount <= 0 || bufcount > 256)
     {
-        krkrsdl3::native::LogError("AAudio open failed: invalid buffer count %d", bufcount);
+        krkrwgpu3::native::LogError("AAudio open failed: invalid buffer count %d", bufcount);
         return nullptr;
     }
     std::string reason;
     uint32_t bytesPerSample = 0;
     if (!ValidateWaveFormat(fmt, reason, bytesPerSample))
     {
-        krkrsdl3::native::LogError(
+        krkrwgpu3::native::LogError(
             "AAudio open failed: invalid format rate=%u channels=%u bits=%u bytes=%u "
             "float=%d (%s)",
             static_cast<unsigned>(fmt.SamplesPerSec), static_cast<unsigned>(fmt.Channels),
@@ -1563,7 +1563,7 @@ iTVPSoundBuffer* TVPCreateSoundBuffer(tTVPWaveFormat& fmt, int bufcount)
     }
     if (!EnsureAAudioLoaded())
     {
-        krkrsdl3::native::LogError("AAudio open failed: AAudio unavailable: %s",
+        krkrwgpu3::native::LogError("AAudio open failed: AAudio unavailable: %s",
                                    GetApi().reason.c_str());
         return nullptr;
     }

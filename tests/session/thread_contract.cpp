@@ -705,7 +705,7 @@ static void TestThreadNumAndTasks()
     const int autoNum = TVPGetThreadNum();
     CHECK(autoNum >= 1);
     CHECK(autoNum <= TVPMaxThreadNum);
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
     CHECK(autoNum <= 4);
 #endif
     TVPDrawThreadNum = savedDrawThreadNum;

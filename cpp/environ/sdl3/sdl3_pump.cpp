@@ -12,7 +12,7 @@
 #include <condition_variable>
 #include <mutex>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 EngineEvent TranslateEvent(const SDL_Event& event)
 {
@@ -119,7 +119,7 @@ bool ConsumeInternalEvent(const SDL_Event& event)
 {
     if (event.type == SDL_EVENT_TERMINATING)
     {
-        krkrsdl3::RequestSessionStop();
+        krkrwgpu3::RequestSessionStop();
         return true;
     }
     return false;
@@ -129,12 +129,12 @@ int TranslateOrFail(const SDL_Event& event, EngineEvent& out)
 {
     try
     {
-        out = krkrsdl3::TranslateEvent(event);
+        out = krkrwgpu3::TranslateEvent(event);
         return 1;
     }
     catch (...)
     {
-        krkrsdl3::RequestSessionStop();
+        krkrwgpu3::RequestSessionStop();
         return -1;
     }
 }
@@ -224,4 +224,4 @@ uint64_t NowNs()
     return ns > 0 ? static_cast<uint64_t>(ns) : 0;
 }
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

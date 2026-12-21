@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace hostui
 {
@@ -56,4 +56,4 @@ bool CompleteRequest(int kind, uint64_t request, int code, const std::string& te
 // asks the backend to dismiss its outstanding host dialogs.
 void CancelAllRequests();
 } // namespace hostui
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

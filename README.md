@@ -1,6 +1,6 @@
-# krsdl3-android
+# krkrwgpu3-android
 
-面向 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 的 Android 版 **krkrsdl3** 内核仓库：维护吉里吉里/TJS2 引擎、原生插件、Android 原生单库宿主与独立 macOS Metal 宿主。当前交付以 arm64-v8a 原生单库为中心，唯一运行库为 `libkrkrsdl3.so`。
+面向 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 的 Android 版 **krkrwgpu3** 内核仓库：维护吉里吉里/TJS2 引擎、原生插件、Android 原生单库宿主与独立 macOS Metal 宿主。当前交付以 arm64-v8a 原生单库为中心，唯一运行库为 `libkrkrwgpu3.so`。
 
 ## 交付路线
 
@@ -15,8 +15,8 @@
 
 ## CI 发布与 TYN 版本锁定
 
-- 工作流 [native-runtime.yml](.github/workflows/native-runtime.yml) 仅在 `main` 分支由 `workflow_dispatch` 手动触发。`publish=false` 只构建并校验 C/D；`publish=true` 需全部验证通过并经 `release` environment 门禁，发布标签 `native-arm64-<sha7>-<run>`，资产仅限 `libkrkrsdl3.so`、`SHA256SUMS`、`runtime.md`。
-- TYN 的 `gradle/krkrsdl3.properties` 锁定发布标签与 `libkrkrsdl3.so` SHA-256；Gradle 通过 `fetchKrkrsdl3Runtime` 下载并校验，升级时同步更新标签和哈希。
+- 工作流 [native-runtime.yml](.github/workflows/native-runtime.yml) 仅在 `main` 分支由 `workflow_dispatch` 手动触发。`publish=false` 只构建并校验 C/D；`publish=true` 需全部验证通过并经 `release` environment 门禁，发布标签 `native-arm64-<sha7>-<run>`，资产仅限 `libkrkrwgpu3.so`、`SHA256SUMS`、`runtime.md`。
+- TYN 的 `gradle/krkrwgpu3.properties` 锁定发布标签与 `libkrkrwgpu3.so` SHA-256；Gradle 通过 `fetchKrkrWgpu3Runtime` 下载并校验，升级时同步更新标签和哈希。
 - 本地等价验证：`script/package-native.sh`、`script/check-native.py`、`script/test-native-guards.sh`。
 
 ## 构建与验证
@@ -32,17 +32,17 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_ENABLE_WGPU=ON \
   -DKR_ENABLE_VULKAN=OFF -DKR_RUST_SCHEDULER=ON -DKR_RUST_LOOP=OFF \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$PWD/$BUILD/libkrkrsdl3.map" \
-  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake"
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$PWD/$BUILD/libkrkrwgpu3.map" \
+  -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$PWD/tests/render/contracts.cmake"
 
-cmake --build "$BUILD" --target krkrsdl3 layer_contract debug_contract \
+cmake --build "$BUILD" --target krkrwgpu3 layer_contract debug_contract \
   archive_contract startup_contract file_contract audio_contract \
   rust_contract pump_contract --parallel 4
 bash script/package-native.sh "$BUILD" dist-c
 python3 script/check-native.py --build "$BUILD" --dist dist-c \
-  --map "$BUILD/libkrkrsdl3.map" --expect-wgpu on
+  --map "$BUILD/libkrkrwgpu3.map" --expect-wgpu on
 bash script/test-native-guards.sh "$BUILD" dist-c \
-  --map "$BUILD/libkrkrsdl3.map" --expect-wgpu on
+  --map "$BUILD/libkrkrwgpu3.map" --expect-wgpu on
 ```
 
 [CMakePresets.json](CMakePresets.json) 提供 `C group native arm64-v8a` / `D group native arm64-v8a` 快速配置预设；旧三 ABI 预设已标记为 `Legacy A/B`。D 组将 `KR_ENABLE_WGPU=ON` 改为 `OFF`，使用 `dist-d` 与 `--expect-wgpu off`，只作软件路径验证。产物与门禁细节见 [tests/nativehost/README.md](tests/nativehost/README.md) 与 [tests/core/README.md](tests/core/README.md)。
@@ -52,7 +52,7 @@ bash script/test-native-guards.sh "$BUILD" dist-c \
 ```sh
 NATIVE_HOST_LIBS="$PWD/ci/nativehost-libs"
 mkdir -p "$NATIVE_HOST_LIBS/arm64-v8a"
-cp "$BUILD/libkrkrsdl3.so" "$NATIVE_HOST_LIBS/arm64-v8a/"
+cp "$BUILD/libkrkrwgpu3.so" "$NATIVE_HOST_LIBS/arm64-v8a/"
 ./android/gradlew -p tests/nativehost/host assembleDebug --no-daemon
 
 ANDROID_SERIAL=<serial> NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
@@ -65,8 +65,8 @@ ANDROID_SERIAL=<serial> NATIVE_HOST_LIBS="$NATIVE_HOST_LIBS" \
 
 ```sh
 cmake -S . -B ../../krsdl3-build/S9/macos -DCMAKE_BUILD_TYPE=Release
-cmake --build ../../krsdl3-build/S9/macos --target krkrsdl3_macos -j 8
-./krkrsdl3_macos <game-dir-or-xp3> [-render=wgpu] -savedir=/path/to/savedata/
+cmake --build ../../krsdl3-build/S9/macos --target krkrwgpu3_macos -j 8
+./krkrwgpu3_macos <game-dir-or-xp3> [-render=wgpu] -savedir=/path/to/savedata/
 ```
 
 仅支持 wgpu Metal；依赖、输入/音频/自动化与限制见 [macos/README.md](macos/README.md)。
@@ -103,6 +103,6 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 - 许可证：本仓库采用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。Kirikiri Z/TJS2 上游版权与许可声明见 [LICENSE-KIRIKIRI-Z](LICENSE-KIRIKIRI-Z)，Cubism Core 见 [third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md)，mdkparser 见 [cpp/plugins/mdkparser/LICENSE.md](cpp/plugins/mdkparser/LICENSE.md)，其余依赖按其锁定版本元数据中的许可分发。
 
 ## 致谢
-- [krkrsdl3](https://github.com/krkrsdl3/krkrsdl3)：项目基础
+- [krkrwgpu3](https://github.com/krkrwgpu3/krkrwgpu3)：项目基础
 - [kirikiroid2-web](https://github.com/fenghengzhi/kirikiroid2-web)：参考部分缺失的插件重新实现，移植其Emote插件
 - [AetherKrkr](https://github.com/AetherKiri/AetherKrkr): 参考部分缺失的插件重新实现

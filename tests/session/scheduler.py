@@ -158,7 +158,7 @@ def check_background_stop():
     time.sleep(4.0)
     logs = logs_for(pid)
     check_fatal(logs)
-    for marker in ("onPause()", "onDestroy()", "KRKRSDL3 quit successfully!"):
+    for marker in ("onPause()", "onDestroy()", "KRKRWGPU3 quit successfully!"):
         count = logs.count(marker)
         if count != 1:
             raise SystemExit(f"background-stop: expected one {marker}, got {count}")
@@ -168,7 +168,7 @@ def check_background_stop():
 def check_modal_stop():
     prepare(MODAL)
     pid = start("sched-modal", destroy=True)
-    markers = ("S3-MODAL-START", "S3-MODAL-STOP", "onDestroy()", "KRKRSDL3 quit successfully!")
+    markers = ("S3-MODAL-START", "S3-MODAL-STOP", "onDestroy()", "KRKRWGPU3 quit successfully!")
     deadline = time.monotonic() + 12.0
     while True:
         logs = logs_for(pid)

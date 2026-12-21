@@ -8,7 +8,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace hostui
 {
@@ -38,7 +38,7 @@ struct Result
 // Begin assigns a globally monotonic request id (>0) and registers it;
 // Complete accepts exactly one result for a matching pending id/kind;
 // Wait removes the entry and returns nullopt when cancelled through
-// krkrsdl3::CancelDialogWait() or CancelAll(). Late or duplicate host
+// krkrwgpu3::CancelDialogWait() or CancelAll(). Late or duplicate host
 // callbacks find no entry and become no-ops.
 class RequestTable
 {
@@ -70,4 +70,4 @@ using HostUiRequests = RequestTable;
 // host callback threads only complete by id.
 RequestTable& Requests();
 } // namespace hostui
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "ncbind.hpp" -> "ncbind/ncbind.hpp";
+ *   - include 适配 krkrwgpu3: "ncbind.hpp" -> "ncbind/ncbind.hpp";
  *     "tp_stub.h" -> "TVPStorage.h" + "TVPMsg.h"; "UtilStreams.h" 保留
  *     (本项目 core/archive/UtilStreams.h 提供 tTVPMemoryStream)
  *   - TJS_W(...) 全部替换为 TJS_N(...)（本项目窄字符构建, tjs_char=char, 内部 UTF-8）

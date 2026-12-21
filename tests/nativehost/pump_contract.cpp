@@ -42,9 +42,9 @@ int32_t HandleCallback(void*, const KrEngineEvent* raw) noexcept
     if (!raw)
         return KR_SESSION_FAILURE;
     g_session.handleCalls.fetch_add(1, std::memory_order_relaxed);
-    if (raw->type == static_cast<uint32_t>(krkrsdl3::EventType::PointerDown))
+    if (raw->type == static_cast<uint32_t>(krkrwgpu3::EventType::PointerDown))
         g_session.pointerDowns.fetch_add(1, std::memory_order_relaxed);
-    else if (raw->type == static_cast<uint32_t>(krkrsdl3::EventType::EnterForeground))
+    else if (raw->type == static_cast<uint32_t>(krkrwgpu3::EventType::EnterForeground))
         g_session.foregrounds.fetch_add(1, std::memory_order_relaxed);
     return KR_SESSION_CONTINUE;
 }
@@ -62,19 +62,19 @@ void DestroyCallback(void*) noexcept
 
 extern "C" void SessionWaker(void*) noexcept
 {
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
 }
 
-KrEngineEvent MakeEvent(krkrsdl3::EventType type, float x = 0.0f)
+KrEngineEvent MakeEvent(krkrwgpu3::EventType type, float x = 0.0f)
 {
     KrEngineEvent raw{};
     raw.size = static_cast<uint32_t>(sizeof(KrEngineEvent));
     raw.type = static_cast<uint32_t>(type);
-    raw.timestamp_ns = krkrsdl3::platform::NowNs();
-    raw.phase = type == krkrsdl3::EventType::PointerDown
-                    ? static_cast<uint32_t>(krkrsdl3::InputPhase::Down)
-                    : static_cast<uint32_t>(krkrsdl3::InputPhase::None);
-    raw.space = static_cast<uint32_t>(krkrsdl3::CoordinateSpace::Normalized);
+    raw.timestamp_ns = krkrwgpu3::platform::NowNs();
+    raw.phase = type == krkrwgpu3::EventType::PointerDown
+                    ? static_cast<uint32_t>(krkrwgpu3::InputPhase::Down)
+                    : static_cast<uint32_t>(krkrwgpu3::InputPhase::None);
+    raw.space = static_cast<uint32_t>(krkrwgpu3::CoordinateSpace::Normalized);
     raw.x = x;
     return raw;
 }
@@ -139,9 +139,9 @@ private:
 
 int main()
 {
-    const uint64_t initialSequence = krkrsdl3::platform::WakeSequence();
-    krkrsdl3::platform::InitializePump();
-    if (krkrsdl3::platform::WakeSequence() == initialSequence)
+    const uint64_t initialSequence = krkrwgpu3::platform::WakeSequence();
+    krkrwgpu3::platform::InitializePump();
+    if (krkrwgpu3::platform::WakeSequence() == initialSequence)
         return Fail("InitializePump did not advance WakeSequence");
 
     KrSessionCallbacks callbacks{};
@@ -162,23 +162,23 @@ int main()
     if (g_session.startCalls.load() != 1)
         return Fail("start callback count");
 
-    krkrsdl3::EngineEvent ignored;
-    uint64_t seen = krkrsdl3::platform::WakeSequence();
+    krkrwgpu3::EngineEvent ignored;
+    uint64_t seen = krkrwgpu3::platform::WakeSequence();
 
     // Touch: Rust session post triggers the platform waker before WaitEvent.
     int waitMs = kWaitPlanMs;
     InjectBarrier touchBarrier;
     int32_t touchPost = -99;
     touchBarrier.Run([&] {
-        const KrEngineEvent event = MakeEvent(krkrsdl3::EventType::PointerDown, 0.25f);
+        const KrEngineEvent event = MakeEvent(krkrwgpu3::EventType::PointerDown, 0.25f);
         touchPost = kr_session_post(id, &event);
     });
     if (touchPost != KR_SESSION_OK)
         return Fail("touch post rejected");
-    if (krkrsdl3::platform::WakeSequence() == seen)
+    if (krkrwgpu3::platform::WakeSequence() == seen)
         return Fail("touch post did not advance WakeSequence");
     auto start = Clock::now();
-    int waitResult = krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
+    int waitResult = krkrwgpu3::platform::WaitEvent(ignored, waitMs, seen);
     const int64_t touchUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("touch WaitEvent result");
@@ -191,22 +191,22 @@ int main()
         return Fail("touch handle count");
     if (g_session.tickCalls.load() == 0)
         return Fail("touch tick callback not invoked");
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
 
     // Resume: lifecycle/foreground event posted from another thread.
     waitMs = kWaitPlanMs;
     InjectBarrier resumeBarrier;
     int32_t resumePost = -99;
     resumeBarrier.Run([&] {
-        const KrEngineEvent event = MakeEvent(krkrsdl3::EventType::EnterForeground);
+        const KrEngineEvent event = MakeEvent(krkrwgpu3::EventType::EnterForeground);
         resumePost = kr_session_post(id, &event);
     });
     if (resumePost != KR_SESSION_OK)
         return Fail("resume post rejected");
-    if (krkrsdl3::platform::WakeSequence() == seen)
+    if (krkrwgpu3::platform::WakeSequence() == seen)
         return Fail("resume post did not advance WakeSequence");
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, waitMs, seen);
     const int64_t resumeUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("resume WaitEvent result");
@@ -217,30 +217,30 @@ int main()
         return Fail("resume tick result");
     if (g_session.foregrounds.load() != foregroundsBefore + 1)
         return Fail("resume handle count");
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
 
     // Timer/user message: the platform pump itself is woken from a worker.
     waitMs = kWaitPlanMs;
     InjectBarrier timerBarrier;
-    timerBarrier.Run([] { krkrsdl3::platform::Wake(); });
-    if (krkrsdl3::platform::WakeSequence() == seen)
+    timerBarrier.Run([] { krkrwgpu3::platform::Wake(); });
+    if (krkrwgpu3::platform::WakeSequence() == seen)
         return Fail("timer wake did not advance WakeSequence");
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, waitMs, seen);
     const int64_t timerUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("timer WaitEvent result");
     if (timerUs >= 60000)
         return FailValue("timer wake waited for timeout (us)", timerUs);
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, 25, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, 25, seen);
     const int64_t bounded25Us = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("bounded 25ms WaitEvent result");
     if (bounded25Us < 14000 || bounded25Us >= 100000)
         return FailValue("bounded 25ms wait not clamped near 16ms (us)", bounded25Us);
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     if (kr_session_tick(id) != KR_SESSION_CONTINUE)
         return Fail("timer tick result");
 
@@ -251,10 +251,10 @@ int main()
     stopBarrier.Run([&] { stopResult = kr_session_request_stop(id); });
     if (stopResult != KR_SESSION_OK)
         return Fail("stop request rejected");
-    if (krkrsdl3::platform::WakeSequence() == seen)
+    if (krkrwgpu3::platform::WakeSequence() == seen)
         return Fail("stop wake did not advance WakeSequence");
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, waitMs, seen);
     const int64_t stopUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("stop WaitEvent result");
@@ -262,7 +262,7 @@ int main()
         return FailValue("stop wake waited for timeout (us)", stopUs);
     if (kr_session_stopping(id) != 1)
         return Fail("session not stopping after request_stop");
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     if (kr_session_tick(id) != KR_SESSION_SUCCESS)
         return Fail("tick after stop did not return success");
     if (g_session.destroyCalls.load() != 0)
@@ -272,18 +272,18 @@ int main()
         return Fail("destroy callback count after quit");
 
     // Bounded wait clamp and zero timeout.
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, 100, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, 100, seen);
     const int64_t clampUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("clamp WaitEvent result");
     if (clampUs <= 5000 || clampUs >= 80000)
         return FailValue("100ms wait not clamped near 16ms (us)", clampUs);
 
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, 0, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, 0, seen);
     const int64_t zeroUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("zero timeout WaitEvent result");
@@ -292,18 +292,18 @@ int main()
 
     // Spurious wake with a stale sequence returns immediately; a fresh
     // sequence still sleeps one bounded slice (WaitEvent clamps to 16 ms).
-    seen = krkrsdl3::platform::WakeSequence();
-    krkrsdl3::platform::Wake();
+    seen = krkrwgpu3::platform::WakeSequence();
+    krkrwgpu3::platform::Wake();
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, 200, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, 200, seen);
     const int64_t staleUs = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("stale sequence WaitEvent result");
     if (staleUs >= 60000)
         return FailValue("stale sequence WaitEvent slept (us)", staleUs);
-    seen = krkrsdl3::platform::WakeSequence();
+    seen = krkrwgpu3::platform::WakeSequence();
     start = Clock::now();
-    waitResult = krkrsdl3::platform::WaitEvent(ignored, 30, seen);
+    waitResult = krkrwgpu3::platform::WaitEvent(ignored, 30, seen);
     const int64_t fresh30Us = ElapsedUs(start);
     if (waitResult != 0)
         return Fail("fresh 30ms WaitEvent result");
@@ -320,17 +320,17 @@ int main()
     int sleptRounds = 0;
     for (int round = 0; round < kWakeRounds; ++round)
     {
-        const uint64_t roundSeen = krkrsdl3::platform::WakeSequence();
+        const uint64_t roundSeen = krkrwgpu3::platform::WakeSequence();
         std::atomic<bool> armed{false};
         std::thread waker([&, round] {
             while (!armed.load(std::memory_order_acquire))
                 std::this_thread::yield();
             std::this_thread::sleep_for(std::chrono::milliseconds(1 + (round % 3)));
-            krkrsdl3::platform::Wake();
+            krkrwgpu3::platform::Wake();
         });
         armed.store(true, std::memory_order_release);
         const auto begin = Clock::now();
-        const int result = krkrsdl3::platform::WaitEvent(ignored, kWaitPlanMs, roundSeen);
+        const int result = krkrwgpu3::platform::WaitEvent(ignored, kWaitPlanMs, roundSeen);
         const int64_t elapsedUs = ElapsedUs(begin);
         waker.join();
         if (result != 0)
@@ -348,9 +348,9 @@ int main()
     }
     const double avgUs = static_cast<double>(totalUs) / static_cast<double>(latencies.size());
 
-    const uint64_t beforeShutdown = krkrsdl3::platform::WakeSequence();
-    krkrsdl3::platform::ShutdownPump();
-    if (krkrsdl3::platform::WakeSequence() == beforeShutdown)
+    const uint64_t beforeShutdown = krkrwgpu3::platform::WakeSequence();
+    krkrwgpu3::platform::ShutdownPump();
+    if (krkrwgpu3::platform::WakeSequence() == beforeShutdown)
         return Fail("ShutdownPump did not advance WakeSequence");
 
     std::printf("pump_contract: touch=%lldus resume=%lldus timer=%lldus stop=%lldus "

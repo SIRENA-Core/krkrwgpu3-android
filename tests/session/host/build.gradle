@@ -4,7 +4,7 @@ plugins {
 
 def runtime = System.getenv('SESSION_LIBS')
 def root = file('../../..')
-if (!runtime || !['libSDL3.so', 'libkrkrsdl3.so'].every { new File(runtime, "arm64-v8a/$it").isFile() }) {
+if (!runtime || !['libSDL3.so', 'libkrkrwgpu3.so'].every { new File(runtime, "arm64-v8a/$it").isFile() }) {
     throw new GradleException('Set SESSION_LIBS to the isolated test JNI library directory')
 }
 

@@ -23,7 +23,7 @@ queries position/samplePosition, exercises setters and freeDirectSound(), and
 marks AF-DONE before disabling itself. WaveSoundBuffer.status exposes the
 tTVPSoundStatus string ("stop" is ssStop), so checks expect status "stop"
 after open/play/replay/stop and position/samplePosition 0. Logs must contain
-"AAudio open failed" at least once, exactly one "KRKRSDL3 quit successfully!"
+"AAudio open failed" at least once, exactly one "KRKRWGPU3 quit successfully!"
 and "Startup script ended.", and no fatal or TJS script errors.
 """
 import argparse
@@ -285,7 +285,7 @@ def validate_logs(all_logs, krlogs):
     for marker in FATAL:
         if marker in all_logs or marker in krlogs:
             fail_run(f"test process reported {marker}", krlogs)
-    if all_logs.count("KRKRSDL3 quit successfully!") != 1:
+    if all_logs.count("KRKRWGPU3 quit successfully!") != 1:
         fail_run("expected exactly one quit log", krlogs)
     if all_logs.count("Startup script ended.") != 1:
         fail_run("startup script did not end exactly once", krlogs)
@@ -343,14 +343,14 @@ def run_once(index):
         for marker in FATAL:
             if marker in all_logs:
                 fail_run(f"run {index}: test process reported {marker}", all_logs)
-        if "KRKRSDL3 quit successfully!" in all_logs:
+        if "KRKRWGPU3 quit successfully!" in all_logs:
             break
         if time.monotonic() >= deadline:
             fail_run(f"run {index}: timeout waiting for quit log", all_logs)
         time.sleep(0.15)
     time.sleep(0.2)
     all_logs = shell("logcat", "-d", "--pid=" + pid, timeout=20)
-    krlogs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", timeout=20)
+    krlogs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", timeout=20)
     for marker in FATAL:
         if marker in all_logs or marker in krlogs:
             fail_run(f"run {index}: test process reported {marker}", krlogs)

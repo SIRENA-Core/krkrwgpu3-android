@@ -1,8 +1,8 @@
 # AetherKiri 插件移植计划
 
-> 目标：将 AetherKiri（kirikiroid2 衍生）中存在、而 krkrsdl3 缺失的 krkr 插件移植到本项目。
+> 目标：将 AetherKiri（kirikiroid2 衍生）中存在、而 krkrwgpu3 缺失的 krkr 插件移植到本项目。
 > 参考源码：`/Users/weiss/opencode/AetherKiri/cpp/plugins/`
-> 目标位置：`/Users/weiss/opencode/krkrsdl3/cpp/plugins/`
+> 目标位置：`/Users/weiss/opencode/krkrwgpu3/cpp/plugins/`
 
 ## 一、背景与差异分析
 
@@ -10,7 +10,7 @@
 
 - **AetherKiri**：单一 `krkr2plugin` 静态库（`cpp/plugins/CMakeLists.txt`）+ 6 个子目录库
   （psdfile / psbfile / layerex_draw / motionplayer / kagparserex / extkagparser）
-- **krkrsdl3**：统一的 `KRKRSDL_PLUGINS_SRC` 源列表（`cpp/plugins/CMakeLists.txt`）
+- **krkrwgpu3**：统一的 `KRKRWGPU3_PLUGINS_SRC` 源列表（`cpp/plugins/CMakeLists.txt`）
 
 ### 关键技术确认
 
@@ -50,7 +50,7 @@ fftgraph / alphamovie / packinone / LayerExBase
    AK 的 `DebugIntf.h / MsgIntf.h / StorageIntf.h / LayerIntf.h / BitmapIntf.h` 等
    → 本项目对应头（如 `TVPStorage.h`）
 2. **宏统一**：`TJS_W` → `TJS_N`（或确认等价后全局保留）
-3. **CMake 注册**：新文件加入 `KRKRSDL_PLUGINS_SRC`
+3. **CMake 注册**：新文件加入 `KRKRWGPU3_PLUGINS_SRC`
 4. **静态注册顺序**：必要时参照 pluginAnchors 机制控制链接顺序
 5. **平台裁剪**：剔除 Emscripten / Godot / Windows 专用分支，SDL 化平台调用
 
@@ -308,7 +308,7 @@ fftgraph / alphamovie / packinone / LayerExBase
 
 **构建验证**：android-arm64 增量编译链接通过，0 error 0 warning
 （extNagano.cpp / tjsPackOne.cpp / scriptsEx.cpp / tjsDictionary.cpp /
-tjsArray.cpp 重编 + libkrkrsdl3.so 链接）
+tjsArray.cpp 重编 + libkrkrwgpu3.so 链接）
 
 **遗留**：
 - v0 加密 / outerIv / sized-LZ4 路径暂无真实样本回归（原 message.pbd

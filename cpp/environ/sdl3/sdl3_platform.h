@@ -5,7 +5,7 @@
 
 #include "common/OutputSnapshot.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -37,4 +37,4 @@ bool FallbackToSoftware(SDL_PropertiesID props);
 void DestroyGLContext();
 void DestroyRenderer();
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

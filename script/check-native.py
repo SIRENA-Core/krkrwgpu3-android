@@ -3,13 +3,13 @@
 
 Usage: check-native.py --build BUILD --dist DIST [--apk APK] [--map MAP] [--bin NDK_BIN]
        check-native.py --dist-only --dist DIST [--bin NDK_BIN] [--expect-wgpu on|off|any]
-The names krsdl3-android / krkrsdl3 / KRKRSDL3 legitimately contain "sdl3", so they
-are masked before searching for SDL references.
+Project names no longer contain "sdl3" tokens; the retained mask only filters
+the project name before searching for accidental SDL references.
 """
 import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
-KRSDL3_RE = re.compile(r"krsdl3", re.IGNORECASE)
+KRKRWGPU3_RE = re.compile(r"krkrwgpu3", re.IGNORECASE)
 FORBIDDEN_SOURCES = {
     "sdl3_entry.cpp", "sdl3_platform.cpp", "sdl3_pump.cpp",
     "EngineSession.cpp", "android_core.cpp", "android_host_ui.cpp",
@@ -17,7 +17,7 @@ FORBIDDEN_SOURCES = {
 FORBIDDEN_DEX = (b"Lorg/libsdl3/", b"SDLActivity", b"SDLThread", b"SDLSurface",
                  b"org.libsdl3")
 SYMBOLS_REQUIRED = (
-    "krkrsdl3_register_stage",
+    "krkrwgpu3_register_stage",
     "Java_org_tvp_wgpu_SoftwareOutput_offer",
     "Java_org_tvp_wgpu_SoftwareOutput_withdraw",
 )
@@ -35,17 +35,17 @@ def fail(message):
     raise CheckFailure(message)
 
 
-def mask_krsdl3(text):
-    return KRSDL3_RE.sub("", text)
+def mask_krkrwgpu3(text):
+    return KRKRWGPU3_RE.sub("", text)
 
 
 def mentions_sdl(text):
-    masked = mask_krsdl3(text)
+    masked = mask_krkrwgpu3(text)
     return "SDL" in masked or "sdl3" in masked.lower()
 
 
 def has_sdl_name(name):
-    return "sdl" in mask_krsdl3(name).lower()
+    return "sdl" in mask_krkrwgpu3(name).lower()
 
 
 def run_tool(cmd):
@@ -87,7 +87,7 @@ CACHE_EXPECTED = (
     ("KR_ENABLE_RUST", "ON"),
     ("KR_RUST_SCHEDULER", "ON"),
 )
-DIST_WHITELIST = ("SHA256SUMS", "libkrkrsdl3.so", "runtime.md")
+DIST_WHITELIST = ("SHA256SUMS", "libkrkrwgpu3.so", "runtime.md")
 RUNTIME_SUBSTRING_MARKERS = ("single library", "Build ID")
 RUNTIME_LINE_MARKERS = (
     "Host-facing renderers:",
@@ -247,8 +247,8 @@ def check_compile_commands(build):
             fail(f"compile_commands includes legacy host source: {source}")
         cmd, argv = compile_argv(entry)
         for definition in compile_definitions(argv):
-            if "_KRKRSDL3_USE_SDL3" in definition:
-                fail(f"compile definition _KRKRSDL3_USE_SDL3 present for {source}")
+            if "_KRKRWGPU3_USE_SDL3" in definition:
+                fail(f"compile definition _KRKRWGPU3_USE_SDL3 present for {source}")
             if "KR_ENABLE_VULKAN=1" in definition:
                 fail(f"compile definition KR_ENABLE_VULKAN=1 present for {source}")
         if mentions_sdl(cmd):
@@ -277,7 +277,7 @@ def check_link_inputs(build, cache_text):
     i = 0
     while i < len(lines):
         match = re.match(r"^build\s+(\S+?)\s*:", lines[i])
-        if match and match.group(1).replace("\\", "/").rsplit("/", 1)[-1] == "libkrkrsdl3.so":
+        if match and match.group(1).replace("\\", "/").rsplit("/", 1)[-1] == "libkrkrwgpu3.so":
             block = [lines[i]]
             j = i + 1
             while j < len(lines) and lines[j] and lines[j][0] in " \t":
@@ -288,10 +288,10 @@ def check_link_inputs(build, cache_text):
             continue
         i += 1
     if not blocks:
-        fail("build.ninja has no link rule targeting libkrkrsdl3.so")
+        fail("build.ninja has no link rule targeting libkrkrwgpu3.so")
     for block in blocks:
         if mentions_sdl(block):
-            fail("build.ninja link inputs for libkrkrsdl3.so reference SDL")
+            fail("build.ninja link inputs for libkrkrwgpu3.so reference SDL")
         for token in block.replace("\\", "/").split():
             if token.endswith(".o") and "/sdl3/" in token:
                 fail(f"build.ninja links SDL object file: {token}")
@@ -325,13 +325,13 @@ def forbidden_needed(needed):
 
 
 def check_build_lib_needed(build, llvm_bin):
-    lib = build / "libkrkrsdl3.so"
+    lib = build / "libkrkrwgpu3.so"
     if not lib.is_file():
         return
     info = run_tool([str(llvm_bin / "llvm-readelf"), "-d", "-W", str(lib)])
     bad = forbidden_needed(needed_libraries(info))
     if bad:
-        fail(f"build libkrkrsdl3.so has forbidden NEEDED entries: {', '.join(bad)}")
+        fail(f"build libkrkrwgpu3.so has forbidden NEEDED entries: {', '.join(bad)}")
 
 
 def check_elf_and_symbols(llvm_bin, elf_path, wgpu, label=None):
@@ -410,20 +410,20 @@ def check_dist_files(build, dist):
             fail(f"dist entry must be a regular file: {entry.name}")
         if has_sdl_name(entry.name):
             fail(f"dist contains SDL-named entry: {entry.name}")
-    lib = dist / "libkrkrsdl3.so"
+    lib = dist / "libkrkrwgpu3.so"
     sums = dist / "SHA256SUMS"
     runtime = dist / "runtime.md"
     lines = [line.strip() for line in
              sums.read_text(encoding="utf-8", errors="replace").splitlines()]
     if len(lines) != 1 or not lines[0]:
-        fail("SHA256SUMS must contain exactly one line for libkrkrsdl3.so, "
+        fail("SHA256SUMS must contain exactly one line for libkrkrwgpu3.so, "
              f"got {len(lines)} lines")
-    match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](libkrkrsdl3\.so)", lines[0])
+    match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](libkrkrwgpu3\.so)", lines[0])
     if not match:
-        fail("malformed SHA256SUMS line (expected '<sha256>  libkrkrsdl3.so'): "
+        fail("malformed SHA256SUMS line (expected '<sha256>  libkrkrwgpu3.so'): "
              + lines[0])
     if hashlib.sha256(lib.read_bytes()).hexdigest() != match.group(1).lower():
-        fail("SHA256SUMS hash does not match libkrkrsdl3.so")
+        fail("SHA256SUMS hash does not match libkrkrwgpu3.so")
     runtime_text = runtime.read_text(encoding="utf-8", errors="replace")
     for marker in RUNTIME_SUBSTRING_MARKERS:
         if marker not in runtime_text:
@@ -447,7 +447,7 @@ def check_dist_files(build, dist):
 def check_dist_elf(build, lib, wgpu, rust, llvm_bin):
     build_id, needed = check_elf_and_symbols(llvm_bin, lib, wgpu)
     if build is not None:
-        sym = build / "libkrkrsdl3.so.sym"
+        sym = build / "libkrkrwgpu3.so.sym"
         if sym.is_file():
             check_sym_file(llvm_bin, sym, rust)
     return build_id, needed
@@ -462,8 +462,8 @@ def check_apk(apk_path, wgpu, llvm_bin):
             names = archive.namelist()
             lib_entries = sorted(n for n in names
                                  if n.startswith("lib/") and not n.endswith("/"))
-            if lib_entries != ["lib/arm64-v8a/libkrkrsdl3.so"]:
-                fail("APK lib entries must be only lib/arm64-v8a/libkrkrsdl3.so, "
+            if lib_entries != ["lib/arm64-v8a/libkrkrwgpu3.so"]:
+                fail("APK lib entries must be only lib/arm64-v8a/libkrkrwgpu3.so, "
                      f"got {lib_entries}")
             for name in names:
                 if has_sdl_name(name):
@@ -484,16 +484,16 @@ def check_apk(apk_path, wgpu, llvm_bin):
             for name in assets:
                 if has_sdl_name(name):
                     fail(f"APK asset name references SDL: {name}")
-            lib_bytes = archive.read("lib/arm64-v8a/libkrkrsdl3.so")
+            lib_bytes = archive.read("lib/arm64-v8a/libkrkrwgpu3.so")
     except zipfile.BadZipFile as exc:
         fail(f"cannot read APK {path}: {exc}")
     temp_name = None
     try:
-        fd, temp_name = tempfile.mkstemp(prefix="krkrsdl3-apk-", suffix=".so")
+        fd, temp_name = tempfile.mkstemp(prefix="krkrwgpu3-apk-", suffix=".so")
         with os.fdopen(fd, "wb") as handle:
             handle.write(lib_bytes)
         check_elf_and_symbols(llvm_bin, Path(temp_name), wgpu,
-                              label="APK lib/arm64-v8a/libkrkrsdl3.so")
+                              label="APK lib/arm64-v8a/libkrkrwgpu3.so")
     finally:
         if temp_name:
             try:
@@ -530,7 +530,7 @@ def main():
             wgpu = expect_wgpu != "off"
             rust = True
             dist_lib = check_dist_files(None, dist)
-            print("PASS dist whitelist (libkrkrsdl3.so, SHA256SUMS, runtime.md; no SDL)")
+            print("PASS dist whitelist (libkrkrwgpu3.so, SHA256SUMS, runtime.md; no SDL)")
             llvm_bin = resolve_llvm_bin(args.llvm_bin)
             build_id, needed = check_dist_elf(None, dist_lib, wgpu, rust, llvm_bin)
             print(f"PASS dist ({build_id}, {len(needed)} NEEDED, "

@@ -19,7 +19,7 @@ uint64_t NextRequestId()
 }
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace hostui
 {
@@ -61,7 +61,7 @@ std::optional<Result> RequestTable::Wait(uint64_t request)
         return std::nullopt;
     for (;;)
     {
-        if (krkrsdl3::CancelDialogWait())
+        if (krkrwgpu3::CancelDialogWait())
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = pending_.find(request);
@@ -115,4 +115,4 @@ RequestTable& Requests()
     return table;
 }
 } // namespace hostui
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

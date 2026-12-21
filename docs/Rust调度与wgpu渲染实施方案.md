@@ -2,7 +2,7 @@
 
 > 历史快照：本文记录当时的实施方案与路径；其中 `Platform.cpp`、`KRKRCall.java`、`sdl3_dialog.cpp`、`tyn-runtime.yml` 等文件已删除或迁移，当前交付路线见 [README](../README.md) 与 [原生单库发布与运行时收尾清单](原生单库发布与运行时收尾清单.md)。
 
-**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krsdl3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。宿主渲染契约已收窄为 wgpu（arm64 wgpu 构建默认，启动失败回退 software）与 software，SDK AAR 接入 wgpu 与 Java 自动绑定，旧 GL 参数与未知值只记警告并落到默认，SDL_GPU Vulkan 仅保留为内部实验构建。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
+**状态**　2026-12-17 按跨平台目标重开 R6A。本文回应 [Issue #3](https://github.com/SIRENA-Core/krkrwgpu3-android/issues/3) 及其讨论。R3 调度可选，默认关闭。R6A.3 已在隔离宿主接入游戏直出，仍使用 SDL 平台服务。《猫娘乐园1》通过标题、剧情、角色、菜单与后台恢复；读档黑屏已定位为窗口合成缓冲 alpha 被淡出层清零并修复（commit 7788b9f），OpenGL、wgpu 与软件读档验证通过；Emote（《猫娘乐园1》立绘存档）与 Live2D（《炎孕6》12 号存档）已在 wgpu 与 OpenGL 对照通过。宿主渲染契约已收窄为 wgpu（arm64 wgpu 构建默认，启动失败回退 software）与 software，SDK AAR 接入 wgpu 与 Java 自动绑定，旧 GL 参数与未知值只记警告并落到默认，SDL_GPU Vulkan 仅保留为内部实验构建。R6A 因其余游戏、长稳、混淆宿主与 TYN 同步等未覆盖项保持实验状态，详见实施记录。其余接口、参数及验收要求为拟议设计，范围限于本仓库的内核、Android SDK、依赖补丁、构建和测试。
 
 **决策**　保留 C++ 核心、TJS2、KAG、XP3、存档、音频及插件绑定。分别验证 Rust 会话调度与 wgpu Vulkan 渲染。现有 `-render=vulkan` 始终指向 SDL_GPU，候选后端使用独立的 `-render=wgpu`。对宿主只提供 wgpu 与 software 两个渲染入口：arm64 wgpu 构建默认 wgpu、启动失败回退 software，其他构建仅 software；早期 GLES 默认选择与旧 GL/未知参数不再对宿主开放，仅 `KR_ENABLE_VULKAN` 内部实验构建保留既有 GLES/Vulkan 对照。最终目标为独立于 SDL 的内核和平台适配层，旧路径在交付切换前保留。
 
@@ -188,7 +188,7 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 - 保留 PrePresent → BeginFrame → 条件底层 → 窗口合成 → Overlay → EndFrame。每个钩子只有一个槽，禁止覆盖 [Live2D 注册](../cpp/plugins/krkrlive2d.cpp#L2467)。区分普通、预乘、对话框及 RGB 恢复合成，逐项验证混合因子、裁剪、插值和颜色通道。
 - 保留[主场景判定](../cpp/core/render/TVPCompositor.cpp#L2421)。有效主图的采样 `clearRatio > 0.9`，且已注册 Underlay 钩子或满足 RGB 恢复条件，才走 `DrawWindowTextureScreen`。RGB 恢复要求[使用过普通 Emote 图层](../cpp/plugins/emoteplayer/emoteplayerclass.cpp#L846)、`meanAlpha == 0` 且 `colorOnlyRatio > 0`。普通叠加层不走此分支。[GLES 探针](../cpp/core/render/TVPCompositor.cpp#L1530)对同一纹理每六次探测更新缓存，[CPU 探针](../cpp/core/render/TVPCompositor.cpp#L690)只识别 Target，每隔 16 行、列采样。R6A 保留可探测的 CPU 副本。
 - 分别测试钩子已注册、[Live2D 最近 1500 ms 活跃](../cpp/core/render/TVPCompositor.cpp#L2372)和[本帧实际画出底层](../cpp/plugins/krkrlive2d.cpp#L2450)三种状态。[SDL_GPU 合成](../cpp/core/render/vulkan/Backend.inc#L87)在上述 Screen 分支中，无底层时直接复制，有底层时用 `max(R,G,B)` 作 Alpha 并按预乘混合，随后恢复原贴图。用纯黑占位、透明对话框、静态 CG 切换和下一帧无更新检查残留。
-- 先做直出，再对照现有基础 CAS。验证启用、关闭、失败直出与高对比边缘，区分着色器已创建和实际生效。[Stage V1](../cpp/core/render/krkrsdl3_stage.h) 保留 GLES3、RGBA8、FBO 和现有注册校验。wgpu 不传入 GPU 句柄，不调用 GLES 舞台回调。
+- 先做直出，再对照现有基础 CAS。验证启用、关闭、失败直出与高对比边缘，区分着色器已创建和实际生效。[Stage V1](../cpp/core/render/krkrwgpu3_stage.h) 保留 GLES3、RGBA8、FBO 和现有注册校验。wgpu 不传入 GPU 句柄，不调用 GLES 舞台回调。
 
 ### 5.3 R6B 与 R6C 分开验证
 
@@ -221,11 +221,11 @@ R5 依据实际工具链验证并锁定 wgpu、raw-window-handle 和着色器输
 | 开 | 关 | 开 | Rust 调度与 Rust wgpu |
 
 - 首轮采用分开的 Vulkan 构建，同时启用两个 Vulkan 实现时在配置阶段明确拒绝。先按 ABI 计算实际开关，再在 [project() 之前](../CMakeLists.txt#L66)为任一 Vulkan 路径启用 [vcpkg 的 vulkan feature](../vcpkg.json)，核对 [SDL3 port](../vcpkg/ports/sdl3/portfile.cmake#L1) 实际应用补丁。仅 SDL_GPU 组合编译现有 [Presenter 与 sharpen.inc](../cpp/core/CMakeLists.txt#L103)。现有 `KR_ENABLE_VULKAN` 宏按源文件设置，wgpu 的参数选择、SDL 入口与合成工厂须同时拿到独立宏。[打包脚本](../script/package-tyn.sh#L15) 目前仅识别 SDL_GPU 开关，需按实际构建标识实现。
-- 任一 Rust 开关启用时，以 NDK 28.0.13004108、android-28 和固定 Rust 工具链构建 `aarch64-linux-android` staticlib，按 Cargo feature 分离调度与渲染。使用 `--locked`，关闭渲染时检查依赖树不引入 wgpu。在 [CMake 链接目标](../cpp/cmake_main.txt#L29)声明输入、输出和依赖，按 ABI、配置及 features 隔离产物。静态链接进 `libkrkrsdl3.so`，沿用动态 `libSDL3.so`。
+- 任一 Rust 开关启用时，以 NDK 28.0.13004108、android-28 和固定 Rust 工具链构建 `aarch64-linux-android` staticlib，按 Cargo feature 分离调度与渲染。使用 `--locked`，关闭渲染时检查依赖树不引入 wgpu。在 [CMake 链接目标](../cpp/cmake_main.txt#L29)声明输入、输出和依赖，按 ABI、配置及 features 隔离产物。静态链接进 `libkrkrwgpu3.so`，沿用动态 `libSDL3.so`。
 - [SDK](../android/sdk/build.gradle#L19) 的 armeabi-v7a 保持纯 C++，配置日志明确实际生效的开关。保留 SDK 双 ABI AAR 校验，按阶段验证 arm64 六组原生构建。若停止 R3，跳过后续依赖调度的组合并注明原因。原 `tyn-runtime.yml`（已删除）仅构建 arm64，扩展时保持实验任务默认不发布。私有 Cubism 原件与中间产物不得进入公开缓存或附件。
 - 对比两库 SHA-256、Build ID、架构、各 LOAD 段 16 KiB 对齐、NEEDED、`_Unwind_*`、动态符号和体积。保留 JNI、SDL_main、Stage V1 及既有必要 C++ 导出，不新增 `libc++_shared`。编译并实机执行 [C 契约测试](../tests/render/stage_contract.c)。记录依赖许可，段对齐与 16 KiB 页设备实测分别报告。
 
-**宿主配套**　仅更新两份库不会同步 Java 或资源。R2 若调整请求 ID、菜单或输入签名，逐项对齐 [android_core.cpp](../cpp/environ/android/android_core.cpp)、`KRKRCall`（已删除）、[KRKRActivity](../android/sdk/java/org/tvp/krkrsdl3/KRKRActivity.java) 和[混淆规则](../android/sdk/consumer-rules.pro)。R2 消息框和 R4 Surface 若改 Java，另列 SDLActivity、SDLSurface、SDL JNI 注册及销毁顺序。R6A 单列新参数、实际后端、首帧确认和滤镜能力。TYN 需单独同步对应宿主、必要资源及双库身份，在混淆包验证。未同步前保持旧入口可用，不向旧库传 `wgpu`。
+**宿主配套**　仅更新两份库不会同步 Java 或资源。R2 若调整请求 ID、菜单或输入签名，逐项对齐 [android_core.cpp](../cpp/environ/android/android_core.cpp)、`KRKRCall`（已删除）、[KRKRActivity](../android/sdk/java/org/tvp/krkrwgpu3/KRKRActivity.java) 和[混淆规则](../android/sdk/consumer-rules.pro)。R2 消息框和 R4 Surface 若改 Java，另列 SDLActivity、SDLSurface、SDL JNI 注册及销毁顺序。R6A 单列新参数、实际后端、首帧确认和滤镜能力。TYN 需单独同步对应宿主、必要资源及双库身份，在混淆包验证。未同步前保持旧入口可用，不向旧库传 `wgpu`。
 
 ### 6.2 运行对照与故障测试
 

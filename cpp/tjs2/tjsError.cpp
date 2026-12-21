@@ -277,7 +277,7 @@ void TJSThrowFrom_tjs_error(tjs_error hr, const tjs_char* name)
                 tjs_char buf[512];
                 TJS_snprintf(buf, 512, TJS_N("[diag] TJS MemberNotFound: %s"), name);
                 ttstr msg(buf);
-                __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs", "%s",
+                __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-tjs", "%s",
                                     msg.AsStdString().c_str());
                 TVPAddLog(msg);
                 char hex[256];
@@ -322,7 +322,7 @@ void TJSThrowFrom_tjs_error(tjs_error hr, const tjs_char* name)
             TJS_snprintf(buf, 512, TJS_N("[diag] TJS InvalidParam: %s"),
                          name ? name : TJS_N("(no name)"));
             ttstr msg(buf);
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs", "%s", msg.AsStdString().c_str());
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-tjs", "%s", msg.AsStdString().c_str());
             TVPAddLog(msg);
             try
             {

@@ -1,5 +1,5 @@
-#ifndef KRKRSDL3_STAGE_H
-#define KRKRSDL3_STAGE_H
+#ifndef KRKRWGPU3_STAGE_H
+#define KRKRWGPU3_STAGE_H
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -33,7 +33,7 @@ typedef struct KrStageHost {
 // Copies a compatible prefix for one session. NULL detaches between frames.
 // Returns 1 on success. Rejecting registration leaves the current host intact.
 typedef int32_t (*KrStageRegister)(const KrStageHost*);
-int32_t krkrsdl3_register_stage(const KrStageHost* host);
+int32_t krkrwgpu3_register_stage(const KrStageHost* host);
 
 #ifdef __cplusplus
 }

@@ -28,5 +28,5 @@ add_dependencies(kr_presenter krwg_build)
 execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --target=aarch64-linux-android${CMAKE_SYSTEM_VERSION}
     -print-libgcc-file-name OUTPUT_VARIABLE krwg_builtins OUTPUT_STRIP_TRAILING_WHITESPACE
     COMMAND_ERROR_IS_FATAL ANY)
-target_link_libraries(krkrsdl3 PRIVATE m "${krwg_builtins}" kr_presenter dl)
-target_link_options(krkrsdl3 PRIVATE "-Wl,--exclude-libs,libkr_presenter.a")
+target_link_libraries(krkrwgpu3 PRIVATE m "${krwg_builtins}" kr_presenter dl)
+target_link_options(krkrwgpu3 PRIVATE "-Wl,--exclude-libs,libkr_presenter.a")
