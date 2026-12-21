@@ -123,6 +123,8 @@ void TVPUnregisterStorageMedia(iTVPStorageMedia* media);
 
 ttstr TVPNormalizeStorageName(const ttstr& name);
 void TVPSetCurrentDirectory(const ttstr& name);
+// Optional prefix applied to relative storage names (Hxv4 bootstrap scripts).
+void TVPSetDefaultStoragePath(const ttstr& path);
 // set system current directory.
 // directory must end with path delimiter '/',
 // or archive delimiter '>'.

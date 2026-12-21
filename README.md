@@ -76,7 +76,7 @@ cmake --build ../../krsdl3-build/S9/macos --target krkrsdl3_macos -j 8
 - [tests/core/README.md](tests/core/README.md)：`layer_contract`、`debug_contract`、`archive_contract`、`startup_contract`、`file_contract` 等表层行为契约，以及 TJS 行钩子/Layer accessibility 诊断接口。
 - [tests/nativehost/README.md](tests/nativehost/README.md)：C/D 原生宿主、`pump_contract`、`audio_contract`、`check.py`、`software.py`、`soak.py` 与音频脚本的 `--native-host` 用法。
 - 旧 A/B 渲染/会话回归见 [tests/render/README.md](tests/render/README.md) 与 [tests/session/README.md](tests/session/README.md)；这些目录中的旧宿主属于冻结 legacy 路线。
-- Rust 主机测试：`cd rust && cargo test --features scheduler --locked`；presenter 测试见 [rust/presenter/README.md](rust/presenter/README.md)。
+- Rust 主机测试：`cd rust && cargo test --features scheduler --locked`；presenter 测试见 [rust/presenter/README.md](rust/presenter/README.md)。cxdec/Hxv4 运行时解密（`KR_CXDEC_RUST`）测试：`cd rust && cargo test --lib --no-default-features --features scheduler,cxdec`。
 
 ## 目录结构
 
@@ -98,6 +98,7 @@ vcpkg/                  vcpkg 覆盖端口与 triplet
 
 ## 依赖与文档
 
+- 运行时解密与引导：`cpp/core/archive/CxdecRuntime.*`、`CxdecBootstrap.*` 经 `kr_cxdec_*` C ABI 调用 Rust `rust/src/cxdec`，支持 Hxv4 legacy bootstrap（HxChacha + HxFilter）与 modern Special（XChaCha20-Poly1305 + DripValue 原生 FilterManager）两套家族，并用 EXE 解密出的 `STARTUP.TJS` 及最小 `System/Storages/Plugins` 钩子完成启动；详见 [Cxdec 运行时支持](docs/Cxdec运行时支持.md)。
 - 运行依赖：FFmpeg、FreeType、libpng/webp/jpeg-turbo、libvorbis/opusfile、oniguruma、plutovg、glm、Rust wgpu；AAudio 运行期 `dlopen`；Cubism Core 仅 `arm64-v8a` 私有依赖。legacy A/B 额外使用 glad、SDL3/SDL3_ttf 与 EGL/GLESv3，原生 C/D 不安装也不链接。
 - 发布与交接：[原生宿主交接清单](docs/原生宿主交接清单.md)、[原生单库发布与运行时收尾清单](docs/原生单库发布与运行时收尾清单.md)、[清理方案](docs/旧目录架构与弃用清理方案.md)、[Rust 调度与 wgpu 实施记录](docs/Rust调度与wgpu实施记录.md)。
 - 许可证：本仓库采用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。Kirikiri Z/TJS2 上游版权与许可声明见 [LICENSE-KIRIKIRI-Z](LICENSE-KIRIKIRI-Z)，Cubism Core 见 [third_party/CubismCore/LICENSE.md](third_party/CubismCore/LICENSE.md)，mdkparser 见 [cpp/plugins/mdkparser/LICENSE.md](cpp/plugins/mdkparser/LICENSE.md)，其余依赖按其锁定版本元数据中的许可分发。

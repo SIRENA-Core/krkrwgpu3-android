@@ -11,6 +11,7 @@
 
 #include "tjsCommHead.h"
 #include "TVPScript.h"
+#include "CxdecBootstrap.h"
 #include "tjsHostDebug.h"
 
 #include "tjs.h"
@@ -1564,13 +1565,72 @@ static bool TVPTryStartupFromArchives()
     return false;
 }
 //---------------------------------------------------------------------------
+// Hxv4 embedded STARTUP.TJS bootstrap
+//---------------------------------------------------------------------------
+static bool TVPExecuteHxv4Startup()
+{
+    const uint8_t* bytes = nullptr;
+    size_t len = 0;
+    if (!CxdecBootstrap::GetStartupTjs(&bytes, &len) || !bytes || len < 12)
+        return false;
+    if (std::memcmp(bytes, "TJS2100\0", 8) != 0)
+        return false;
+    TVPAddLog(TJS_N("(info) Loading Hxv4 embedded STARTUP.TJS"));
+    try
+    {
+        // Minimal script-visible helpers used by the Wamsoft bootstrap script.
+        // parseArchiveIndex is replaced by a stub because the native layer
+        // resolves hashed entries directly; the storage existence helper is
+        // forwarded to the plugin-provided Storages method when available.
+        try
+        {
+            TVPExecuteScript(
+                TJS_N("global.getFullPath = function(p) { return Storages.getFullPath(p); };\n")
+                TJS_N("global.parseArchiveIndex = function(p) { return []; };\n")
+                TJS_N("global.isExistentStorageNoSearchNoNormalize = function(p) { ")
+                TJS_N("return Storages.isExistentStorageNoSearchNoNormalize(p); };\n")
+                TJS_N("if (typeof global.rootDomain_ == \"undefined\") ")
+                TJS_N("global.rootDomain_ = \"root\";"));
+        }
+        catch (...)
+        {
+            TVPAddLog(TJS_N("[diag] Hxv4 prelude helpers could not be installed"));
+        }
+        TVPStartupSuccess = false;
+        TVPExecuteBytecode(bytes, len, NULL, NULL, TJS_N("startup.tjs"));
+        TVPStartupSuccess = true;
+        TVPAddLog(TJS_N("(info) Hxv4 embedded STARTUP.TJS ended."));
+        return true;
+    }
+    catch (const TJS::eTJS& e)
+    {
+        TVPAddLog(ttstr(TJS_N("[diag] Hxv4 startup script threw: ")) + e.GetMessage());
+    }
+    catch (...)
+    {
+        TVPAddLog(TJS_N("[diag] Hxv4 startup script threw non-TJS exception"));
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
 // TVPExecuteStartupScript
 //---------------------------------------------------------------------------
 void TVPExecuteStartupScript()
 {
     // 主启动路径：先挂载游戏目录下全部 *.xp3（含不含 startup.tjs 的补丁归档），
     // 使汉化补丁（patch.xp3 等）的覆盖脚本/文本在 startup.tjs 执行前即可按名命中。
+    TVPSetDefaultStoragePath(ttstr());
     TVPAddAllProjectArchivesToAutoPath();
+
+    // Hxv4 games carry their real startup script inside the game executable.
+    // When the cxdec core derived a scheme for this project, run that decrypted
+    // TJS2100 bytecode instead of searching for startup.tjs in the archives.
+    if (TVPExecuteHxv4Startup())
+        return;
+    // A failed Hxv4 bootstrap may have left a partial default path behind;
+    // fall back to the regular startup path with a clean prefix.
+    TVPSetDefaultStoragePath(ttstr());
 
     TVPStartupPatchPending = false;
     TVPDeferredStartupPatchPath.Clear();

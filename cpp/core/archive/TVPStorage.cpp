@@ -26,6 +26,10 @@
 #include "XP3Archive.h"
 #include "PlatformMutex.h"
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #define TVP_DEFAULT_ARCHIVE_CACHE_NUM 64
 #define TVP_DEFAULT_AUTOPATH_CACHE_NUM 256
 
@@ -54,6 +58,8 @@ ttstr TVPDataPath;
 //---------------------------------------------------------------------------
 static ttstr TVPCurrentMedia; // current media ( ex. "http" "ftp" "file" )
 static tTJSStaticCriticalSection TVPCreateStreamCS;
+static ttstr TVPDefaultStoragePath; // prefix for relative names (set by Hxv4 bootstrap)
+static iTVPStorageMedia* TVPCreateHxv4ArcMedia();
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
@@ -174,6 +180,12 @@ tTVPStorageMediaManager::tTVPStorageMediaManager()
     iTVPStorageMedia* filemedia = TVPCreateFileMedia();
     Register(filemedia);
     filemedia->Release();
+    iTVPStorageMedia* arcmedia = TVPCreateHxv4ArcMedia();
+    if (arcmedia)
+    {
+        Register(arcmedia);
+        arcmedia->Release();
+    }
 }
 //---------------------------------------------------------------------------
 tTVPStorageMediaManager::~tTVPStorageMediaManager()
@@ -530,10 +542,33 @@ void TVPUnregisterStorageMedia(iTVPStorageMedia* media)
 //---------------------------------------------------------------------------
 // TVPNormalizeStorgeName : storage name normalization
 //---------------------------------------------------------------------------
-ttstr TVPNormalizeStorageName(const ttstr& _name)
-// TODO: check what is done in TVPNormalizeStorageName
+static bool TVPIsRelativeStorageName(const ttstr& name)
 {
+    const tjs_char* p = name.c_str();
+    if (!p || !*p)
+        return false;
+    if (*p == TJS_N('/') || *p == TJS_N('\\'))
+        return false;
+    const tjs_char* q = p;
+    while ((*q >= TJS_N('A') && *q <= TJS_N('Z')) ||
+           (*q >= TJS_N('a') && *q <= TJS_N('z')))
+        q++;
+    if (*q == TJS_N(':'))
+        return false;
+    return true;
+}
+
+ttstr TVPNormalizeStorageName(const ttstr& _name)
+{
+    if (!TVPDefaultStoragePath.IsEmpty() && TVPIsRelativeStorageName(_name))
+        return TVPStorageMediaManager.NormalizeStorageName(TVPDefaultStoragePath + _name);
     return TVPStorageMediaManager.NormalizeStorageName(_name);
+}
+
+//---------------------------------------------------------------------------
+void TVPSetDefaultStoragePath(const ttstr& path)
+{
+    TVPDefaultStoragePath = path;
 }
 //---------------------------------------------------------------------------
 
@@ -628,6 +663,201 @@ void TVPClearArchiveCache()
 }
 static tTVPAtExit TVPClearArchiveCacheAtExit(TVP_ATEXIT_PRI_SHUTDOWN, TVPClearArchiveCache);
 //---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+// Hxv4 "arc://" storage media.
+//
+// Hxv4 bootstrap scripts mount archives through CompoundStorageMedia("arc",
+// mediaName, key) and switch the default path to "arc://./". Archive entries
+// are addressed by hash, so instead of enumerating names we ask each project
+// XP3 archive (patch.xp3 first) to resolve the logical path through its Hxv4
+// lookup table.
+//---------------------------------------------------------------------------
+namespace
+{
+ttstr Hxv4LogicalName(const ttstr& domainAndPath)
+{
+    std::string s = domainAndPath.AsStdString();
+    // name passed to media Open/Check is "<domain>/<path>"; the bootstrap
+    // default domain is ".". Drop the domain segment.
+    const size_t slash = s.find('/');
+    if (slash != std::string::npos)
+        s = s.substr(slash + 1);
+    while (!s.empty() && s.front() == '/')
+        s.erase(s.begin());
+    return ttstr(s);
+}
+
+struct tHxv4ArcHolder
+{
+    tTVPArchive* Arc = nullptr;
+    ~tHxv4ArcHolder()
+    {
+        if (Arc)
+            Arc->Release();
+    }
+    tHxv4ArcHolder(const tHxv4ArcHolder&) = delete;
+    tHxv4ArcHolder& operator=(const tHxv4ArcHolder&) = delete;
+};
+
+std::string Hxv4AsciiLower(std::string value)
+{
+    for (char& ch : value)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return value;
+}
+
+std::string Hxv4NativeDirWithSlash()
+{
+    std::string dir = TVPNativeProjectDir.AsStdString();
+    if (!dir.empty() && dir.back() != '/')
+        dir.push_back('/');
+    return dir;
+}
+
+void Hxv4CollectXp3Names(std::vector<std::string>& out)
+{
+    const std::string dir = Hxv4NativeDirWithSlash();
+    if (dir.empty())
+        return;
+    TVPListDir(dir, [&](const std::string& name, int mode)
+    {
+        if (mode & S_IFDIR)
+            return;
+        const std::string lower = Hxv4AsciiLower(name);
+        if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".xp3") == 0)
+            out.push_back(name);
+    });
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b)
+    {
+        auto rank = [](const std::string& s) -> int
+        {
+            const std::string l = Hxv4AsciiLower(s);
+            if (l == "patch.xp3") return 0;
+            if (l == "data.xp3") return 1;
+            return 2;
+        };
+        const int ra = rank(a), rb = rank(b);
+        if (ra != rb) return ra < rb;
+        return a < b;
+    });
+}
+
+bool Hxv4ExistsInProjectArchives(const ttstr& logical)
+{
+    std::vector<std::string> xp3s;
+    Hxv4CollectXp3Names(xp3s);
+    if (xp3s.empty())
+        return false;
+    const std::string dir = Hxv4NativeDirWithSlash();
+    for (const std::string& xp3 : xp3s)
+    {
+        const ttstr arcExpr = ttstr(TJS_N("file://")) + ttstr(dir + xp3);
+        try
+        {
+            tHxv4ArcHolder arc{TVPArchiveCache.Get(TVPNormalizeStorageName(arcExpr))};
+            if (arc.Arc->IsExistent(logical))
+                return true;
+        }
+        catch (...)
+        {
+        }
+    }
+    return false;
+}
+
+tTJSBinaryStream* Hxv4OpenInProjectArchives(const ttstr& logical)
+{
+    std::vector<std::string> xp3s;
+    Hxv4CollectXp3Names(xp3s);
+    if (xp3s.empty())
+        return nullptr;
+    const std::string dir = Hxv4NativeDirWithSlash();
+    for (const std::string& xp3 : xp3s)
+    {
+        const ttstr arcExpr = ttstr(TJS_N("file://")) + ttstr(dir + xp3);
+        try
+        {
+            tHxv4ArcHolder arc{TVPArchiveCache.Get(TVPNormalizeStorageName(arcExpr))};
+            if (arc.Arc->IsExistent(logical))
+            {
+                tTJSBinaryStream* stream = arc.Arc->CreateStream(logical);
+                if (stream)
+                    return stream;
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+    return nullptr;
+}
+
+class tTVPHxv4ArcMedia : public iTVPStorageMedia
+{
+    tjs_uint RefCount = 1;
+
+public:
+    void AddRef() { RefCount++; }
+    void Release()
+    {
+        if (RefCount == 1)
+            delete this;
+        else
+            RefCount--;
+    }
+    void GetName(ttstr& name) { name = TJS_N("arc"); }
+    void NormalizeDomainName(ttstr& name)
+    {
+        tjs_char* p = name.Independ();
+        while (*p)
+        {
+            if (*p >= TJS_N('A') && *p <= TJS_N('Z'))
+                *p += TJS_N('a') - TJS_N('A');
+            p++;
+        }
+    }
+    void NormalizePathName(ttstr& name)
+    {
+        tjs_char* p = name.Independ();
+        while (*p)
+        {
+            if (*p == TJS_N('\\'))
+                *p = TJS_N('/');
+            else if (*p >= TJS_N('A') && *p <= TJS_N('Z'))
+                *p += TJS_N('a') - TJS_N('A');
+            p++;
+        }
+    }
+    bool CheckExistentStorage(const ttstr& name)
+    {
+        const ttstr logical = Hxv4LogicalName(name);
+        if (logical.IsEmpty())
+            return false;
+        return Hxv4ExistsInProjectArchives(logical);
+    }
+    tTJSBinaryStream* Open(const ttstr& name, tjs_uint32 flags)
+    {
+        const ttstr logical = Hxv4LogicalName(name);
+        if (logical.IsEmpty() || (flags & TJS_BS_ACCESS_MASK) != TJS_BS_READ)
+            TVPThrowExceptionMessage(TVPCannotOpenStorage, name);
+        tTJSBinaryStream* stream = Hxv4OpenInProjectArchives(logical);
+        if (!stream)
+            TVPThrowExceptionMessage(TVPCannotOpenStorage, name);
+        return stream;
+    }
+    void GetListAt(const ttstr&, iTVPStorageLister*) {}
+    void GetLocallyAccessibleName(ttstr& name) { name.Clear(); }
+};
+} // namespace
+
+static iTVPStorageMedia* TVPCreateHxv4ArcMedia()
+{
+    return new tTVPHxv4ArcMedia();
+}
 
 //---------------------------------------------------------------------------
 // TVPIsExistentStorageNoSearch
@@ -912,8 +1142,19 @@ static tjs_uint TVPRebuildAutoPathTable()
                     in_arc_name += TJS_N('/');
                 tjs_int in_arc_name_len = in_arc_name.GetLen();
 
-                tTVPArchive* arc;
-                arc = TVPArchiveCache.Get(arcname);
+                tTVPArchive* arc = nullptr;
+                try
+                {
+                    arc = TVPArchiveCache.Get(arcname);
+                }
+                catch (...)
+                {
+                    // A non-XP3 file named *.xp3 (e.g. a PE patch module) must
+                    // not abort the whole auto-path rebuild.
+                    arc = nullptr;
+                }
+                if (!arc)
+                    continue;
 
                 try
                 {

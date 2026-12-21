@@ -412,6 +412,28 @@ TJS_END_NATIVE_PROP_SETTER
 }
 TJS_END_NATIVE_STATIC_PROP_DECL(exitOnNoWindowStartup)
 //----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ bootStrap)
+{
+    // Wamsoft Hxv4 bootstrap entry point. The real FilterManager state is
+    // reconstructed natively by the cxdec core; scripts only pass this 32-byte
+    // octet to CompoundStorageMedia, which ignores its contents.
+    tjs_uint8 key[32] = {};
+    if (result)
+        *result = tTJSVariant(key, 32);
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ bootStrap)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ checkSignature)
+{
+    // Signature enforcement is intentionally bypassed in the compatibility
+    // runtime; startup scripts abort the boot when this returns false.
+    if (result)
+        *result = (tjs_int)1;
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ checkSignature)
+//----------------------------------------------------------------------
 TJS_END_NATIVE_MEMBERS
 
 // register default "exceptionHandler" member

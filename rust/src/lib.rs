@@ -1,4 +1,6 @@
 //! Scheduler and session runtime for krkrsdl3.
+#[cfg(feature = "cxdec")]
+pub mod cxdec;
 #[cfg(feature = "scheduler")]
 mod clock;
 #[cfg(feature = "scheduler")]

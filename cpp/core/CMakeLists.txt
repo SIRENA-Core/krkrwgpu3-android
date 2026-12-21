@@ -1,6 +1,8 @@
 set(KRKRSDL_CORE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core)
 
 set(KRKRSDL_CORE_SRC
+    ${KRKRSDL_CORE_PATH}/archive/CxdecBootstrap.cpp
+    ${KRKRSDL_CORE_PATH}/archive/CxdecRuntime.cpp
     ${KRKRSDL_CORE_PATH}/archive/TextStream.cpp
     ${KRKRSDL_CORE_PATH}/archive/TVPArchive.cpp
     ${KRKRSDL_CORE_PATH}/archive/TVPStorage.cpp

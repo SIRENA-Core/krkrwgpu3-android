@@ -13,6 +13,14 @@
 #define XP3ArchiveH
 
 #include "TVPStorage.h"
+#include "CxdecRuntime.h"
+
+#include <cstring>
+#include <map>
+#include <mutex>
+
+struct KrCxdecScheme;
+struct KrCxdecFilter;
 
 /*[*/
 //---------------------------------------------------------------------------
@@ -94,13 +102,51 @@ public:
         tjs_uint64 ArcSize; // in-archive size
         bool HasMappedName = false;
         std::vector<tTVPXP3ArchiveSegment> Segments;
+        // Hxv4 (hard cxdec) metadata bound from the archive's Hxv4 table.
+        bool HasHxv4 = false;
+        tjs_int64 Hxv4EntryId = 0;
+        tjs_int64 Hxv4Key = 0;
+        tjs_uint32 Hxv4LocalFlag = 0;
+        KrCxdecFilter* Hxv4Filter = nullptr;
+        bool Hxv4FilterFailed = false;
         bool operator<(const tArchiveItem& rhs) const { return this->Name < rhs.Name; }
+    };
+
+    struct tHxv4LookupKey
+    {
+        tjs_uint8 PathHash[8];
+        tjs_uint8 FileHash[32];
+        bool operator<(const tHxv4LookupKey& rhs) const
+        {
+            int cmp = memcmp(PathHash, rhs.PathHash, sizeof(PathHash));
+            if (cmp != 0)
+                return cmp < 0;
+            return memcmp(FileHash, rhs.FileHash, sizeof(FileHash)) < 0;
+        }
     };
 
     tjs_int Count = 0;
 
     std::vector<tArchiveItem> ItemVector;
     void Init(tTJSBinaryStream* st, tjs_int64 offset, bool normalizeName = true);
+
+    // Hxv4 (hard cxdec) scheme and logical-name lookup.
+    KrCxdecScheme* Hxv4Scheme = nullptr;
+    std::map<tHxv4LookupKey, tjs_uint> Hxv4Lookup;
+    std::vector<Cxdec::HxRecord> Hxv4Pending;
+    std::mutex Hxv4Mutex;
+    bool HasHxv4 = false;
+    void ApplyHxv4Filter(tjs_uint index, tjs_uint64 offset, void* buffer, tjs_uint size);
+
+protected:
+    bool ResolveExtraIndex(const ttstr& name, tjs_uint& index) override;
+
+private:
+    void HandleHxv4Chunk(tTJSBinaryStream* st,
+                         tjs_uint64 base_offset,
+                         const tjs_uint8* chunk,
+                         tjs_uint chunk_size);
+    void BindHxv4Entries();
 
 public:
     tTVPXP3Archive(const ttstr& name, int) : tTVPArchive(name) {}

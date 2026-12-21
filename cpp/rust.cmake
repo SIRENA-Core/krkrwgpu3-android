@@ -10,15 +10,17 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(kr_profile_flag "")
 endif()
 set(kr_archive "${kr_cargo_dir}/${kr_rust_target}/${kr_profile}/libkr_runtime.a")
+file(GLOB_RECURSE kr_cxdec_sources CONFIGURE_DEPENDS "${kr_rust_dir}/src/cxdec/*.rs")
 add_custom_command(OUTPUT "${kr_archive}"
     COMMAND "${KR_CARGO}" build --locked --target ${kr_rust_target} --no-default-features
-            --features scheduler ${kr_profile_flag} --target-dir "${kr_cargo_dir}"
+            --features scheduler,cxdec ${kr_profile_flag} --target-dir "${kr_cargo_dir}"
     WORKING_DIRECTORY "${kr_rust_dir}"
     DEPENDS "${kr_rust_dir}/Cargo.toml" "${kr_rust_dir}/Cargo.lock"
             "${kr_rust_dir}/rust-toolchain.toml" "${kr_rust_dir}/src/lib.rs"
             "${kr_rust_dir}/src/clock.rs" "${kr_rust_dir}/src/event.rs"
             "${kr_rust_dir}/src/session.rs" "${kr_rust_dir}/src/ffi.rs"
             "${kr_rust_dir}/src/scheduler.rs"
+            ${kr_cxdec_sources}
     VERBATIM)
 add_custom_target(kr_rust_build DEPENDS "${kr_archive}")
 add_library(kr_runtime STATIC IMPORTED)
@@ -36,3 +38,5 @@ if(NOT EXISTS "${kr_builtins}")
 endif()
 target_link_libraries(krkrsdl3 PRIVATE m "${kr_builtins}" kr_runtime)
 target_link_options(krkrsdl3 PRIVATE "-Wl,--exclude-libs,libkr_runtime.a")
+# The archive layer calls the cxdec/Hxv4 Rust core only when it is present.
+target_compile_definitions(${PROJECT_NAME} PRIVATE KR_CXDEC_RUST=1)

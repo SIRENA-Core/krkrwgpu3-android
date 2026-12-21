@@ -366,7 +366,7 @@ def check_elf_and_symbols(llvm_bin, elf_path, wgpu, label=None):
     bad_gl = [n for n in defined + undefined if re.match(r"^(?:gl[A-Z]|egl[A-Z])", n)]
     if bad_gl:
         fail(f"{label}: GL dynamic symbols present: {', '.join(sorted(set(bad_gl))[:6])}")
-    leaked = [n for n in defined if n.startswith(("krwg_", "kr_rust_"))]
+    leaked = [n for n in defined if n.startswith(("krwg_", "kr_rust_", "kr_cxdec_"))]
     if leaked:
         fail(f"{label}: internal symbols exported: {', '.join(sorted(set(leaked))[:6])}")
     required = list(SYMBOLS_REQUIRED) + (list(SYMBOLS_WGPU) if wgpu else [])

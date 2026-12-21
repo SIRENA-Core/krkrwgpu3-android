@@ -72,6 +72,18 @@ protected:
         Hash.Add(normalizedName, index);
     }
 
+    // Archives whose entries are not addressed by their stored names (e.g. Hxv4
+    // hash-addressed entries) override this to resolve an alternate index.
+    virtual bool ResolveExtraIndex(const ttstr& name, tjs_uint& index)
+    {
+        (void)name;
+        (void)index;
+        return false;
+    }
+
+private:
+    bool ResolveIndex(const ttstr& name, tjs_uint& index);
+
 public:
     tTJSBinaryStream* CreateStream(const ttstr& name);
     bool IsExistent(const ttstr& name);

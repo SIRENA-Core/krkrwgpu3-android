@@ -24,12 +24,27 @@ tTJSNativeClass* TVPCreateNativeClass_Plugins()
 
         ttstr name = *param[0];
 
+        if (name.StartsWith(TJS_N("bres://")))
+            return TJS_S_OK; // Hxv4 bootstrap DLL is handled natively
         TVPLoadPlugin(name);
 
         return TJS_S_OK;
     }
     TJS_END_NATIVE_STATIC_METHOD_DECL_OUTER(/*object to register*/ cls,
                                             /*func. name*/ link)
+    //----------------------------------------------------------------------
+    TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ linkZ)
+    {
+        if (numparams < 1)
+            return TJS_E_BADPARAMCOUNT;
+        ttstr name = *param[0];
+        if (name.StartsWith(TJS_N("bres://")))
+            return TJS_S_OK; // embedded Hxv4 bootstrap plugin
+        TVPLoadPlugin(name);
+        return TJS_S_OK;
+    }
+    TJS_END_NATIVE_STATIC_METHOD_DECL_OUTER(/*object to register*/ cls,
+                                            /*func. name*/ linkZ)
     //----------------------------------------------------------------------
     TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ unlink)
     {

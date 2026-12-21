@@ -118,6 +118,16 @@ void tTVPArchive::AddToHash()
     }
 }
 //---------------------------------------------------------------------------
+bool tTVPArchive::ResolveIndex(const ttstr& name, tjs_uint& index)
+{
+    if (tjs_uint* p = Hash.Find(name))
+    {
+        index = *p;
+        return true;
+    }
+    return ResolveExtraIndex(name, index);
+}
+//---------------------------------------------------------------------------
 tTJSBinaryStream* tTVPArchive::CreateStream(const ttstr& name)
 {
     if (name.IsEmpty())
@@ -129,11 +139,11 @@ tTJSBinaryStream* tTVPArchive::CreateStream(const ttstr& name)
         AddToHash();
     }
 
-    tjs_uint* p = Hash.Find(name);
-    if (!p)
+    tjs_uint index = 0;
+    if (!ResolveIndex(name, index))
         TVPThrowExceptionMessage(TVPStorageInArchiveNotFound, name, ArchiveName);
 
-    return CreateStreamByIndex(*p);
+    return CreateStreamByIndex(index);
 }
 //---------------------------------------------------------------------------
 bool tTVPArchive::IsExistent(const ttstr& name)
@@ -147,7 +157,8 @@ bool tTVPArchive::IsExistent(const ttstr& name)
         AddToHash();
     }
 
-    return Hash.Find(name) != NULL;
+    tjs_uint index = 0;
+    return ResolveIndex(name, index);
 }
 //---------------------------------------------------------------------------
 tjs_int tTVPArchive::GetFirstIndexStartsWith(const ttstr& prefix)

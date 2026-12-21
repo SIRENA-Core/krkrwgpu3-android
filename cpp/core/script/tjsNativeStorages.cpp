@@ -7,6 +7,8 @@
 #include "TextStream.h"
 #include "PlatformFile.h" // TVPGetLocalFileListAt
 #include "tjsArray.h"     // TJSCreateArrayObject / tTJSArrayNI
+#include "CxdecBootstrap.h"
+#include <string>
 
 #include <functional>
 #include <vector>
@@ -96,6 +98,16 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ isExistentStorage)
     return TJS_S_OK;
 }
 TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ isExistentStorage)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ isExistentStorageNoSearchNoNormalize)
+{
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+    if (result)
+        *result = (tjs_int)TVPIsExistentStorageNoSearchNoNormalize(*param[0]);
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ isExistentStorageNoSearchNoNormalize)
 //----------------------------------------------------------------------
 TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ extractStorageExt)
 {
@@ -348,6 +360,68 @@ TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ dirlist)
 }
 TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ dirlist)
 //----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ setDefaultPath)
+{
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+    TVPSetDefaultStoragePath(*param[0]);
+    if (result)
+        result->Clear();
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ setDefaultPath)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ mountBRes)
+{
+    // bres:// resources live in the game executable and are already handled by
+    // the built-in cxdec/Hxv4 layer. Report "not mounted" so scripts take their
+    // documented fallback path.
+    if (result)
+        *result = (tjs_int)-1;
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ mountBRes)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ _cxdecPathHash)
+{
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+    ttstr value = *param[0];
+    tjs_uint8 hash[8] = {};
+    CxdecBootstrap::HashPath(value.AsStdString(), hash);
+    if (result)
+        *result = tTJSVariant(hash, 8);
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ _cxdecPathHash)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(/*func. name*/ _cxdecFileHash)
+{
+    if (numparams < 1)
+        return TJS_E_BADPARAMCOUNT;
+    ttstr value = *param[0];
+    tjs_uint8 hash[32] = {};
+    CxdecBootstrap::HashFile(value.AsStdString(), hash);
+    if (result)
+        *result = tTJSVariant(hash, 32);
+    return TJS_S_OK;
+}
+TJS_END_NATIVE_STATIC_METHOD_DECL(/*func. name*/ _cxdecFileHash)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_PROP_DECL(archiveUniqueKey){
+    TJS_BEGIN_NATIVE_PROP_GETTER{
+        static const tjs_uint8 key[8] = {0};
+        *result = tTJSVariant(key, 8);
+        return TJS_S_OK;
+    }
+    TJS_END_NATIVE_PROP_GETTER
+    TJS_BEGIN_NATIVE_PROP_SETTER{
+        return TJS_S_OK;
+    }
+    TJS_END_NATIVE_PROP_SETTER
+}
+TJS_END_NATIVE_STATIC_PROP_DECL(archiveUniqueKey)
+//----------------------------------------------------------------------
 TJS_END_NATIVE_MEMBERS
 }
 //---------------------------------------------------------------------------
@@ -372,12 +446,124 @@ ttstr TVPSearchCD(const ttstr& name)
 }
 //---------------------------------------------------------------------------
 
+
+//---------------------------------------------------------------------------
+// CompoundStorageMedia : minimal Hxv4 bootstrap storage object.
+// The real lookup is performed by the archive layer and the "arc://" media;
+// this object only keeps the script-visible API alive.
+//---------------------------------------------------------------------------
+class tTJSNI_CompoundStorageMedia : public tTJSNativeInstance
+{
+public:
+    tjs_int NextDomainId = 0;
+    tjs_error Construct(tjs_int, tTJSVariant**, iTJSDispatch2*) override
+    {
+        return TJS_S_OK;
+    }
+    void Invalidate() override {}
+};
+
+class tTJSNC_CompoundStorageMedia : public tTJSNativeClass
+{
+public:
+    tTJSNC_CompoundStorageMedia()
+      : tTJSNativeClass(TJS_N("CompoundStorageMedia"))
+    {
+        TJS_BEGIN_NATIVE_MEMBERS(CompoundStorageMedia)
+        TJS_DECL_EMPTY_FINALIZE_METHOD
+        TJS_BEGIN_NATIVE_CONSTRUCTOR_DECL(/*var.name*/ _this,
+                                          /*var.type*/ tTJSNI_CompoundStorageMedia,
+                                          /*TJS class name*/ CompoundStorageMedia)
+        {
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_CONSTRUCTOR_DECL(/*TJS class name*/ CompoundStorageMedia)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(pathHash)
+        {
+            if (numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            ttstr value = *param[0];
+            tjs_uint8 hash[8] = {};
+            CxdecBootstrap::HashPath(value.AsStdString(), hash);
+            if (result)
+                *result = tTJSVariant(hash, 8);
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(pathHash)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(fileHash)
+        {
+            if (numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            ttstr value = *param[0];
+            tjs_uint8 hash[32] = {};
+            CxdecBootstrap::HashFile(value.AsStdString(), hash);
+            if (result)
+                *result = tTJSVariant(hash, 32);
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(fileHash)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(mount)
+        {
+            // First mount returns domain id 0 (the bootstrap script treats 0
+            // as the initial archive domain); subsequent mounts increment.
+            TJS_GET_NATIVE_INSTANCE(/*var. name*/ _this,
+                                    /*var. type*/ tTJSNI_CompoundStorageMedia);
+            if (result)
+                *result = _this->NextDomainId++;
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(mount)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(entryDomain)
+        {
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(entryDomain)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(assignDomain)
+        {
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(assignDomain)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(assignFiles)
+        {
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(assignFiles)
+
+        TJS_BEGIN_NATIVE_METHOD_DECL(clearDomain)
+        {
+            return TJS_S_OK;
+        }
+        TJS_END_NATIVE_METHOD_DECL(clearDomain)
+
+        TJS_END_NATIVE_MEMBERS
+    }
+    static tjs_uint32 ClassID;
+    tTJSNativeInstance* CreateNativeInstance() override
+    {
+        return new tTJSNI_CompoundStorageMedia();
+    }
+};
+tjs_uint32 tTJSNC_CompoundStorageMedia::ClassID = (tjs_uint32)-1;
+
 //---------------------------------------------------------------------------
 // TVPCreateNativeClass_Storages
 //---------------------------------------------------------------------------
 tTJSNativeClass* TVPCreateNativeClass_Storages()
 {
     tTJSNC_Storages* cls = new tTJSNC_Storages();
+
+    // Nested Hxv4 bootstrap storage class: Storages.CompoundStorageMedia
+    iTJSDispatch2* compound = new tTJSNC_CompoundStorageMedia();
+    tTJSVariant compoundVal(compound);
+    cls->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP | TJS_STATICMEMBER,
+                 TJS_N("CompoundStorageMedia"), nullptr, &compoundVal, cls);
+    compound->Release();
 
     // setup some platform-specific members
     //----------------------------------------------------------------------
