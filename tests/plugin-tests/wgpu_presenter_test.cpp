@@ -658,3 +658,52 @@ TEST_CASE("wgpu 2D layer manager matches C++ software manager across all 45 mode
     gpuSrc->Release();
     gpuSrc2->Release();
 }
+
+TEST_CASE("wgpu window probe covers late hook registration and static updates",
+          "[wgpu][probe]")
+{
+    HeadlessWgpuScope scope;
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
+    TVPSprite sp{};
+    sp.width = sp.height = 64;
+    krkrwgpu3::TVPCreateTexture(sp);
+    std::vector<uint32_t> pixels(4096, PackRGBA(170, 80, 80, 0));
+    auto* data = reinterpret_cast<uint8_t*>(pixels.data());
+    krkrwgpu3::TVPSetUnderlayPresentHook(nullptr);
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sp, data, 64, 64, 256));
+    krkrwgpu3::TVPSetUnderlayPresentHook([](int, int, float, float, float, float) {});
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sp, data, 64, 64, 256, 0, 0, 4, 4));
+    krkrwgpu3::TVPSceneProbeStats stats{};
+    for (int i = 0; i < 15; ++i)
+        backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    CHECK(stats.clearRatio > 0.9f);
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sp, data, 64, 64, 256));
+    backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    CHECK(stats.clearRatio > 0.9f);
+    std::fill(pixels.begin(), pixels.end(), PackRGBA(12, 12, 12, 255));
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sp, data, 64, 64, 256));
+    for (int i = 0; i < 15; ++i)
+        backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    CHECK(stats.clearRatio == 0.0f);
+    krkrwgpu3::TVPSetUnderlayPresentHook(nullptr);
+    krkrwgpu3::TVPDestroyTexture(&sp);
+}
+
+TEST_CASE("wgpu resize readback failure returns null and preserves source", "[wgpu][readback]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    auto* src = mgr->CreateTexture2D(nullptr, 0, 16, 16, TVPTextureFormat::RGBA);
+    FillRectOp(mgr, src, 0, 0, 16, 16, 0xffabcdef);
+    REQUIRE_FALSE(src->IsCPUResident());
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    auto* failed = mgr->CreateTexture2D(8193, 16, src);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK(failed == nullptr);
+    CHECK(src->GetPoint(0, 0) == 0xffabcdef);
+    auto* dst = mgr->CreateTexture2D(8193, 16, src);
+    REQUIRE(dst != nullptr);
+    CHECK(dst->GetPoint(0, 0) == 0xffabcdef);
+    dst->Release();
+    src->Release();
+}

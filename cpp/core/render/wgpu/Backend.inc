@@ -239,8 +239,9 @@ public:
                                   int dw,
                                   int dh)
     {
-        if (!ProbeEnabled())
-            return;
+        // Keep the CPU mirror up to date even before the probe hook is
+        // registered, so enabling Live2D/Emote later can still probe the
+        // current window content (including the first partial update).
         const size_t dstPitch = size_t(w) * 4;
         if (x == 0 && y == 0 && dw == w && dh == h)
         {
@@ -256,7 +257,12 @@ public:
                 std::memcpy(m.probeMirror.data() + size_t(y + row) * dstPitch + size_t(x) * 4,
                             src + size_t(row) * size_t(pitch), size_t(dw) * 4);
         }
-        if (m.probeMirrorValid && (!m.hasProbeStats || (++m.probeFrame % 6 == 0)))
+        // Any content update invalidates the previous sample. Full uploads
+        // sample immediately; partial uploads are sampled on the next probe so
+        // a static final frame cannot keep stale stats.
+        m.hasProbeStats = false;
+        m.probeFrame = 0;
+        if (ProbeEnabled() && m.probeMirrorValid)
         {
             SampleSceneProbe(m.probeMirror.data(), static_cast<int>(dstPitch), w, h, m.probeStats);
             m.hasProbeStats = true;
@@ -406,6 +412,7 @@ public:
                 SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height, m.probeStats);
                 m.hasProbeStats = true;
             }
+
             if (!m.hasProbeStats)
             {
                 stats = TVPSceneProbeStats{};

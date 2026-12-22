@@ -2234,6 +2234,8 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage)
         else
             newbitmap = GetRenderManager()->CreateTexture2D(nullptr, 0, w, h, Bitmap->GetFormat());
 
+        if (!newbitmap)
+            return;
         Bitmap->Release();
         Bitmap = newbitmap;
 
@@ -2352,6 +2354,8 @@ void tTVPNativeBaseBitmap::Independ()
         return;
     iTVPTexture2D* newb =
         GetRenderManager()->CreateTexture2D(Bitmap->GetWidth(), Bitmap->GetHeight(), Bitmap);
+    if (!newb)
+        return;
     Bitmap->Release();
     Bitmap = newb;
     FontChanged = true; // informs internal font information is invalidated

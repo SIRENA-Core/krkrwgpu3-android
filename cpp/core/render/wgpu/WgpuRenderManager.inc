@@ -921,7 +921,12 @@ public:
             }
         }
         if (auto* srcGpu = dynamic_cast<tTVPWgpuTexture2D*>(texture); srcGpu && !srcGpu->SyncCPU())
-            return result;
+        {
+            // Preserve the caller's original texture: never hand back an
+            // uninitialized/blank texture when the source readback failed.
+            delete result;
+            return nullptr;
+        }
         const TVPTextureFormat::e srcFmt = texture->GetFormat();
         const int pixelSize = srcFmt == TVPTextureFormat::Gray ? 1 : 4;
         for (unsigned int y = 0; y < h; ++y)
