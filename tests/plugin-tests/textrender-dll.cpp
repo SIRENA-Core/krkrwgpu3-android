@@ -169,4 +169,23 @@ TEST_CASE("TextRender advances characters by base delay and key waits",
     RenderText(render, TJS_N("%a35;AB"), 20);
     REQUIRE(GetNumber(render, TJS_N("renderDelay")) == 35);
     REQUIRE(ShowCount(render, 35) == 2);
+
+    // Inline $...; evaluation appends the script onEval result.
+    RenderText(render, TJS_N("$\"X\";AB"), 20);
+    REQUIRE(GetNumber(render, TJS_N("renderCount")) == 3);
+    REQUIRE(ShowCount(render, 40) == 3);
+
+    // ignore_delay makes every character visible immediately (backlog/history).
+    {
+        auto *dict = TJSCreateDictionaryObject();
+        tTJSVariant flag(true);
+        REQUIRE(dict->PropSet(TJS_MEMBERENSURE, TJS_N("ignore_delay"), nullptr, &flag,
+                              dict) == TJS_S_OK);
+        tTJSVariant options(dict, dict);
+        dict->Release();
+        CallMethod(render, TJS_N("setOption"), {options});
+    }
+    RenderText(render, TJS_N("ABCDE"), 20);
+    REQUIRE(GetNumber(render, TJS_N("renderDelay")) == 0);
+    REQUIRE(ShowCount(render, 0) == 5);
 }

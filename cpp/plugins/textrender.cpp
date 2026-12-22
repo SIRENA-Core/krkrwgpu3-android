@@ -256,6 +256,7 @@ struct TextRenderOptions
     const tjs_wchar* leading = TJS_W("\\$([{?‘“（〔［｛〈《「『【￥＄￡");
     const tjs_wchar* begin = TJS_W("「『（‘“〔［｛〈《");
     const tjs_wchar* end = TJS_W("」』）’”〕］｝〉》");
+    bool ignoreDelay = false;
 
     // -------------------------------------------------------------- //
 
@@ -267,6 +268,7 @@ struct TextRenderOptions
         setprop(dict, leading);
         setprop(dict, begin);
         setprop(dict, end);
+        setprop(dict, ignoreDelay);
 
         auto res = tTJSVariant(dict, dict);
         dict->Release();
@@ -281,6 +283,18 @@ struct TextRenderOptions
         {
             return;
         }
+        bool value = false;
+        tTJSVariant v;
+        if (textRenderGetProp(dict, TJS_N("ignore_delay"), v) ||
+            textRenderGetProp(dict, TJS_N("ignoreDelay"), v))
+        {
+            value = v.operator bool();
+        }
+        else
+        {
+            value = false;
+        }
+        ignoreDelay = value;
     }
 
     static TextRenderState from(tTJSVariant t)
@@ -548,6 +562,7 @@ private:
     TextRenderState m_default{};
     TextRenderState m_state{};
 
+    iTJSDispatch2* m_objthis = nullptr;
     std::vector<CharacterInfo> m_characters{};
     std::vector<CharacterInfo> m_buffer{};
     std::vector<int> m_keyWaitList{};
@@ -658,7 +673,7 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
         m_renderDelayAccum = 0;
     }
     m_renderPos = 0;
-    m_charDelayStep = baseDelay;
+    m_charDelayStep = m_options.ignoreDelay ? 0 : baseDelay;
     const tjs_char* p = text.c_str();
     for (; *p; p++)
     {
@@ -834,8 +849,10 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                             chLen = read_integer(text, p, value);
                             if (chLen > 0)
                                 p += chLen - 1;
-                            m_charDelayStep = emptyTag ? m_baseDelay
-                                                       : (static_cast<double>(value) / 100.0) * m_baseDelay;
+                            if (!m_options.ignoreDelay)
+                                m_charDelayStep = emptyTag
+                                                      ? m_baseDelay
+                                                      : (static_cast<double>(value) / 100.0) * m_baseDelay;
                             break;
                         }
                         case 'a':
@@ -846,7 +863,8 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                             chLen = read_integer(text, p, value);
                             if (chLen > 0)
                                 p += chLen - 1;
-                            m_charDelayStep = emptyTag ? m_baseDelay : static_cast<double>(value);
+                            if (!m_options.ignoreDelay)
+                                m_charDelayStep = emptyTag ? m_baseDelay : static_cast<double>(value);
                             break;
                         }
                         case 'w':
@@ -1068,7 +1086,27 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                             break;
                         varName += ttstr(p, chLen);
                     }
-                    // TODO: implement eval
+                    if (m_objthis)
+                    {
+                        tTJSVariant result;
+                        tTJSVariant arg(varName);
+                        tTJSVariant* args[1] = {&arg};
+                        m_objthis->FuncCall(0, TJS_N("onEval"), nullptr, &result, 1, args,
+                                            m_objthis);
+                        if (result.Type() == tvtString)
+                        {
+                            const ttstr evaluated(result);
+                            const tjs_char* q = evaluated.c_str();
+                            while (q && *q)
+                            {
+                                const int qlen = utf8_char_len(q);
+                                if (qlen <= 0)
+                                    break;
+                                pushCharacter(q);
+                                q += qlen;
+                            }
+                        }
+                    }
                     break;
                 }
                 case '\n':
@@ -1679,6 +1717,7 @@ tjs_error TJS_INTF_METHOD TextRenderBase::renderCallback(
     auto* self = ncbInstanceAdaptor<TextRenderBase>::GetNativeInstance(objthis);
     if (!self)
         return TJS_E_NATIVECLASSCRASH;
+    self->m_objthis = objthis;
 
     const auto intParam = [&](tjs_int index, int fallback) {
         return index < numparams && param[index] && param[index]->Type() != tvtVoid
