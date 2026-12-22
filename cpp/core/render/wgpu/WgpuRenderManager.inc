@@ -169,6 +169,13 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
             return true;
         if (GPUChanged && !SyncCPU())
             return false;
+        if (HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(GpuTarget))
+        {
+            if (Pixels.empty() ||
+                !krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget, Pixels.data(), (int)Width,
+                                                     (int)Height, Pitch))
+                return false;
+        }
         ReleaseGpuTarget();
         CPUChanged = true;
         GPUChanged = false;
@@ -260,8 +267,6 @@ public:
         {
             TVPGetWgpuGpuCache().Touch(this);
         }
-        CPUChanged = false;
-        ClearDirty();
         return GpuTarget;
     }
 
@@ -306,7 +311,7 @@ public:
         {
             TVPGetWgpuGpuCache().Touch(this);
         }
-        if (CPUChanged)
+        if (CPUChanged && !GPUChanged)
         {
             const int x0 = std::max(0, std::min(DirtyX0, (int)Width));
             const int y0 = std::max(0, std::min(DirtyY0, (int)Height));
@@ -390,14 +395,16 @@ public:
 
     const void* GetScanLineForRead(tjs_uint line) override
     {
-        SyncCPU();
+        if (!SyncCPU())
+            return nullptr;
         if (Pixels.empty() || line >= (tjs_uint)Height)
             return nullptr;
         return Pixels.data() + (size_t)Pitch * line;
     }
     void* GetScanLineForWrite(tjs_uint line) override
     {
-        SyncCPU();
+        if (!SyncCPU())
+            return nullptr;
         if (Pixels.empty() || line >= (tjs_uint)Height)
             return nullptr;
         CPUChanged = true;
@@ -408,7 +415,8 @@ public:
     }
     uint32_t GetPoint(int x, int y) override
     {
-        SyncCPU();
+        if (!SyncCPU())
+            return 0;
         if (Pixels.empty() || x < 0 || y < 0 || x >= (int)Width || y >= (int)Height)
             return 0;
         if (Format == TVPTextureFormat::Gray)
@@ -417,7 +425,8 @@ public:
     }
     void SetPoint(int x, int y, uint32_t color) override
     {
-        SyncCPU();
+        if (!SyncCPU())
+            return;
         if (Pixels.empty() || x < 0 || y < 0 || x >= (int)Width || y >= (int)Height)
             return;
         if (Format == TVPTextureFormat::Gray)
@@ -450,9 +459,14 @@ public:
         const bool fullOverwrite =
             (dstLeft == 0 && dstTop == 0 && copyWidth == (int)Width && copyHeight == (int)Height);
         if (!fullOverwrite)
-            SyncCPU();
+        {
+            if (!SyncCPU())
+                return;
+        }
         else
+        {
             GPUChanged = false;
+        }
         const int srcBpp = (format == TVPTextureFormat::RGB)
                                ? 3
                                : (format == TVPTextureFormat::Gray ? 1 : 4);
@@ -494,7 +508,12 @@ public:
     {
         if (!picData)
             return false;
-        SyncCPU();
+        if (!SyncCPU())
+        {
+            *static_cast<void**>(picData) = nullptr;
+            pic_pitch = 0;
+            return false;
+        }
         *static_cast<void**>(picData) = Pixels.empty() ? nullptr : Pixels.data();
         pic_pitch = Pitch;
         return false;
@@ -573,8 +592,9 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
                                           const tTVPWgpuTexture2D* pin1,
                                           const tTVPWgpuTexture2D* pin2)
 {
-    auto isPinned = [&](const tTVPWgpuTexture2D* t) {
-        return t == pin0 || t == pin1 || t == pin2;
+    auto isProtected = [&](const tTVPWgpuTexture2D* t) {
+        return t == pin0 || t == pin1 || t == pin2 ||
+               (t->HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(t->GpuTarget));
     };
     auto overBudget = [&]() {
         return (TotalGpuBytes + neededBytes > kDefaultVramBudgetBytes) ||
@@ -587,7 +607,7 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
     for (tTVPWgpuTexture2D* cur = Tail; cur && overBudget();)
     {
         tTVPWgpuTexture2D* prev = cur->LruPrev;
-        if (!isPinned(cur) && !cur->IsGpuDirty())
+        if (!isProtected(cur) && !cur->IsGpuDirty())
             cur->EvictFromGpu();
         cur = prev;
     }
@@ -595,7 +615,7 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
     for (tTVPWgpuTexture2D* cur = Tail; cur && overBudget();)
     {
         tTVPWgpuTexture2D* prev = cur->LruPrev;
-        if (!isPinned(cur))
+        if (!isProtected(cur))
             cur->EvictFromGpu();
         cur = prev;
     }
@@ -603,18 +623,24 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
 
 void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount)
 {
+    const bool keepWindowAliases = (targetBytes > 0 || targetCount > 0);
+    auto isProtected = [&](const tTVPWgpuTexture2D* t) {
+        return keepWindowAliases && t->HasLiveGpuTarget() &&
+               krkrwgpu3::TVPIsWindowAliasedTarget(t->GpuTarget);
+    };
     auto overTarget = [&]() { return TotalGpuBytes > targetBytes || LiveGpuCount > targetCount; };
     for (tTVPWgpuTexture2D* cur = Tail; cur && overTarget();)
     {
         tTVPWgpuTexture2D* prev = cur->LruPrev;
-        if (!cur->IsGpuDirty())
+        if (!isProtected(cur) && !cur->IsGpuDirty())
             cur->EvictFromGpu();
         cur = prev;
     }
     for (tTVPWgpuTexture2D* cur = Tail; cur && overTarget();)
     {
         tTVPWgpuTexture2D* prev = cur->LruPrev;
-        cur->EvictFromGpu();
+        if (!isProtected(cur))
+            cur->EvictFromGpu();
         cur = prev;
     }
 }
@@ -657,12 +683,12 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         if (name == "AdditiveAlphaBlend") return {9, 1, true};
         if (name == "ConstColorAlphaBlend") return {10, 0, true};
         if (name == "ConstAlphaBlend_HDA") return {11, 1, true};
-        if (name == "ConstAlphaBlend_SD" || name == "AlphaBlend_SD") return {12, 2, false};
+        if (name == "ConstAlphaBlend_SD") return {12, 2, false};
         if (name == "AddBlend" || name == "AddBlend_HDA") return {13, 1, true};
         if (name == "PsAddBlend") return {14, 1, true};
         if (name == "ConstColorAlphaBlend_a") return {15, 0, true};
-        if (name == "ConstAlphaBlend") return {16, 1, true};
-        if (name == "AlphaBlend_a") return {17, 1, true};
+        if (name == "ConstAlphaBlend" || name == "AlphaBlend_SD") return {16, 1, true};
+        if (name == "AlphaBlend_a" || name == "PerspectiveAlphaBlend_a") return {17, 1, true};
         if (name == "AdditiveAlphaBlend_a") return {18, 1, true};
         if (name == "ConstAlphaBlend_a") return {19, 1, true};
         if (name == "AlphaBlend_d") return {20, 1, true};
@@ -863,8 +889,7 @@ public:
             const uint64_t dstId = result->EnsureGpuTargetForOverwrite(srcGpu);
             if (srcId && dstId)
             {
-                if (w < neww || h < newh)
-                    krkrwgpu3::wg::TargetClear(dstId, 0);
+                bool cleared = (w == neww && h == newh) || krkrwgpu3::wg::TargetClear(dstId, 0);
                 KrLayerOpCmd cmd{};
                 cmd.dst = dstId;
                 cmd.src = srcId;
@@ -874,13 +899,15 @@ public:
                 cmd.src_rect[3] = h;
                 cmd.mode = 0; // Copy
                 cmd.opacity = 1.0f;
-                if (krkrwgpu3::wg::LayerOp(cmd))
+                if (cleared && krkrwgpu3::wg::LayerOp(cmd))
                 {
                     result->MarkGPUChanged();
                     return result;
                 }
             }
         }
+        if (auto* srcGpu = dynamic_cast<tTVPWgpuTexture2D*>(texture); srcGpu && !srcGpu->SyncCPU())
+            return result;
         const TVPTextureFormat::e srcFmt = texture->GetFormat();
         const int pixelSize = srcFmt == TVPTextureFormat::Gray ? 1 : 4;
         for (unsigned int y = 0; y < h; ++y)
@@ -919,6 +946,19 @@ public:
                                    TJSIntegerToString(GPUFallbackCount) + TJS_N(" method=") +
                                    methodName.c_str() + TJS_N(" sources=") +
                                    TJSIntegerToString((tjs_int)textures.size()));
+            auto syncTex = [](iTVPTexture2D* tex) -> bool {
+                if (auto* gpuTex = dynamic_cast<tTVPWgpuTexture2D*>(tex))
+                    return gpuTex->SyncCPU();
+                return true;
+            };
+            bool synced = syncTex(tar) && syncTex(reftar);
+            for (size_t i = 0; synced && i < textures.size(); ++i)
+                synced = syncTex(textures[i].first);
+            if (!synced)
+            {
+                TVPAddImportantLog(TJS_N("wgpu mixing CPU fallback aborted: GPU readback failed"));
+                return;
+            }
             tTVPSoftwareRenderManager::OperateRect(method, tar, reftar, rctar, textures);
         }
     }

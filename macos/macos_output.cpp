@@ -5,6 +5,7 @@
 #include "macos_output.h"
 #include "krwg.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -22,6 +23,7 @@ uint64_t generation = 0;
 uint64_t nextGeneration = 1;
 uint64_t submitted = 0;
 uint64_t presenterEpoch = 0;
+std::atomic<int> failNextTargetRead{0};
 KrPresenter* presenter = nullptr;
 KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
@@ -290,6 +292,13 @@ bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 
 bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
 }
@@ -335,6 +344,31 @@ bool LayerOp(const KrLayerOpCmd& cmd)
 {
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_layer_op(presenter, &cmd);
+}
+
+void SetFailNextTargetReadForTest(int count)
+{
+    failNextTargetRead.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+bool InitHeadlessForTest()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!presenter)
+    {
+        presenter = krwg_presenter_create();
+        if (!presenter)
+            return false;
+        ++presenterEpoch;
+    }
+    commands.clear();
+    return true;
+}
+
+uint64_t LastQueuedResourceForTest()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return commands.empty() ? 0 : commands.back().resource;
 }
 
 bool CaptureFrame(std::vector<uint8_t>& rgba, int& outW, int& outH)

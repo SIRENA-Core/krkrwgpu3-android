@@ -57,4 +57,9 @@ bool DrawMesh(const KrMeshCmd& cmd,
               const uint16_t* indices,
               uint32_t indexCount);
 bool LayerOp(const KrLayerOpCmd& cmd);
+
+// Test hooks (host/contract regression testing only).
+void SetFailNextTargetReadForTest(int count);
+bool InitHeadlessForTest();
+uint64_t LastQueuedResourceForTest();
 } // namespace krkrwgpu3::wg

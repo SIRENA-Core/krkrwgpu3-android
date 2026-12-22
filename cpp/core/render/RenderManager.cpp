@@ -5633,12 +5633,11 @@ void TVPActivateWgpuRenderManager()
 {
 #if defined(KR_ENABLE_WGPU)
     tTJSVariant val;
-    if (TVPGetCommandLine(TJS_N("-wgpulayer"), &val))
-    {
-        ttstr str(val);
-        if (str == TJS_N("no") || str == TJS_N("off") || str == TJS_N("0"))
-            return;
-    }
+    if (!TVPGetCommandLine(TJS_N("-wgpulayer"), &val))
+        return;
+    ttstr str(val);
+    if (str != TJS_N("yes") && str != TJS_N("on") && str != TJS_N("1"))
+        return;
     if (krkrwgpu3::wg::IsReady())
         TVPSetRenderManager(TVPGetRenderManager(TJS_N("wgpu")));
 #endif

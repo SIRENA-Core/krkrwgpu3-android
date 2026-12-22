@@ -752,6 +752,28 @@ fn layer_op_top_down_all_modes_and_subrects() {
         }
     };
 
+    let dodge = |dc: f32, sc: f32| -> f32 {
+        if sc >= 1.0 - (0.5 / 255.0) { 1.0 } else { (dc / (1.0 - sc)).min(1.0) }
+    };
+    let burn = |dc: f32, sc: f32| -> f32 {
+        if sc <= (0.5 / 255.0) { 0.0 } else { 1.0 - ((1.0 - dc) / sc).min(1.0) }
+    };
+    let overlay = |dc: f32, sc: f32| -> f32 {
+        if dc < 0.5 { 2.0 * dc * sc } else { 1.0 - 2.0 * (1.0 - dc) * (1.0 - sc) }
+    };
+    let soft_light = |dc: f32, sc: f32| -> f32 {
+        if dc <= 0.0 {
+            0.0
+        } else if sc >= 128.0 / 255.0 {
+            dc.powf((128.0 / 255.0) / sc)
+        } else {
+            dc.powf(2.0 * (1.0 - sc))
+        }
+    };
+    let mix3 = |a: [f32; 4], b: [f32; 3], t: f32, alpha: f32| -> [f32; 4] {
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, alpha]
+    };
+
     let cases: &[(u32, [f32; 4], &str)] = &[
         (0, s, "Copy"),
         (1, [s[0], s[1], s[2], 1.0], "CopyOpaqueImage"),
@@ -761,14 +783,17 @@ fn layer_op_top_down_all_modes_and_subrects() {
         (5, [f[0], f[1], f[2], d[3]], "FillColor"),
         (6, [d[0], d[1], d[2], f[3]], "FillMask"),
         (7, [d[0], d[1], d[2], d[3] * (1.0 - opa)], "RemoveConstOpacity"),
-        (8, [d[0] + (s[0] - d[0]) * sa, d[1] + (s[1] - d[1]) * sa, d[2] + (s[2] - d[2]) * sa, d[3]], "AlphaBlend"),
-        (10, [d[0] + (f[0] - d[0]) * opa, d[1] + (f[1] - d[1]) * opa, d[2] + (f[2] - d[2]) * opa, d[3]], "ConstColorAlphaBlend"),
-        (11, [d[0] + (s[0] - d[0]) * opa, d[1] + (s[1] - d[1]) * opa, d[2] + (s[2] - d[2]) * opa, d[3]], "ConstAlphaBlend_HDA"),
+        (8, mix3(d, [s[0], s[1], s[2]], sa, d[3]), "AlphaBlend"),
+        (9, [(s[0] * opa + d[0] * (1.0 - sa)).min(1.0), (s[1] * opa + d[1] * (1.0 - sa)).min(1.0), (s[2] * opa + d[2] * (1.0 - sa)).min(1.0), d[3]], "AdditiveAlphaBlend"),
+        (10, mix3(d, [f[0], f[1], f[2]], opa, d[3]), "ConstColorAlphaBlend"),
+        (11, mix3(d, [s[0], s[1], s[2]], opa, d[3]), "ConstAlphaBlend_HDA"),
         (12, [s[0] + (s2[0] - s[0]) * opa, s[1] + (s2[1] - s[1]) * opa, s[2] + (s2[2] - s[2]) * opa, 0.0], "ConstAlphaBlend_SD"),
         (13, [(d[0] + s[0] * opa).min(1.0), (d[1] + s[1] * opa).min(1.0), (d[2] + s[2] * opa).min(1.0), d[3]], "AddBlend"),
-        (14, [d[0] + ((d[0] + s[0]).min(1.0) - d[0]) * sa, d[1] + ((d[1] + s[1]).min(1.0) - d[1]) * sa, d[2] + ((d[2] + s[2]).min(1.0) - d[2]) * sa, d[3]], "PsAddBlend"),
+        (14, mix3(d, [(d[0] + s[0]).min(1.0), (d[1] + s[1]).min(1.0), (d[2] + s[2]).min(1.0)], sa, d[3]), "PsAddBlend"),
+        (15, [(f[0] * opa + d[0] * (1.0 - opa)).min(1.0), (f[1] * opa + d[1] * (1.0 - opa)).min(1.0), (f[2] * opa + d[2] * (1.0 - opa)).min(1.0), opa + d[3] * (1.0 - opa)], "ConstColorAlphaBlend_a"),
         (16, [d[0] + (s[0] - d[0]) * opa, d[1] + (s[1] - d[1]) * opa, d[2] + (s[2] - d[2]) * opa, 0.0], "ConstAlphaBlend"),
         (17, [(s[0] * sa + d[0] * (1.0 - sa)).min(1.0), (s[1] * sa + d[1] * (1.0 - sa)).min(1.0), (s[2] * sa + d[2] * (1.0 - sa)).min(1.0), sa + d[3] * (1.0 - sa)], "AlphaBlend_a"),
+        (18, [(s[0] * opa + d[0] * (1.0 - sa)).min(1.0), (s[1] * opa + d[1] * (1.0 - sa)).min(1.0), (s[2] * opa + d[2] * (1.0 - sa)).min(1.0), sa + d[3] * (1.0 - sa)], "AdditiveAlphaBlend_a"),
         (19, [(s[0] + d[0] * (1.0 - opa)).min(1.0), (s[1] + d[1] * (1.0 - opa)).min(1.0), (s[2] + d[2] * (1.0 - opa)).min(1.0), opa + d[3] * (1.0 - opa)], "ConstAlphaBlend_a"),
         (20, {
             let oa = sa + d[3] * (1.0 - sa);
@@ -778,14 +803,47 @@ fn layer_op_top_down_all_modes_and_subrects() {
             let oa = opa + d[3] * (1.0 - opa);
             [(s[0] * opa + d[0] * d[3] * (1.0 - opa)) / oa, (s[1] * opa + d[1] * d[3] * (1.0 - opa)) / oa, (s[2] * opa + d[2] * d[3] * (1.0 - opa)) / oa, oa]
         }, "ConstAlphaBlend_d"),
+        (22, {
+            let oa = opa + d[3] * (1.0 - opa);
+            [(f[0] * opa + d[0] * d[3] * (1.0 - opa)) / oa, (f[1] * opa + d[1] * d[3] * (1.0 - opa)) / oa, (f[2] * opa + d[2] * d[3] * (1.0 - opa)) / oa, oa]
+        }, "ConstColorAlphaBlend_d"),
         (23, [(d[0] - (1.0 - s[0]) * opa).max(0.0), (d[1] - (1.0 - s[1]) * opa).max(0.0), (d[2] - (1.0 - s[2]) * opa).max(0.0), d[3]], "SubBlend"),
-        (30, [d[0] + (d[0].min(s[0]) - d[0]) * opa, d[1] + (d[1].min(s[1]) - d[1]) * opa, d[2] + (d[2].min(s[2]) - d[2]) * opa, d[3]], "DarkenBlend"),
-        (32, [d[0] + (d[0].max(s[0]) - d[0]) * opa, d[1] + (d[1].max(s[1]) - d[1]) * opa, d[2] + (d[2].max(s[2]) - d[2]) * opa, d[3]], "LightenBlend"),
-        (38, [d[0] + ((d[0] - s[0]).abs() - d[0]) * sa, d[1] + ((d[1] - s[1]).abs() - d[1]) * sa, d[2] + ((d[2] - s[2]).abs() - d[2]) * sa, d[3]], "PsDiffBlend"),
+        (24, mix3(d, [(d[0] + s[0] - 1.0).max(0.0), (d[1] + s[1] - 1.0).max(0.0), (d[2] + s[2] - 1.0).max(0.0)], sa, d[3]), "PsSubBlend"),
+        (25, [dodge(d[0], s[0] * opa), dodge(d[1], s[1] * opa), dodge(d[2], s[2] * opa), d[3]], "ColorDodgeBlend"),
+        (26, mix3(d, [dodge(d[0], s[0]), dodge(d[1], s[1]), dodge(d[2], s[2])], sa, d[3]), "PsColorDodgeBlend"),
+        (27, [dodge(d[0], s[0] * sa), dodge(d[1], s[1] * sa), dodge(d[2], s[2] * sa), d[3]], "PsColorDodge5Blend"),
+        (28, [s[0] + (s2[0] - s[0]) * opa, s[1] + (s2[1] - s[1]) * opa, s[2] + (s2[2] - s[2]) * opa, s[3] + (s2[3] - s[3]) * opa], "ConstAlphaBlend_SD_a"),
+        (29, {
+            let opa_i = (opa * 255.0).round();
+            let opa_adj = if opa_i > 127.0 { opa_i + 1.0 } else { opa_i };
+            let iopa = 256.0 - opa_adj;
+            let a1 = ((s[3] * 255.0).round() * iopa / 256.0).floor() / 255.0;
+            let a2 = ((s2[3] * 255.0).round() * opa_adj / 256.0).floor() / 255.0;
+            let alpha = if a1 > 0.0 { a2 / (a1 * (1.0 - a2) + a2) } else { 1.0 };
+            [
+                s[0] + (s2[0] - s[0]) * alpha,
+                s[1] + (s2[1] - s[1]) * alpha,
+                s[2] + (s2[2] - s[2]) * alpha,
+                s[3] + (s2[3] - s[3]) * opa,
+            ]
+        }, "ConstAlphaBlend_SD_d"),
+        (30, mix3(d, [d[0].min(s[0]), d[1].min(s[1]), d[2].min(s[2])], opa, d[3]), "DarkenBlend"),
+        (31, mix3(d, [d[0].min(s[0]), d[1].min(s[1]), d[2].min(s[2])], sa, d[3]), "PsDarkenBlend"),
+        (32, mix3(d, [d[0].max(s[0]), d[1].max(s[1]), d[2].max(s[2])], opa, d[3]), "LightenBlend"),
+        (33, mix3(d, [d[0].max(s[0]), d[1].max(s[1]), d[2].max(s[2])], sa, d[3]), "PsLightenBlend"),
+        (34, mix3(d, [overlay(d[0], s[0]), overlay(d[1], s[1]), overlay(d[2], s[2])], sa, d[3]), "PsOverlayBlend"),
+        (35, mix3(d, [overlay(s[0], d[0]), overlay(s[1], d[1]), overlay(s[2], d[2])], sa, d[3]), "PsHardLightBlend"),
+        (36, mix3(d, [soft_light(d[0], s[0]), soft_light(d[1], s[1]), soft_light(d[2], s[2])], sa, d[3]), "PsSoftLightBlend"),
+        (37, mix3(d, [burn(d[0], s[0]), burn(d[1], s[1]), burn(d[2], s[2])], sa, d[3]), "PsColorBurnBlend"),
+        (38, mix3(d, [(d[0] - s[0]).abs(), (d[1] - s[1]).abs(), (d[2] - s[2]).abs()], sa, d[3]), "PsDiffBlend"),
         (39, [(d[0] - s[0] * sa).abs(), (d[1] - s[1] * sa).abs(), (d[2] - s[2] * sa).abs(), d[3]], "PsDiff5Blend"),
         (40, [d[0] * (1.0 - opa + opa * s[0]), d[1] * (1.0 - opa + opa * s[1]), d[2] * (1.0 - opa + opa * s[2]), d[3]], "MulBlend"),
+        (41, [d[0] * (1.0 - sa + sa * s[0]), d[1] * (1.0 - sa + sa * s[1]), d[2] * (1.0 - sa + sa * s[2]), d[3]], "PsMulBlend"),
         (42, [d[0] + (s[0] * opa) * (1.0 - d[0]), d[1] + (s[1] * opa) * (1.0 - d[1]), d[2] + (s[2] * opa) * (1.0 - d[2]), d[3]], "ScreenBlend"),
+        (43, [d[0] + (s[0] * sa) * (1.0 - d[0]), d[1] + (s[1] * sa) * (1.0 - d[1]), d[2] + (s[2] * sa) * (1.0 - d[2]), d[3]], "PsScreenBlend"),
+        (44, mix3(d, [d[0] + s[0] - 2.0 * d[0] * s[0], d[1] + s[1] - 2.0 * d[1] * s[1], d[2] + s[2] - 2.0 * d[2] * s[2]], sa, d[3]), "PsExclusionBlend"),
     ];
+    assert_eq!(cases.len(), 45);
 
     for &(mode, exp, name) in cases {
         assert!(r.upload_target_rect(dst, 0, 0, 1, 1, 4, &d_px));

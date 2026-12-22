@@ -1,6 +1,7 @@
 #include "Output.h"
 #include "common/PlatformPump.h"
 #include <android/native_window_jni.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -54,6 +55,7 @@ std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
 uint64_t presenterEpoch = 0;
+std::atomic<int> failNextTargetRead{0};
 const char* lastError = nullptr;
 std::string lastErrorText;
 
@@ -324,6 +326,13 @@ bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 
 bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
     return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
 }
 
@@ -350,5 +359,27 @@ bool DrawMesh(const KrMeshCmd& cmd,
 bool LayerOp(const KrLayerOpCmd& cmd)
 {
     return presenter && krwg_layer_op(presenter, &cmd);
+}
+
+void SetFailNextTargetReadForTest(int count)
+{
+    failNextTargetRead.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+bool InitHeadlessForTest()
+{
+    if (!presenter)
+    {
+        presenter = krwg_presenter_create();
+        if (!presenter)
+            return false;
+        ++presenterEpoch;
+    }
+    return true;
+}
+
+uint64_t LastQueuedResourceForTest()
+{
+    return commands.empty() ? 0 : commands.back().resource;
 }
 } // namespace krkrwgpu3::wg

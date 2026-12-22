@@ -3314,10 +3314,24 @@ bool TVPCopyTexture(TVPSprite* sp,
                                                 updateX, updateY, updateWidth, updateHeight);
 }
 
-void TVPInvalidateWindowAlias(uint64_t resourceId)
+bool TVPIsWindowAliasedTarget(uint64_t resourceId)
 {
-    if (TVPCurrentRenderBackend && resourceId != 0)
-        TVPCurrentRenderBackend->InvalidateWindowAlias(resourceId);
+    if (!TVPCurrentRenderBackend || resourceId == 0)
+        return false;
+    return TVPCurrentRenderBackend->IsWindowAliasedTarget(resourceId);
+}
+
+bool TVPInvalidateWindowAlias(uint64_t resourceId,
+                              const uint8_t* fallbackPixels,
+                              int fallbackWidth,
+                              int fallbackHeight,
+                              int fallbackPitch)
+{
+    if (!TVPCurrentRenderBackend || resourceId == 0)
+        return true;
+    return TVPCurrentRenderBackend->InvalidateWindowAlias(resourceId, fallbackPixels,
+                                                          fallbackWidth, fallbackHeight,
+                                                          fallbackPitch);
 }
 
 // 清理素材

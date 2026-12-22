@@ -102,6 +102,7 @@ class TVPWindowLayer : public iWindowLayer
     tjs_int ActualZoomNumer; // Zooming factor numerator (actual)
     int LayerWidth = 0, LayerHeight = 0;
     bool spriteNeedsFullUpload = false;
+    bool lastPresentedByAlias = false;
 
     friend class TVPWindowManagerOverlay;
 
@@ -443,6 +444,7 @@ public:
             pSprite->height = LayerHeight;
             krkrwgpu3::TVPCreateTexture(*pSprite);
             spriteNeedsFullUpload = true;
+            lastPresentedByAlias = false;
         }
         pSprite->width = LayerWidth;
         pSprite->height = LayerHeight;
@@ -539,18 +541,30 @@ public:
                     krkrwgpu3::TVPCopyTexture(pSprite, nativeTexture, pSprite->width,
                                              pSprite->height, clipped.left, clipped.top,
                                              clipped.get_width(), clipped.get_height());
-                if (!copiedOnGPU)
+                if (copiedOnGPU)
                 {
+                    lastPresentedByAlias = true;
+                    spriteNeedsFullUpload = false;
+                }
+                else
+                {
+                    if (lastPresentedByAlias)
+                        clipped = textureRect;
                     tjs_uint8* picData = nullptr;
-                    tjs_int pic_pitch;
+                    tjs_int pic_pitch = 0;
                     bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
-                    krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
-                                               pic_pitch, clipped.left, clipped.top,
-                                               clipped.get_width(), clipped.get_height());
+                    if (picData)
+                    {
+                        krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width,
+                                                   pSprite->height, pic_pitch, clipped.left,
+                                                   clipped.top, clipped.get_width(),
+                                                   clipped.get_height());
+                        lastPresentedByAlias = false;
+                        spriteNeedsFullUpload = false;
+                    }
                     if (isNeedFree)
                         free(picData);
                 }
-                spriteNeedsFullUpload = false;
             }
         }
     }

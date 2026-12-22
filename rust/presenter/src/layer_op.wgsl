@@ -120,7 +120,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         case 22u: { // ConstColorAlphaBlend_d (Porter-Duff over with opaque fill color)
             let d = load_dst(in.position.xy);
             let oa = o + d.a * (1.0 - o);
-            let rgb = select(vec3<f32>(0.0), (u.fill_color.rgb * o + d.rgb * d.a * (1.0 - o)) / oa, oa > 0.0);
+            let rgb = select(u.fill_color.rgb, (u.fill_color.rgb * o + d.rgb * d.a * (1.0 - o)) / oa, oa > 0.0);
             return vec4<f32>(rgb, oa);
         }
         default: {}
@@ -153,12 +153,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let s2 = sample_tex(src2_tex, u.src2_origin, u.src_rect_px.zw, u.src2_size, in.uv);
             return mix(s, s2, o);
         }
-        case 29u: { // ConstAlphaBlend_SD_d (2-source destination-alpha aware crossfade)
+        case 29u: { // ConstAlphaBlend_SD_d (matches TVPConstAlphaBlend_SD_d_c / TVPOpacityOnOpacityTable)
             let s2 = sample_tex(src2_tex, u.src2_origin, u.src_rect_px.zw, u.src2_size, in.uv);
-            let a1 = s.a * (1.0 - o);
-            let a2 = s2.a * o;
-            let oa = a1 + a2;
-            let rgb = select(vec3<f32>(0.0), (s.rgb * a1 + s2.rgb * a2) / oa, oa > 0.0);
+            let opa_i = floor(o * 255.0 + 0.5);
+            let opa_adj = select(opa_i, opa_i + 1.0, opa_i > 127.0);
+            let iopa = 256.0 - opa_adj;
+            let a1 = floor(floor(s.a * 255.0 + 0.5) * iopa / 256.0) / 255.0;
+            let a2 = floor(floor(s2.a * 255.0 + 0.5) * opa_adj / 256.0) / 255.0;
+            let denom = a1 * (1.0 - a2) + a2;
+            let alpha = select(1.0, a2 / denom, a1 > 0.0);
+            let rgb = mix(s.rgb, s2.rgb, alpha);
+            let oa = mix(s.a, s2.a, o);
             return vec4<f32>(rgb, oa);
         }
         case 40u: { // MulBlend (hw Zero/Src, COLOR -> d * (1 - o + o*s))
@@ -185,14 +190,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let b = min(vec3<f32>(1.0), d.rgb + s.rgb);
             return vec4<f32>(mix(d.rgb, b, sa), d.a);
         }
-        case 20u: { // AlphaBlend_d (Porter-Duff over)
-            let oa = sa + d.a * (1.0 - sa);
-            let rgb = select(vec3<f32>(0.0), (s.rgb * sa + d.rgb * d.a * (1.0 - sa)) / oa, oa > 0.0);
+        case 20u: { // AlphaBlend_d (matches TVPOpacityOnOpacityTable with (s.a * opa) >> 8)
+            let opa_i = floor(o * 255.0 + 0.5);
+            let sa_i = floor(s.a * 255.0 + 0.5);
+            let sa_eff = select(floor(sa_i * opa_i / 256.0) / 255.0, s.a, opa_i >= 255.0);
+            let oa = sa_eff + d.a * (1.0 - sa_eff);
+            let rgb = select(s.rgb, (s.rgb * sa_eff + d.rgb * d.a * (1.0 - sa_eff)) / oa, oa > 0.0);
             return vec4<f32>(rgb, oa);
         }
         case 21u: { // ConstAlphaBlend_d (opaque src with opacity o over dst)
             let oa = o + d.a * (1.0 - o);
-            let rgb = select(vec3<f32>(0.0), (s.rgb * o + d.rgb * d.a * (1.0 - o)) / oa, oa > 0.0);
+            let rgb = select(s.rgb, (s.rgb * o + d.rgb * d.a * (1.0 - o)) / oa, oa > 0.0);
             return vec4<f32>(rgb, oa);
         }
         case 23u: { // SubBlend (d - (1 - s) * o)
@@ -202,12 +210,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let b = max(vec3<f32>(0.0), d.rgb + s.rgb - vec3<f32>(1.0));
             return vec4<f32>(mix(d.rgb, b, sa), d.a);
         }
-        case 25u: { // ColorDodgeBlend (fade s by o, then dodge)
-            let sc = s.rgb * o;
+        case 25u: { // ColorDodgeBlend (matches TVPColorDodgeBlend / TVPRecipTable256)
+            let opa_i = floor(o * 255.0 + 0.5);
+            let sc = select(
+                floor(floor(s.rgb * 255.0 + 0.5) * opa_i / 256.0) / 255.0,
+                s.rgb,
+                opa_i >= 255.0,
+            );
             let b = vec3<f32>(
-                color_dodge_ch(d.r, sc.r),
-                color_dodge_ch(d.g, sc.g),
-                color_dodge_ch(d.b, sc.b),
+                select(color_dodge_ch(d.r, sc.r), 0.0, d.r <= (0.5 / 255.0)),
+                select(color_dodge_ch(d.g, sc.g), 0.0, d.g <= (0.5 / 255.0)),
+                select(color_dodge_ch(d.b, sc.b), 0.0, d.b <= (0.5 / 255.0)),
             );
             return vec4<f32>(b, d.a);
         }
@@ -219,8 +232,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             );
             return vec4<f32>(mix(d.rgb, b, sa), d.a);
         }
-        case 27u: { // PsColorDodge5Blend (fade s by sa, then dodge without outer mix)
-            let sc = s.rgb * sa;
+        case 27u: { // PsColorDodge5Blend (matches ps_color_dodge5_blend_func >> 8 fade)
+            let opa_i = floor(o * 255.0 + 0.5);
+            let sa_i = floor(s.a * 255.0 + 0.5);
+            let a_i = select(floor(sa_i * opa_i / 256.0), sa_i, opa_i >= 255.0);
+            let sc = floor(floor(s.rgb * 255.0 + 0.5) * a_i / 256.0) / 255.0;
             let b = vec3<f32>(
                 color_dodge_ch(d.r, sc.r),
                 color_dodge_ch(d.g, sc.g),

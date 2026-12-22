@@ -275,13 +275,47 @@ public:
         return true;
     }
 
-    void InvalidateWindowAlias(uint64_t resourceId) override
+    bool IsWindowAliasedTarget(uint64_t resourceId) const override
     {
-        for (auto& kv : windows)
+        if (resourceId == 0)
+            return false;
+        for (const auto& kv : windows)
         {
             if (kv.second.aliasTarget == resourceId)
-                kv.second.aliasTarget = 0;
+                return true;
         }
+        return false;
+    }
+
+    bool InvalidateWindowAlias(uint64_t resourceId,
+                               const uint8_t* fallbackPixels = nullptr,
+                               int fallbackWidth = 0,
+                               int fallbackHeight = 0,
+                               int fallbackPitch = 0) override
+    {
+        bool ok = true;
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            if (m.aliasTarget != resourceId)
+                continue;
+            if (fallbackPixels && fallbackWidth == m.width && fallbackHeight == m.height &&
+                fallbackPitch >= m.width * 4)
+            {
+                const size_t span =
+                    size_t(fallbackPitch) * (size_t)(m.height - 1) + (size_t)m.width * 4;
+                if (!wg::TextureUpload(m.texture, 0, 0, (uint32_t)m.width, (uint32_t)m.height,
+                                       (uint32_t)fallbackPitch, fallbackPixels, span))
+                {
+                    ok = false;
+                    continue;
+                }
+            }
+            m.aliasTarget = 0;
+            m.hasProbeStats = false;
+            m.probeFrame = 0;
+        }
+        return ok;
     }
 
     bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override

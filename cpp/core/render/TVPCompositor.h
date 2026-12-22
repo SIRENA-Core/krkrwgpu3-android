@@ -104,7 +104,24 @@ public:
     {
         return false;
     }
-    virtual void InvalidateWindowAlias(uint64_t resourceId) { (void)resourceId; }
+    virtual bool IsWindowAliasedTarget(uint64_t resourceId) const
+    {
+        (void)resourceId;
+        return false;
+    }
+    virtual bool InvalidateWindowAlias(uint64_t resourceId,
+                                       const uint8_t* fallbackPixels = nullptr,
+                                       int fallbackWidth = 0,
+                                       int fallbackHeight = 0,
+                                       int fallbackPitch = 0)
+    {
+        (void)resourceId;
+        (void)fallbackPixels;
+        (void)fallbackWidth;
+        (void)fallbackHeight;
+        (void)fallbackPitch;
+        return true;
+    }
 
     virtual void* CreateTarget(int width, int height) = 0;
     virtual void DestroyTarget(void* target) = 0;
@@ -329,6 +346,11 @@ bool TVPCopyTexture(TVPSprite* sp,
                     int updateWidth,
                     int updateHeight);
 void TVPDestroyTexture(TVPSprite* sp);
-void TVPInvalidateWindowAlias(uint64_t resourceId);
+bool TVPIsWindowAliasedTarget(uint64_t resourceId);
+bool TVPInvalidateWindowAlias(uint64_t resourceId,
+                              const uint8_t* fallbackPixels = nullptr,
+                              int fallbackWidth = 0,
+                              int fallbackHeight = 0,
+                              int fallbackPitch = 0);
 void TVPClearAllTexture();
 } // namespace krkrwgpu3
