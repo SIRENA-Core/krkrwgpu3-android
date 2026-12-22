@@ -36,13 +36,16 @@ struct Finger
 
 TouchState state = STATE_IDLE;
 std::map<uint32_t, Finger> fingers;
+bool leftPressed = false;
+bool multiMoved = false;
+float lastX = 0.0f, lastY = 0.0f;
 
-void SendMouseEvent(const krkrsdl3::EngineEventHost& host, tTVPMouseButton button, bool down,
+bool SendMouseEvent(const krkrsdl3::EngineEventHost& host, tTVPMouseButton button, bool down,
                     float pX, float pY)
 {
     int pixelX = 0, pixelY = 0;
     if (!host.mapPointer || !host.mapPointer(host.context, pX, pY, pixelX, pixelY))
-        return;
+        return false;
 
     tTVPMouseButton tmp = mbX1;
     switch (button)
@@ -71,6 +74,7 @@ void SendMouseEvent(const krkrsdl3::EngineEventHost& host, tTVPMouseButton butto
             krkrsdl3::KRKR_Trig_MouseUp(tmp, pixelX, pixelY);
         }
     }
+    return tmp != mbX1;
 }
 
 void SendMouseMotion(const krkrsdl3::EngineEventHost& host, float pX, float pY)
@@ -79,6 +83,22 @@ void SendMouseMotion(const krkrsdl3::EngineEventHost& host, float pX, float pY)
     if (!host.mapPointer || !host.mapPointer(host.context, pX, pY, pixelX, pixelY))
         return;
     krkrsdl3::KRKR_Trig_MouseMove(pixelX, pixelY);
+}
+
+void ReleaseLeftButton(const krkrsdl3::EngineEventHost& host, float x, float y)
+{
+    if (!leftPressed)
+        return;
+    SendMouseEvent(host, mbLeft, false, x, y);
+    leftPressed = false;
+}
+
+void ResetTouchState(const krkrsdl3::EngineEventHost& host)
+{
+    ReleaseLeftButton(host, lastX, lastY);
+    fingers.clear();
+    state = STATE_IDLE;
+    multiMoved = false;
 }
 
 void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventHost& host)
@@ -90,31 +110,32 @@ void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEven
     f.downTime = e.timestampNs;
     f.active = true;
     f.moved = false;
+    lastX = e.x;
+    lastY = e.y;
 
     fingers[e.pointerId] = f;
 
     if (fingers.size() == 1)
     {
-        // 单击->左键（按下即发送 MouseDown，支持拖动进度条）
+        // Delay the left button press until movement or release. This keeps
+        // single-finger dragging working (down+motion are sent together on
+        // the first move) without emitting a spurious left click when a
+        // second finger arrives for a two-finger right click.
         state = STATE_SINGLE_FINGER;
-        SendMouseEvent(host, mbLeft, true, f.x, f.y);
+        leftPressed = false;
+        multiMoved = false;
     }
     else if (fingers.size() == 2)
     {
-        // 双击->右键：先释放第一根手指已经发出的左键
-        if (state == STATE_SINGLE_FINGER)
-        {
-            auto first = fingers.begin();
-            if (first != fingers.end() && first->first != e.pointerId)
-                SendMouseEvent(host, mbLeft, false, first->second.x, first->second.y);
-            else
-                SendMouseEvent(host, mbLeft, false, e.x, e.y);
-        }
+        // Two-finger gesture: release an in-progress drag, but do not click.
+        ReleaseLeftButton(host, lastX, lastY);
         state = STATE_MULTI_FINGER;
+        multiMoved = false;
     }
     else
     {
-        // 三击->菜单
+        // Three fingers: open the system menu.
+        ReleaseLeftButton(host, lastX, lastY);
         state = STATE_MENU;
         int windowWidth = 0, windowHeight = 0;
         if (host.windowLogicalSize)
@@ -124,6 +145,7 @@ void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEven
         TVPInvokeMenu(pixelX, pixelY);
         fingers.clear();
         state = STATE_IDLE;
+        multiMoved = false;
     }
 }
 
@@ -135,20 +157,39 @@ void HandleFingerUp(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventH
 
     const Finger f = it->second;
     fingers.erase(it);
+    lastX = f.x;
+    lastY = f.y;
 
     if (fingers.empty())
     {
         if (state == STATE_SINGLE_FINGER)
         {
-            SendMouseEvent(host, mbLeft, false, f.x, f.y);
+            if (!f.moved)
+            {
+                // A plain tap is a left click, sent on release so a second
+                // finger arriving first can still become a two-finger tap.
+                if (SendMouseEvent(host, mbLeft, true, f.x, f.y))
+                    leftPressed = true;
+            }
+            else if (!leftPressed)
+            {
+                // The first move happened while the pointer was not mappable;
+                // establish the press before releasing it.
+                if (SendMouseEvent(host, mbLeft, true, f.startX, f.startY))
+                    leftPressed = true;
+            }
+            ReleaseLeftButton(host, f.x, f.y);
         }
         else if (state == STATE_MULTI_FINGER)
         {
-            if (!f.moved)
+            if (!multiMoved && !f.moved)
+            {
                 SendMouseEvent(host, mbRight, true, f.x, f.y);
-            SendMouseEvent(host, mbRight, false, f.x, f.y);
+                SendMouseEvent(host, mbRight, false, f.x, f.y);
+            }
         }
         state = STATE_IDLE;
+        multiMoved = false;
     }
 }
 
@@ -170,11 +211,20 @@ void HandleFingerMotion(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEv
         f.moved = true;
         f.x = e.x;
         f.y = e.y;
+        lastX = e.x;
+        lastY = e.y;
 
         if (state == STATE_SINGLE_FINGER)
         {
-            // 单指移动，发送鼠标移动
-            SendMouseMotion(host, f.x, f.y);
+            if (!leftPressed &&
+                SendMouseEvent(host, mbLeft, true, f.startX, f.startY))
+                leftPressed = true;
+            if (leftPressed)
+                SendMouseMotion(host, f.x, f.y);
+        }
+        else if (state == STATE_MULTI_FINGER)
+        {
+            multiMoved = true;
         }
     }
 }
@@ -188,11 +238,18 @@ void HandleFingerCancel(const krkrsdl3::EngineEvent& e,
 
     const Finger f = it->second;
     fingers.erase(it);
+    lastX = f.x;
+    lastY = f.y;
+    ReleaseLeftButton(host, f.x, f.y);
     if (fingers.empty())
     {
-        if (state == STATE_SINGLE_FINGER)
-            SendMouseEvent(host, mbLeft, false, f.x, f.y);
         state = STATE_IDLE;
+        multiMoved = false;
+    }
+    else if (state == STATE_MULTI_FINGER && fingers.size() == 1)
+    {
+        state = STATE_SINGLE_FINGER;
+        multiMoved = false;
     }
 }
 } // namespace
@@ -203,10 +260,12 @@ krkrsdl3::EngineResult krkrsdl3::DispatchEngineEvent(const krkrsdl3::EngineEvent
     switch (event.type)
     {
         case EventType::DeviceLost:
+            ResetTouchState(host);
             if (host.onDeviceLost)
                 host.onDeviceLost(host.context);
             break;
         case EventType::DeviceReset:
+            ResetTouchState(host);
             if (host.onDeviceReset)
                 host.onDeviceReset(host.context);
             break;
@@ -215,6 +274,7 @@ krkrsdl3::EngineResult krkrsdl3::DispatchEngineEvent(const krkrsdl3::EngineEvent
                 host.onResize(host.context);
             break;
         case EventType::EnterBackground:
+            ResetTouchState(host);
             if (host.onEnterBackground)
                 host.onEnterBackground(host.context);
             break;
