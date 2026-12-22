@@ -283,18 +283,10 @@ struct TextRenderOptions
         {
             return;
         }
-        bool value = false;
         tTJSVariant v;
         if (textRenderGetProp(dict, TJS_N("ignore_delay"), v) ||
             textRenderGetProp(dict, TJS_N("ignoreDelay"), v))
-        {
-            value = v.operator bool();
-        }
-        else
-        {
-            value = false;
-        }
-        ignoreDelay = value;
+            ignoreDelay = v.operator bool();
     }
 
     static TextRenderState from(tTJSVariant t)
