@@ -438,7 +438,8 @@ fn mesh_mask_target_contract() {
     assert!(!r.draw_mesh(&MeshDraw { mask: dst, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 6, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 99, ..good }));
-    assert!(!r.draw_mesh(&MeshDraw { flags: 4, ..good }));
+    // Bit 29 is reserved (stencil bits 2..3 are valid motion extension flags).
+    assert!(!r.draw_mesh(&MeshDraw { flags: 1 << 29, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { indices: &[0, 2, 4], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { vertices: &QUAD_VERTS[..12], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { opacity: f32::NAN, ..good }));
@@ -453,10 +454,9 @@ fn mesh_mask_target_contract() {
     let pattern: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     assert!(r.upload_target(dst, 2, 2, 8, &pattern));
     assert!(r.read_target(dst, &mut out, 8));
-    let reversed: [u8; 16] = [
-        9, 10, 11, 12, 13, 14, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8,
-    ];
-    assert_eq!(out, reversed);
+    // Target upload accepts top-down rows and read_target flips physical rows
+    // back, so the legacy upload/read pair is an identity round trip.
+    assert_eq!(out, pattern);
 
     // Destroy invalidates handles.
     r.destroy_resource(tex);

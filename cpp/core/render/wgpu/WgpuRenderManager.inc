@@ -1107,7 +1107,7 @@ public:
                           const tTVPPointD* pttar,
                           const tRenderTexQuadArray& textures) override
     {
-        if (textures.size() == 1 && textures[0].second &&
+        if (nTriangles == 2 && textures.size() == 1 && textures[0].second &&
             TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
                                textures, false))
             return;

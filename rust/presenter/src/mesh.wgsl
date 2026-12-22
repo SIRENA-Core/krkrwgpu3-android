@@ -65,8 +65,13 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
     if ((u.flags & 1u) != 0u) {
-        var mask_value = textureSampleLevel(
-            mask_texture, source_sampler, in.position.xy / u.target_size, 0.0).a;
+        // Render targets are stored bottom-up (see upload_target/read_target);
+        // the framebuffer Y axis is top-down, so flip Y when sampling masks.
+        let mask_uv = vec2f(
+            in.position.x / u.target_size.x,
+            1.0 - in.position.y / u.target_size.y,
+        );
+        var mask_value = textureSampleLevel(mask_texture, source_sampler, mask_uv, 0.0).a;
         if (u.mask_inverted != 0u) {
             mask_value = 1.0 - mask_value;
         }
