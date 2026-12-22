@@ -90,7 +90,7 @@ namespace motion {
             const auto *src = static_cast<const std::uint8_t *>(
                 _targetTexture->GetScanLineForRead(0));
             auto *dst = static_cast<std::uint8_t *>(
-                layer->GetMainImagePixelBufferForWrite());
+                layer->GetMainImagePixelBufferForFullWrite());
             const tjs_int srcPitch = _targetTexture->GetPitch();
             const auto dstPitch = layer->GetMainImagePixelBufferPitch();
             if(srcPitch == dstPitch) {

@@ -2979,6 +2979,18 @@ void* tTJSNI_BaseLayer::GetMainImagePixelBufferForWrite()
     return MainImage->GetScanLineForWrite(0);
 }
 //---------------------------------------------------------------------------
+void* tTJSNI_BaseLayer::GetMainImagePixelBufferForFullWrite()
+{
+    if (!MainImage)
+        return NULL;
+    ImageModified = true;
+    MainImage->IndependNoCopy();
+    iTVPTexture2D* tex = MainImage->GetTexture();
+    if (tex && !tex->IsCPUResident())
+        tex->MarkCPUModified();
+    return MainImage->GetScanLineForWrite(0);
+}
+//---------------------------------------------------------------------------
 tjs_int tTJSNI_BaseLayer::GetMainImagePixelBufferPitch() const
 {
     if (!MainImage)
