@@ -310,6 +310,8 @@ struct CharacterInfo
     int shadowDiff = 1;
 
     ttstr text = TJS_N("");
+    // Time (in base delay units) at which this character becomes visible.
+    double renderPos = 0;
 
     // -------------------------------------------------------------- //
 
@@ -333,6 +335,10 @@ struct CharacterInfo
         setprop(dict, shadowDiff);
 
         setprop(dict, text);
+        {
+            tTJSVariant v(renderPos);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("delay"), nullptr, &v, dict);
+        }
 
         auto res = tTJSVariant(dict, dict);
         dict->Release();
@@ -430,7 +436,9 @@ public:
     void setStyle(tTJSVariant styleSettings);
     tTJSVariant getKeyWait();
     void setKeyWait(tTJSVariant) { throw "no support setKeyWait"; };
-    int calcShowCount();
+    int calcShowCount(double width);
+    static tjs_error TJS_INTF_METHOD calcShowCountCallback(
+        tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis);
     double calcLineOffset(tjs_int lineIdx);
 
     // 与 AetherKiri 新版对齐的兼容接口
@@ -464,7 +472,11 @@ public:
     property_accessor(timeScale, double, m_timeScale);
 
     property_accessor(renderOver, bool, m_state.renderOver);
-    property_accessor(renderDelay, int, m_state.renderDelay);
+    double get_renderDelay() const { return m_renderDelayAccum * m_timeScale; }
+    void set_renderDelay(double v)
+    {
+        m_renderDelayAccum = m_timeScale != 0.0 ? v / m_timeScale : v;
+    }
     int get_renderLeft() const { return m_renderLeft; }
     void set_renderLeft(int v) { throw "avoid to set set_renderLeft"; };
     int get_renderRight() const { return m_renderRight; }
@@ -476,7 +488,7 @@ public:
     int get_renderWidth() const { return m_renderRight - m_renderLeft; }
     int get_renderHeight() const { return m_renderBottom - m_renderTop; }
     property_accessor(renderText, ttstr, m_state.renderText);
-    int get_renderCount() const { return m_state.renderText.length(); }
+    int get_renderCount() const { return m_renderCount; }
     void set_renderCount(int v) { throw "avoid to set renderCount"; };
     int get_renderLines() const;
     float get_maxScrollOffset() const;
@@ -538,6 +550,12 @@ private:
 
     std::vector<CharacterInfo> m_characters{};
     std::vector<CharacterInfo> m_buffer{};
+    std::vector<int> m_keyWaitList{};
+    int m_renderCount = 0;
+    double m_renderPos = 0;
+    double m_renderDelayAccum = 0;
+    double m_charDelayStep = 0;
+    double m_baseDelay = 0;
     uint32_t m_mode = 0;
 
     void pushCharacter(const tjs_char* ch);
@@ -628,8 +646,19 @@ static int read_integer(tTJSString const& str, const tjs_char* p, int& value)
 }
 
 static const char* constChar = "\t ";
-bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, bool same)
+bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int size,
+                           bool continueRender)
 {
+    (void)pairMode;
+    (void)size;
+    m_baseDelay = baseDelay;
+    if (!continueRender)
+    {
+        m_keyWaitList.clear();
+        m_renderDelayAccum = 0;
+    }
+    m_renderPos = 0;
+    m_charDelayStep = baseDelay;
     const tjs_char* p = text.c_str();
     for (; *p; p++)
     {
@@ -801,10 +830,23 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                         {
                             int value = 0;
                             p++;
+                            const bool emptyTag = (*p == ';');
                             chLen = read_integer(text, p, value);
                             if (chLen > 0)
                                 p += chLen - 1;
-                            // TODO: text speed
+                            m_charDelayStep = emptyTag ? m_baseDelay
+                                                       : (static_cast<double>(value) / 100.0) * m_baseDelay;
+                            break;
+                        }
+                        case 'a':
+                        {
+                            int value = 0;
+                            p++;
+                            const bool emptyTag = (*p == ';');
+                            chLen = read_integer(text, p, value);
+                            if (chLen > 0)
+                                p += chLen - 1;
+                            m_charDelayStep = emptyTag ? m_baseDelay : static_cast<double>(value);
                             break;
                         }
                         case 'w':
@@ -814,7 +856,6 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                             chLen = read_integer(text, p, value);
                             if (chLen > 0)
                                 p += chLen - 1;
-                            // TODO: wait
                             break;
                         }
                         case 'D': // %D[0-9]+; || %D$.+;
@@ -912,6 +953,7 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                             pushCharacter(constChar + 1);
                             break;
                         case 'k':
+                            m_keyWaitList.push_back(m_renderCount);
                             break;
                         case 'x':
                             break;
@@ -1111,6 +1153,11 @@ void TextRenderBase::pushGraphicalCharacter(ttstr const& graph)
         (ttstr(graph)),
     };
 
+    info.renderPos = m_renderPos;
+    if (m_renderDelayAccum <= m_renderPos)
+        m_renderDelayAccum = m_renderPos;
+    m_renderPos += m_charDelayStep;
+    ++m_renderCount;
     m_buffer.push_back(std::move(info));
 }
 
@@ -1165,6 +1212,11 @@ void TextRenderBase::pushCharacter(const tjs_char* ch)
         (ttstr(ch, utf8_char_len(ch))),
     };
 
+    info.renderPos = m_renderPos;
+    if (m_renderDelayAccum <= m_renderPos)
+        m_renderDelayAccum = m_renderPos;
+    m_renderPos += m_charDelayStep;
+    ++m_renderCount;
     m_buffer.push_back(std::move(info));
 
     if (m_autoIndent)
@@ -1348,30 +1400,36 @@ void TextRenderBase::setOption(tTJSVariant options)
     m_options.deserialize(options);
 }
 
-tTJSVariant TextRenderBase::getCharacters(int start, int end)
+tTJSVariant TextRenderBase::getCharacters(int start, int count)
 {
-    // TODO: only (0, 0) is observed
     auto array = TJSCreateArrayObject();
-
-    if ((end < start) || (start == 0 && end == 0))
+    const int total = static_cast<int>(m_characters.size());
+    if (count == 0)
+        count = total - start;
+    if (start < 0)
+        start = 0;
+    if (start >= total || count <= 0)
+        return tTJSVariant(array, array);
+    const int end = std::min(total, start + count);
+    tjs_int outIndex = 0;
+    for (int i = start; i < end; ++i)
     {
-        for (size_t i = 0, cnt = m_characters.size(); i < cnt; ++i)
-        {
-            auto ch = m_characters[i].serialize();
-            array->PropSetByNum(TJS_MEMBERENSURE, i, &ch, array);
-        }
+        auto ch = m_characters[i].serialize();
+        array->PropSetByNum(TJS_MEMBERENSURE, outIndex++, &ch, array);
     }
-    else
-    {
-        // TODO: unknown behaviour
-    }
-
     return tTJSVariant(array, array);
 }
 
 void TextRenderBase::clear()
 {
     m_characters.clear();
+    m_buffer.clear();
+    m_keyWaitList.clear();
+    m_renderCount = 0;
+    m_renderPos = 0;
+    m_renderDelayAccum = 0;
+    m_charDelayStep = 0;
+    m_baseDelay = 0;
 
     m_state = m_default;
     m_overflow = false;
@@ -1549,15 +1607,57 @@ void TextRenderBase::setStyle(tTJSVariant styleSettings)
 
 tTJSVariant TextRenderBase::getKeyWait()
 {
-    iTJSDispatch2* dsp = TJSCreateArrayObject();
-    tTJSVariant ret(dsp, dsp);
-    dsp->Release();
+    auto array = TJSCreateArrayObject();
+    for (size_t i = 0; i < m_keyWaitList.size(); ++i)
+    {
+        const int index = m_keyWaitList[i];
+        auto dict = TJSCreateDictionaryObject();
+        {
+            tTJSVariant v(index);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("pos"), nullptr, &v, dict);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("time"), nullptr, &v, dict);
+        }
+        tTJSVariant v(dict, dict);
+        array->PropSetByNum(TJS_MEMBERENSURE, static_cast<tjs_int>(i), &v, array);
+        dict->Release();
+    }
+    tTJSVariant ret(array, array);
+    array->Release();
     return ret;
 }
 
-int TextRenderBase::calcShowCount()
+int TextRenderBase::calcShowCount(double width)
 {
-    return m_characters.size();
+    const int count = static_cast<int>(m_characters.size());
+    if (count - 1 < 1)
+        return 0;
+    int index = count - 1;
+    int result = count;
+    while (m_characters[index].renderPos * m_timeScale > width)
+    {
+        const bool atHead = (index <= 1);
+        --index;
+        --result;
+        if (atHead)
+            return 0;
+    }
+    return result;
+}
+
+tjs_error TJS_INTF_METHOD TextRenderBase::calcShowCountCallback(
+    tTJSVariant* result, tjs_int numparams, tTJSVariant** param, iTJSDispatch2* objthis)
+{
+    if (!objthis)
+        return TJS_E_NATIVECLASSCRASH;
+    auto* self = ncbInstanceAdaptor<TextRenderBase>::GetNativeInstance(objthis);
+    if (!self)
+        return TJS_E_NATIVECLASSCRASH;
+    double width = 0;
+    if (numparams >= 1 && param && param[0])
+        width = param[0]->AsReal();
+    if (result)
+        *result = self->calcShowCount(width);
+    return TJS_S_OK;
 }
 
 double TextRenderBase::calcLineOffset(tjs_int lineIdx)
@@ -2068,7 +2168,7 @@ NCB_REGISTER_CLASS(TextRenderBase)
     NCB_METHOD(setStyle);
     NCB_METHOD_RAW_CALLBACK(onEval, &TextRenderBase::onEvalCallback, 0);
     NCB_METHOD(getKeyWait);
-    NCB_METHOD(calcShowCount);
+    NCB_METHOD_RAW_CALLBACK(calcShowCount, &TextRenderBase::calcShowCountCallback, 0);
     NCB_METHOD(calcLineOffset);
     NCB_METHOD(newline);
     NCB_METHOD(redraw);
