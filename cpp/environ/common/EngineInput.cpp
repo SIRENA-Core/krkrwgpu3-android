@@ -95,12 +95,21 @@ void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEven
 
     if (fingers.size() == 1)
     {
-        // 单击->左键
+        // 单击->左键（按下即发送 MouseDown，支持拖动进度条）
         state = STATE_SINGLE_FINGER;
+        SendMouseEvent(host, mbLeft, true, f.x, f.y);
     }
     else if (fingers.size() == 2)
     {
-        // 双击->右键
+        // 双击->右键：先释放第一根手指已经发出的左键
+        if (state == STATE_SINGLE_FINGER)
+        {
+            auto first = fingers.begin();
+            if (first != fingers.end() && first->first != e.pointerId)
+                SendMouseEvent(host, mbLeft, false, first->second.x, first->second.y);
+            else
+                SendMouseEvent(host, mbLeft, false, e.x, e.y);
+        }
         state = STATE_MULTI_FINGER;
     }
     else
@@ -131,8 +140,6 @@ void HandleFingerUp(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventH
     {
         if (state == STATE_SINGLE_FINGER)
         {
-            if (!f.moved)
-                SendMouseEvent(host, mbLeft, true, f.x, f.y);
             SendMouseEvent(host, mbLeft, false, f.x, f.y);
         }
         else if (state == STATE_MULTI_FINGER)
@@ -158,8 +165,8 @@ void HandleFingerMotion(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEv
     float dy = e.y - f.startY;
     float moveDist = dx * dx + dy * dy;
 
-    if (moveDist > 0.0001f)
-    { // 移动阈值
+    if (moveDist > 0.000001f)
+    { // 移动阈值（足够小以支持进度条拖动）
         f.moved = true;
         f.x = e.x;
         f.y = e.y;
@@ -172,15 +179,21 @@ void HandleFingerMotion(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEv
     }
 }
 
-void HandleFingerCancel(const krkrsdl3::EngineEvent& e)
+void HandleFingerCancel(const krkrsdl3::EngineEvent& e,
+                        const krkrsdl3::EngineEventHost& host)
 {
     auto it = fingers.find(e.pointerId);
     if (it == fingers.end())
         return;
 
+    const Finger f = it->second;
     fingers.erase(it);
     if (fingers.empty())
+    {
+        if (state == STATE_SINGLE_FINGER)
+            SendMouseEvent(host, mbLeft, false, f.x, f.y);
         state = STATE_IDLE;
+    }
 }
 } // namespace
 
@@ -263,7 +276,7 @@ krkrsdl3::EngineResult krkrsdl3::DispatchEngineEvent(const krkrsdl3::EngineEvent
             HandleFingerMotion(event, host);
             break;
         case EventType::PointerCancel:
-            HandleFingerCancel(event);
+            HandleFingerCancel(event, host);
             break;
         default:
             break;
