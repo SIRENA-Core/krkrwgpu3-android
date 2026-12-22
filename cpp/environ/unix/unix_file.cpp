@@ -168,6 +168,20 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr& name)
         DIR* dirp;
         struct dirent* direntp;
         newname += "/";
+        // Fast path: the component already names an existing entry (normal
+        // for macOS/Android where callers pass the real path). Skip the
+        // per-component readdir scan, which is otherwise very expensive for
+        // repeated storage existence checks.
+        {
+            ttstr exact(newname);
+            exact += walker;
+            struct stat stbuf;
+            if (stat(exact.c_str(), &stbuf) == 0)
+            {
+                newname = exact;
+                continue;
+            }
+        }
         if ((dirp = opendir(newname.c_str())))
         {
             bool found = false;

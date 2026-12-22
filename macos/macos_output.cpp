@@ -204,7 +204,7 @@ int Present(uint64_t id)
         return -2;
     const int result =
         krwg_present_layers(presenter, surface, commands.data(), commands.size());
-    if (result > 0 && generation == id)
+    if ((result > 0 || result == -3) && generation == id)
         submitted = id;
     return result;
 }

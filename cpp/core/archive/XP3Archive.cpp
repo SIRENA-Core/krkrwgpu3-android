@@ -38,6 +38,29 @@
 
 namespace
 {
+// LookupHashes is called once per archive for the same logical name while
+// probing the Hxv4 project archives; cache the last computed candidates.
+struct tHxv4LookupMemo
+{
+    KrCxdecScheme* Scheme = nullptr;
+    std::string Name;
+    bool Found = false;
+    std::vector<Cxdec::LookupCandidate> Candidates;
+};
+thread_local tHxv4LookupMemo gHxv4LookupMemo;
+
+const std::vector<Cxdec::LookupCandidate>* LookupHashesCached(KrCxdecScheme* scheme,
+                                                              const std::string& name)
+{
+    tHxv4LookupMemo& memo = gHxv4LookupMemo;
+    if (memo.Scheme == scheme && memo.Name == name)
+        return memo.Found ? &memo.Candidates : nullptr;
+    memo.Scheme = scheme;
+    memo.Name = name;
+    memo.Found = Cxdec::Runtime::LookupHashes(scheme, name, memo.Candidates);
+    return memo.Found ? &memo.Candidates : nullptr;
+}
+
 // Hxv4 maps file names through the synthetic Unicode name derived from the
 // entry id: each 14-bit group becomes a BMP character starting at U+5000.
 std::string Hxv4SyntheticName(uint32_t hash)
@@ -732,6 +755,21 @@ void tTVPXP3Archive::BindHxv4Entries()
         std::memcpy(key.PathHash, rec.PathHash, sizeof(key.PathHash));
         std::memcpy(key.FileHash, rec.FileHash, sizeof(key.FileHash));
         Hxv4Lookup[key] = i;
+        tHxv4FileKey fileKey{};
+        std::memcpy(fileKey.Bytes, rec.FileHash, sizeof(fileKey.Bytes));
+        auto fileIt = Hxv4ByFileHash.find(fileKey);
+        if (fileIt == Hxv4ByFileHash.end())
+        {
+            tHxv4FileBucket bucket{};
+            bucket.Index = i;
+            std::memcpy(bucket.PathHash, rec.PathHash, sizeof(bucket.PathHash));
+            Hxv4ByFileHash.emplace(fileKey, bucket);
+        }
+        else if (std::memcmp(rec.PathHash, fileIt->second.PathHash, sizeof(rec.PathHash)) < 0)
+        {
+            fileIt->second.Index = i;
+            std::memcpy(fileIt->second.PathHash, rec.PathHash, sizeof(rec.PathHash));
+        }
         ++bound;
     }
     Hxv4Pending.clear();
@@ -743,6 +781,7 @@ void tTVPXP3Archive::BindHxv4Entries()
     else
     {
         Hxv4Lookup.clear();
+        Hxv4ByFileHash.clear();
     }
 }
 
@@ -779,6 +818,17 @@ void tTVPXP3Archive::ApplyHxv4Filter(tjs_uint index,
 }
 
 //---------------------------------------------------------------------------
+bool tTVPXP3Archive::ResolveIndex(const ttstr& name, tjs_uint& index)
+{
+    // Hxv4 logical names must resolve through the hash table before literal
+    // index names: data.xp3 can contain a plaintext decoy entry named
+    // "startup.tjs" alongside the real encrypted hash-addressed entry.
+    if (HasHxv4 && !Hxv4Lookup.empty() && ResolveExtraIndex(name, index))
+        return true;
+    return tTVPArchive::ResolveIndex(name, index);
+}
+
+//---------------------------------------------------------------------------
 bool tTVPXP3Archive::ResolveExtraIndex(const ttstr& name, tjs_uint& index)
 {
     if (Hxv4Lookup.empty() || !Hxv4Scheme)
@@ -788,10 +838,10 @@ bool tTVPXP3Archive::ResolveExtraIndex(const ttstr& name, tjs_uint& index)
     const std::string nm = normalized.AsStdString();
     if (nm.empty())
         return false;
-    std::vector<Cxdec::LookupCandidate> candidates;
-    if (!Cxdec::Runtime::LookupHashes(Hxv4Scheme, nm, candidates))
+    const std::vector<Cxdec::LookupCandidate>* candidates = LookupHashesCached(Hxv4Scheme, nm);
+    if (!candidates || candidates->empty())
         return false;
-    for (const auto& candidate : candidates)
+    for (const auto& candidate : *candidates)
     {
         tHxv4LookupKey key{};
         std::memcpy(key.PathHash, candidate.PathHash, sizeof(key.PathHash));
@@ -800,6 +850,21 @@ bool tTVPXP3Archive::ResolveExtraIndex(const ttstr& name, tjs_uint& index)
         if (found != Hxv4Lookup.end())
         {
             index = found->second;
+            return true;
+        }
+    }
+    // KiriKiri's auto-path search resolves a bare base name against files in
+    // archive subdirectories (e.g. main/Config.tjs). Hxv4 entries hide their
+    // logical directory in pathHash, so match the filename hash across this
+    // archive when the lookup has no directory component.
+    if (nm.find('/') == std::string::npos)
+    {
+        tHxv4FileKey fileKey{};
+        std::memcpy(fileKey.Bytes, candidates->front().FileHash, sizeof(fileKey.Bytes));
+        const auto found = Hxv4ByFileHash.find(fileKey);
+        if (found != Hxv4ByFileHash.end())
+        {
+            index = found->second.Index;
             return true;
         }
     }

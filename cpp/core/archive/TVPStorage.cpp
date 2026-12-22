@@ -688,18 +688,6 @@ ttstr Hxv4LogicalName(const ttstr& domainAndPath)
     return ttstr(s);
 }
 
-struct tHxv4ArcHolder
-{
-    tTVPArchive* Arc = nullptr;
-    ~tHxv4ArcHolder()
-    {
-        if (Arc)
-            Arc->Release();
-    }
-    tHxv4ArcHolder(const tHxv4ArcHolder&) = delete;
-    tHxv4ArcHolder& operator=(const tHxv4ArcHolder&) = delete;
-};
-
 std::string Hxv4AsciiLower(std::string value)
 {
     for (char& ch : value)
@@ -746,20 +734,60 @@ void Hxv4CollectXp3Names(std::vector<std::string>& out)
     });
 }
 
-bool Hxv4ExistsInProjectArchives(const ttstr& logical)
+// KAG probes many graphic name variants (extensions, _m mask, _p province)
+// and each probe asks the arc:// media for existence. Re-listing the project
+// directory, re-validating every archive via the local-file media (which walks
+// each path component with readdir) and re-attempting non-archive *.xp3 files
+// on every probe is very expensive, so resolve the archive handles once per
+// project directory and keep them alive for the process lifetime.
+std::mutex Hxv4ProjectArchivesMutex;
+std::string Hxv4ProjectArchivesDir;
+bool Hxv4ProjectArchivesReady = false;
+std::vector<tTVPArchive*> Hxv4ProjectArchives;
+
+std::vector<tTVPArchive*> Hxv4GetProjectArchives()
 {
+    const std::string dir = Hxv4NativeDirWithSlash();
+    if (dir.empty())
+        return {};
+    std::lock_guard<std::mutex> lock(Hxv4ProjectArchivesMutex);
+    if (Hxv4ProjectArchivesReady && Hxv4ProjectArchivesDir == dir)
+        return Hxv4ProjectArchives;
+    // Switching projects is not expected; keep previously resolved archives
+    // alive (they may still be referenced by open streams) and rebuild.
+    Hxv4ProjectArchivesDir = dir;
+    Hxv4ProjectArchivesReady = true;
+    Hxv4ProjectArchives.clear();
     std::vector<std::string> xp3s;
     Hxv4CollectXp3Names(xp3s);
-    if (xp3s.empty())
-        return false;
-    const std::string dir = Hxv4NativeDirWithSlash();
     for (const std::string& xp3 : xp3s)
     {
         const ttstr arcExpr = ttstr(TJS_N("file://")) + ttstr(dir + xp3);
         try
         {
-            tHxv4ArcHolder arc{TVPArchiveCache.Get(TVPNormalizeStorageName(arcExpr))};
-            if (arc.Arc->IsExistent(logical))
+            tTVPArchive* arc = TVPArchiveCache.Get(TVPNormalizeStorageName(arcExpr));
+            if (arc)
+            {
+                arc->AddRef();
+                Hxv4ProjectArchives.push_back(arc);
+            }
+        }
+        catch (...)
+        {
+            // Ignore non-archive *.xp3 payloads (e.g. a PE patch module) once.
+        }
+    }
+    return Hxv4ProjectArchives;
+}
+
+bool Hxv4ExistsInProjectArchives(const ttstr& logical)
+{
+    const std::vector<tTVPArchive*> archives = Hxv4GetProjectArchives();
+    for (tTVPArchive* arc : archives)
+    {
+        try
+        {
+            if (arc->IsExistent(logical))
                 return true;
         }
         catch (...)
@@ -771,20 +799,14 @@ bool Hxv4ExistsInProjectArchives(const ttstr& logical)
 
 tTJSBinaryStream* Hxv4OpenInProjectArchives(const ttstr& logical)
 {
-    std::vector<std::string> xp3s;
-    Hxv4CollectXp3Names(xp3s);
-    if (xp3s.empty())
-        return nullptr;
-    const std::string dir = Hxv4NativeDirWithSlash();
-    for (const std::string& xp3 : xp3s)
+    const std::vector<tTVPArchive*> archives = Hxv4GetProjectArchives();
+    for (tTVPArchive* arc : archives)
     {
-        const ttstr arcExpr = ttstr(TJS_N("file://")) + ttstr(dir + xp3);
         try
         {
-            tHxv4ArcHolder arc{TVPArchiveCache.Get(TVPNormalizeStorageName(arcExpr))};
-            if (arc.Arc->IsExistent(logical))
+            if (arc->IsExistent(logical))
             {
-                tTJSBinaryStream* stream = arc.Arc->CreateStream(logical);
+                tTJSBinaryStream* stream = arc->CreateStream(logical);
                 if (stream)
                     return stream;
             }

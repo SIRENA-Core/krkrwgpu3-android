@@ -19,6 +19,7 @@
 #include "TVPDebug.h"
 #include "TVPStorage.h"
 #include "TVPSystem.h"
+#include "TVPCompositor.h"
 #include "tvpinputdefs.h"
 
 #import <Cocoa/Cocoa.h>
@@ -1390,6 +1391,16 @@ void RunAutomation()
 {
     (void)notification;
     KrSyncWindowSize(false);
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification*)notification
+{
+    (void)notification;
+    if (g_window && ([g_window occlusionState] & NSWindowOcclusionStateVisible))
+    {
+        krkrsdl3::TVPRequestPresent();
+        KrPostWakeEvent();
+    }
 }
 
 - (void)windowDidChangeScreen:(NSNotification*)notification

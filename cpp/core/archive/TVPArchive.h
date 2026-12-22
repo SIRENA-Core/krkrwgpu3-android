@@ -81,8 +81,8 @@ protected:
         return false;
     }
 
-private:
-    bool ResolveIndex(const ttstr& name, tjs_uint& index);
+protected:
+    virtual bool ResolveIndex(const ttstr& name, tjs_uint& index);
 
 public:
     tTJSBinaryStream* CreateStream(const ttstr& name);

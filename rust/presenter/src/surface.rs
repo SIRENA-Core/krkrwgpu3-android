@@ -515,6 +515,10 @@ pub unsafe extern "C" fn krwg_present_layers(
     let frame = match s.surface.get_current_texture() {
         CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
         CurrentSurfaceTexture::Timeout => return 0,
+        // Occluded is a normal transient state (fullscreen/minimize/covered
+        // window). Signal it separately so hosts skip the frame without
+        // counting a failed present or treating the surface as gone.
+        CurrentSurfaceTexture::Occluded => return -3,
         CurrentSurfaceTexture::Outdated => {
             s.surface.configure(&p.device, &s.config);
             return 0;

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 
 struct KrCxdecScheme;
 struct KrCxdecFilter;
@@ -125,6 +126,36 @@ public:
         }
     };
 
+    // Hxv4 bare-filename fallback index. A linear scan over Hxv4Lookup for
+    // every failed bare-name probe is far too slow once KAG starts probing
+    // extension/mask variants, so keep FileHash -> best entry in O(1).
+    struct tHxv4FileKey
+    {
+        tjs_uint8 Bytes[32];
+        bool operator==(const tHxv4FileKey& rhs) const
+        {
+            return std::memcmp(Bytes, rhs.Bytes, sizeof(Bytes)) == 0;
+        }
+    };
+    struct tHxv4FileKeyHash
+    {
+        size_t operator()(const tHxv4FileKey& key) const
+        {
+            uint64_t h = 1469598103934665603ULL;
+            for (size_t i = 0; i < sizeof(key.Bytes); ++i)
+            {
+                h ^= key.Bytes[i];
+                h *= 1099511628211ULL;
+            }
+            return static_cast<size_t>(h);
+        }
+    };
+    struct tHxv4FileBucket
+    {
+        tjs_uint Index;
+        tjs_uint8 PathHash[8];
+    };
+
     tjs_int Count = 0;
 
     std::vector<tArchiveItem> ItemVector;
@@ -133,6 +164,7 @@ public:
     // Hxv4 (hard cxdec) scheme and logical-name lookup.
     KrCxdecScheme* Hxv4Scheme = nullptr;
     std::map<tHxv4LookupKey, tjs_uint> Hxv4Lookup;
+    std::unordered_map<tHxv4FileKey, tHxv4FileBucket, tHxv4FileKeyHash> Hxv4ByFileHash;
     std::vector<Cxdec::HxRecord> Hxv4Pending;
     std::mutex Hxv4Mutex;
     bool HasHxv4 = false;
@@ -140,6 +172,7 @@ public:
 
 protected:
     bool ResolveExtraIndex(const ttstr& name, tjs_uint& index) override;
+    bool ResolveIndex(const ttstr& name, tjs_uint& index) override;
 
 private:
     void HandleHxv4Chunk(tTJSBinaryStream* st,

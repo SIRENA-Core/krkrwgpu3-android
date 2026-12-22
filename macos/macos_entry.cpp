@@ -512,6 +512,14 @@ krkrsdl3::EngineResult krkrsdl3::TickEngine()
             SchedReportNoWindow();
             return krkrsdl3::EngineResult::Continue; // No game window yet.
         }
+        if (result == -3)
+        {
+            // Window is temporarily occluded (fullscreen transition, covered or
+            // hidden). Treat this scheduling slot as consumed without counting
+            // a failed present; the next request/keep-alive presents once visible.
+            SchedReportPresented(id);
+            return krkrsdl3::EngineResult::Continue;
+        }
         if (result < 0)
             return FailOutput("wgpu submit");
         if (!result)
