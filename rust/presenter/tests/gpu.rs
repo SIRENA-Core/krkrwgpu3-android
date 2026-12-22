@@ -948,3 +948,110 @@ fn layer_op_top_down_all_modes_and_subrects() {
         fill_color: [0.0; 4],
     }));
 }
+
+fn test_renderer() -> (Device, Queue, Renderer) {
+    let instance = Instance::new(InstanceDescriptor {
+        backends: Backends::METAL | Backends::VULKAN,
+        ..InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
+    let renderer = Renderer::new(&device, &queue);
+    (device, queue, renderer)
+}
+
+#[test]
+fn validation_failure_preserves_retired_resources_for_pending_frame() {
+    let (_device, _queue, mut r) = test_renderer();
+    let dst = r.create_target(4, 4);
+    let src = r.create_target(4, 4);
+    // Targets are 4x4; upload 4x4 top-down pixels (pitch is 16 bytes).
+    let mut px = vec![0u8; 4 * 4 * 4];
+    for i in 0..16 {
+        px[i * 4..i * 4 + 4].copy_from_slice(&[255, 0, 0, 255]);
+    }
+    assert!(r.upload_target_rect(src, 0, 0, 4, 4, 16, &px));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: 0,
+        dst_rect: [0, 0, 4, 4],
+        src_rect: [0, 0, 4, 4],
+        mode: 0,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+    }));
+    // Queue references src; destroy moves it to the retired set until flushed.
+    r.destroy_resource(src);
+    // Validation failure before taking the pending frame must not release retired.
+    assert!(r.capture_layers(4, 4, &[]).is_none());
+    let mut out = vec![0u8; 4 * 4 * 4];
+    assert!(r.read_target_top_down(dst, &mut out, 16));
+    assert_eq!(&out[0..4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn snapshot_retention_is_bounded_and_releaseable() {
+    let (_device, _queue, mut r) = test_renderer();
+    // 2048x2120 * 4 = ~17.4 MiB > 16 MiB retention cap: released after flush.
+    let dst = r.create_target(2048, 2120);
+    let src = r.create_target(1, 1);
+    let px = [255u8, 255, 255, 255];
+    assert!(r.upload_target_rect(src, 0, 0, 1, 1, 4, &px));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: 0,
+        dst_rect: [0, 0, 2048, 2120],
+        src_rect: [0, 0, 1, 1],
+        mode: 20,
+        flags: 0,
+        opacity: 0.5,
+        fill_color: [0.0; 4],
+    }));
+    assert!(r.flush_and_poll().is_ok());
+    assert_eq!(r.cached_snapshot_bytes(), 0);
+
+    // A small snapshot is reusable, and explicit trim releases it on compact.
+    let small = r.create_target(64, 64);
+    let small_src = r.create_target(4, 4);
+    let spx = [255u8, 0, 0, 255].repeat(16);
+    assert!(r.upload_target_rect(small_src, 0, 0, 4, 4, 16, &spx));
+    assert!(r.layer_op(&LayerOp {
+        dst: small,
+        src: small_src,
+        src2: 0,
+        dst_rect: [0, 0, 64, 64],
+        src_rect: [0, 0, 4, 4],
+        mode: 20,
+        flags: 0,
+        opacity: 0.5,
+        fill_color: [0.0; 4],
+    }));
+    let mut small_out = vec![0u8; 64 * 64 * 4];
+    assert!(r.read_target_top_down(small, &mut small_out, 64 * 4));
+    assert!(r.cached_snapshot_bytes() > 0);
+    r.release_snapshots();
+    assert_eq!(r.cached_snapshot_bytes(), 0);
+}
+
+#[test]
+fn oversized_snapshot_layer_op_is_rejected_for_cpu_fallback() {
+    let (_device, _queue, mut r) = test_renderer();
+    // 4096x3200 * 4 = ~50 MiB > 48 MiB single snapshot cap.
+    let dst = r.create_target(4096, 3200);
+    let src = r.create_target(1, 1);
+    assert!(!r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: 0,
+        dst_rect: [0, 0, 4096, 3200],
+        src_rect: [0, 0, 1, 1],
+        mode: 20,
+        flags: 0,
+        opacity: 0.5,
+        fill_color: [0.0; 4],
+    }));
+}

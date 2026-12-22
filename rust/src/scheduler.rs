@@ -14,6 +14,8 @@ pub const RETRY_WAIT_DELAY_MS: u32 = 8;
 pub const BACKGROUND_WAIT_MS: u32 = 8;
 pub const SIZE_INVALID_WAIT_MS: u32 = 16;
 pub const PRESENT_SKIP_WAIT_MS: u32 = 1;
+pub const OCCLUDED_WAIT_MS: u32 = 16;
+pub const OCCLUDED_RETRY_MS: u32 = 200;
 pub const MAX_PRESENT_FAILURES: u32 = 9;
 pub const MAX_WAIT_MS: u32 = 16;
 pub const MAX_QUEUE_DELAY_NS: u64 = 60_000_000_000;
@@ -62,6 +64,7 @@ pub enum Reason {
     FirstPresent = 12,
     NoWindow = 13,
     Fatal = 14,
+    Occluded = 15,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +137,7 @@ pub struct Scheduler {
     last_reason: Reason,
     next_deadline_ns: u64,
     last_wait_ms: u32,
+    occluded_until_ns: Option<u64>,
     background: bool,
     fatal: bool,
     stopped: bool,
@@ -158,6 +162,7 @@ impl Scheduler {
             last_reason: Reason::None,
             next_deadline_ns: 0,
             last_wait_ms: 0,
+            occluded_until_ns: None,
             background: false,
             fatal: false,
             stopped: false,
@@ -285,6 +290,39 @@ impl Scheduler {
         requested: bool,
         surface_ready: bool,
     ) -> PresentPlan {
+        // While the surface is occluded, skip rendering with a short bounded
+        // wait instead of re-presenting every tick at 0 ms. An explicit present
+        // request must not bypass this: an animating scene requests presents
+        // every tick, which would otherwise spin at full speed while covered.
+        // After the bounded window a single visibility probe resumes.
+        if let Some(until) = self.occluded_until_ns {
+            if now_ns < until {
+                self.last_reason = Reason::Occluded;
+                self.last_wait_ms = OCCLUDED_WAIT_MS;
+                self.next_deadline_ns = until;
+                return PresentPlan {
+                    present: false,
+                    wait_ms: OCCLUDED_WAIT_MS,
+                    reason: Reason::Occluded,
+                    next_deadline_ns: until,
+                };
+            }
+            self.occluded_until_ns = None;
+            let reason = if requested {
+                Reason::RequestedPresent
+            } else {
+                Reason::KeepAlivePresent
+            };
+            self.last_reason = reason;
+            self.last_wait_ms = 0;
+            self.next_deadline_ns = now_ns;
+            return PresentPlan {
+                present: true,
+                wait_ms: 0,
+                reason,
+                next_deadline_ns: now_ns,
+            };
+        }
         let first = self.last_present_ns.is_none();
         let keep_alive_due = match self.last_present_ns {
             None => true,
@@ -322,6 +360,18 @@ impl Scheduler {
         }
     }
 
+    /// Record that the surface could not be presented because it is occluded.
+    /// This is neither a successful present nor a failed present; rendering is
+    /// skipped for a bounded window and then probed again.
+    pub fn report_occluded(&mut self, now_ns: u64, generation: u64) {
+        let until = now_ns.saturating_add(u64::from(OCCLUDED_RETRY_MS) * MS_NS);
+        self.occluded_until_ns = Some(until);
+        self.last_generation = generation;
+        self.last_reason = Reason::Occluded;
+        self.last_wait_ms = OCCLUDED_WAIT_MS;
+        self.next_deadline_ns = until;
+    }
+
     /// Reset retry accounting when the output generation changes. Returns
     /// whether the generation differed from the last recorded one.
     pub fn note_generation(&mut self, generation: u64, _now_ns: u64) -> bool {
@@ -332,6 +382,7 @@ impl Scheduler {
         self.failed_presents = 0;
         self.retry_at_ns = None;
         self.retry_reason = RetryReason::None;
+        self.occluded_until_ns = None;
         true
     }
 
@@ -345,6 +396,7 @@ impl Scheduler {
         self.last_present_ns = Some(now_ns);
         self.last_generation = generation;
         self.present_count = self.present_count.saturating_add(1);
+        self.occluded_until_ns = None;
         self.next_deadline_ns = now_ns.saturating_add(PRESENT_INTERVAL_NS);
         self.last_wait_ms = 0;
         recovered
@@ -380,6 +432,7 @@ impl Scheduler {
     /// Record a present that had no drawable window yet. This is distinct
     /// from a submission failure and does not advance retry accounting.
     pub fn report_no_window(&mut self, now_ns: u64) {
+        self.occluded_until_ns = None;
         self.last_reason = Reason::NoWindow;
         self.last_wait_ms = 0;
         self.next_deadline_ns = now_ns;
@@ -656,6 +709,69 @@ mod tests {
         assert_eq!(s.report_presented(t + 30_000_000, 4), 0);
         assert_eq!(s.stats().presents, 2);
         assert_eq!(s.stats().next_deadline_ns, t + 30_000_000 + PRESENT_INTERVAL_NS);
+    }
+
+    #[test]
+    fn occluded_present_skips_with_bounded_wait_and_probes_again() {
+        let mut s = Scheduler::new();
+        let t = 1_000_000_000u64;
+        let p = s.plan_present(t, false, true);
+        assert!(p.present);
+        assert_eq!(s.report_presented(t, 7), 0);
+        let presents_before = s.stats().presents;
+
+        // Occluded is neither presented nor failed.
+        let occluded_at = t + 10 * MS_NS;
+        s.report_occluded(occluded_at, 7);
+        let data = s.stats();
+        assert_eq!(data.presents, presents_before);
+        assert_eq!(data.failed_presents, 0);
+        assert_eq!(data.last_reason, Reason::Occluded as u32);
+        assert_eq!(data.pending_wait_ms, OCCLUDED_WAIT_MS);
+        assert_eq!(data.last_present_ns, t);
+
+        // While occluded, rendering is skipped with a bounded wait instead of
+        // re-presenting every tick at 0 ms.
+        let p = s.plan_present(occluded_at + 20 * MS_NS, false, true);
+        assert!(!p.present);
+        assert_eq!(p.reason, Reason::Occluded);
+        assert_eq!(p.wait_ms, OCCLUDED_WAIT_MS);
+        assert_eq!(
+            p.next_deadline_ns,
+            occluded_at + u64::from(OCCLUDED_RETRY_MS) * MS_NS
+        );
+        assert_eq!(s.next_wait_ms(), OCCLUDED_WAIT_MS);
+
+        // After the bounded skip window, probe presentation resumes once.
+        let probe_at = occluded_at + u64::from(OCCLUDED_RETRY_MS) * MS_NS;
+        let p = s.plan_present(probe_at, false, true);
+        assert!(p.present);
+        assert_eq!(p.wait_ms, 0);
+        assert_eq!(p.reason, Reason::KeepAlivePresent);
+
+        // An explicit present request (e.g. animating scene) must also stay
+        // throttled while occluded; it must not spin rendering every tick.
+        s.report_occluded(probe_at, 7);
+        let p = s.plan_present(probe_at + MS_NS, true, true);
+        assert!(!p.present);
+        assert_eq!(p.reason, Reason::Occluded);
+        assert_eq!(p.wait_ms, OCCLUDED_WAIT_MS);
+        let after_probe = probe_at + u64::from(OCCLUDED_RETRY_MS) * MS_NS + MS_NS;
+        let p = s.plan_present(after_probe, true, true);
+        assert!(p.present);
+        assert_eq!(p.reason, Reason::RequestedPresent);
+
+        // A successful present or generation change clears occlusion state.
+        s.report_occluded(after_probe + 2 * MS_NS, 7);
+        assert_eq!(s.report_presented(after_probe + 3 * MS_NS, 7), 0);
+        let p = s.plan_present(after_probe + 4 * MS_NS, false, true);
+        assert_eq!(p.reason, Reason::KeepAliveSkip);
+
+        s.report_occluded(after_probe + 5 * MS_NS, 7);
+        assert!(s.note_generation(8, after_probe + 6 * MS_NS));
+        let p = s.plan_present(after_probe + 7 * MS_NS, false, false);
+        assert!(p.present);
+        assert_eq!(p.reason, Reason::RequestedPresent);
     }
 
     #[test]

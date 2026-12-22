@@ -20,6 +20,7 @@
 #include "WeightFunctor.h"
 #include "PlatformThread.h"
 #include "LayerBitmap.h"
+#include "TVPMsg.h"
 
 #include "aligned_allocator.h"
 #include "ResampleImageInternal.h"
@@ -469,7 +470,14 @@ public:
         const int len = paramy_.length_[y];
         const int bottom = top + len;
         const float* weighty = wstarty;
-        const tjs_uint32* srctop = (const tjs_uint32*)src->GetScanLine(top) + srcrect.left;
+        const tjs_uint32* srcline = (const tjs_uint32*)src->GetScanLine(top);
+        if (!srcline)
+        {
+            for (int x = 0; x < srcwidth; x++)
+                *dstbits++ = 0;
+            return;
+        }
+        const tjs_uint32* srctop = srcline + srcrect.left;
         tjs_int stride = src->GetPitchBytes() / (int)sizeof(tjs_uint32);
         for (int x = 0; x < srcwidth; x++)
         {
@@ -579,8 +587,10 @@ public:
         }
         tjs_uint32* workbits = &work[0];
         tjs_int dststride = dest->GetPitchBytes() / (int)sizeof(tjs_uint32);
-        tjs_uint32* dstbits =
-            (tjs_uint32*)dest->GetScanLineForWrite(clip.dst_top_) + clip.dst_left_;
+        const void* dstline = dest->GetScanLineForWrite(clip.dst_top_);
+        if (!dstline)
+            TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
+        tjs_uint32* dstbits = (tjs_uint32*)dstline + clip.dst_left_;
         if (blendfunc == NULL)
         {
             for (int y = clip.offsety_; y < clip.height_; y++)
@@ -782,8 +792,10 @@ void ResamplerFunc(void* p)
     const float* wstarty = param->wstarty_;
     tjs_uint32* workbits = &work[0];
     tjs_int dststride = dest->GetPitchBytes() / (int)sizeof(tjs_uint32);
-    tjs_uint32* dstbits = (tjs_uint32*)dest->GetScanLineForWrite(param->start_ + destrect.top) +
-                          param->clip_->dst_left_;
+    const void* dstline = dest->GetScanLineForWrite(param->start_ + destrect.top);
+    if (!dstline)
+        return;
+    tjs_uint32* dstbits = (tjs_uint32*)dstline + param->clip_->dst_left_;
     if (param->blendfunc_ == NULL)
     {
         for (int y = param->start_; y < param->end_; y++)
@@ -882,6 +894,10 @@ void TVPResampleImage(const tTVPRect& cliprect,
     clip.setClipping(cliprect, destrect);
     if (clip.getDestWidth() <= 0 || clip.getDestHeight() <= 0)
         return;
+    if (!src || !dest)
+        return;
+    if (!src->GetScanLine(srcrect.top) || !dest->GetScanLineForWrite(clip.dst_top_))
+        TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
 
     // ブレンド処理関数を登録
     tTVPImageCopyFuncBase* func = NULL;

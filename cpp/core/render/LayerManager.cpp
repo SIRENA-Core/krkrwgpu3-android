@@ -165,16 +165,11 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect& destrect,
 
 tTVPBaseTexture* tTVPLayerManager::GetOrCreateDrawBuffer()
 {
-    if (!DrawBuffer)
-    {
-        tjs_int w, h;
-        if (!GetPrimaryLayerSize(w, h))
-            return nullptr;
-        DrawBuffer = new tTVPDestTexture(w, h);
-        DrawBuffer->Fill(tTVPRect(0, 0, w, h), 0xFF000000);
-        static_cast<tTVPDestTexture*>(DrawBuffer)->SetHoldAlpha(HoldAlpha);
-        ForceFullDrawBufferUpload(dburResize);
-    }
+    tjs_int w, h;
+    if (GetPrimaryLayerSize(w, h))
+        EnsureDrawBufferSize(w, h);
+    else if (!DrawBuffer)
+        return nullptr;
     return DrawBuffer;
 }
 

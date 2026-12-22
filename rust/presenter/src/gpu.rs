@@ -5,7 +5,6 @@ use std::num::NonZeroU64;
 use wgpu::*;
 
 const MAX_DRAWS: usize = 8192;
-const MAX_LAYER_OPS: usize = 16384;
 const MAX_COMMANDS: usize = 16384;
 const MAX_BATCH_LAYER_OPS: usize = 256;
 const MAX_BATCH_COPIES: usize = 32;
@@ -16,6 +15,13 @@ const MAX_FRAME_VERTICES: usize = 1 << 22;
 const MAX_FRAME_INDICES: usize = 1 << 23;
 const MAX_RESOURCES: usize = 8192;
 const MAX_DIM: u32 = 8192;
+// Snapshots are scratch copies of a target/self-aliased source rect. Bound a
+// single temporary snapshot so a huge layer op cannot request hundreds of MiB
+// of GPU memory; callers fall back to the CPU path when this limit is exceeded.
+const MAX_SNAPSHOT_BYTES: u64 = 48 * 1024 * 1024;
+// Do not keep oversized scratch textures allocated between frames; release
+// them after each flush and let the next frame recreate only what it needs.
+const MAX_RETAINED_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const UNIFORM_SIZE: u64 = 64;
 const LAYER_OP_UNIFORM_SIZE: u64 = 112;
 const UNIFORM_STRIDE: u64 = 256;
@@ -860,6 +866,48 @@ impl Renderer {
             .retain(|(src, src2, _), _| *src != id && *src2 != id);
     }
 
+    fn snapshot_bytes(image: &Option<Image>) -> u64 {
+        image.as_ref().map_or(0, |image| {
+            u64::from(image.texture.width())
+                * u64::from(image.texture.height())
+                * 4
+        })
+    }
+
+    /// Total size of the retained scratch snapshot textures, in bytes.
+    pub fn cached_snapshot_bytes(&self) -> u64 {
+        Self::snapshot_bytes(&self.layer_snapshot)
+            + Self::snapshot_bytes(&self.layer_op_dst_snapshot)
+            + Self::snapshot_bytes(&self.layer_op_src_snapshot)
+    }
+
+    /// Drop all scratch snapshot textures and any bind groups that reference them.
+    pub fn release_snapshots(&mut self) {
+        if self.layer_snapshot.take().is_some() {
+            self.bind_cache.clear();
+        }
+        let had_layer_snapshot = self.layer_op_dst_snapshot.take().is_some()
+            | self.layer_op_src_snapshot.take().is_some();
+        if had_layer_snapshot {
+            self.layer_op_bind_cache.clear();
+        }
+    }
+
+    fn trim_large_snapshots(&mut self) {
+        if Self::snapshot_bytes(&self.layer_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
+            self.layer_snapshot = None;
+            self.bind_cache.clear();
+        }
+        if Self::snapshot_bytes(&self.layer_op_dst_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
+            self.layer_op_dst_snapshot = None;
+            self.layer_op_bind_cache.clear();
+        }
+        if Self::snapshot_bytes(&self.layer_op_src_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
+            self.layer_op_src_snapshot = None;
+            self.layer_op_bind_cache.clear();
+        }
+    }
+
     fn flush_frame(&mut self) -> Result<(), &'static str> {
         if self.frame.cmds.is_empty() {
             let had_retired = !self.retired.is_empty();
@@ -867,6 +915,7 @@ impl Renderer {
             if had_retired {
                 let _ = self.device.poll(PollType::Poll);
             }
+            self.trim_large_snapshots();
             return Ok(());
         }
         let frame = std::mem::take(&mut self.frame);
@@ -881,6 +930,7 @@ impl Renderer {
             Err(e) => Err(e),
         };
         self.release_retired();
+        self.trim_large_snapshots();
         let _ = self.device.poll(PollType::Poll);
         submit_res
     }
@@ -889,6 +939,7 @@ impl Renderer {
         if !self.frame.cmds.is_empty() || !self.retired.is_empty() {
             return self.flush_frame();
         }
+        self.trim_large_snapshots();
         let _ = self.device.poll(PollType::Poll);
         Ok(())
     }
@@ -1196,6 +1247,11 @@ impl Renderer {
         }
         let target_w = target.width as f32;
         let target_h = target.height as f32;
+        if needs_snap
+            && u64::from(target.width) * u64::from(target.height) * 4 > MAX_SNAPSHOT_BYTES
+        {
+            return false;
+        }
         let vertex_offset = (self.frame.vertices.len() / 4) as u32;
         let index_offset = self.frame.indices.len() as u32;
         self.frame.vertices.extend_from_slice(draw.vertices);
@@ -1345,10 +1401,20 @@ impl Renderer {
         }
         let self_alias_src = needs_src && op.src == op.dst;
         let self_alias_src2 = needs_src2 && op.src2 == op.dst;
+        if needs_dst_snapshot
+            && u64::from(op.dst_rect[2]) * u64::from(op.dst_rect[3]) * 4 > MAX_SNAPSHOT_BYTES
+        {
+            return false;
+        }
+        if (self_alias_src || self_alias_src2)
+            && u64::from(op.src_rect[2]) * u64::from(op.src_rect[3]) * 4 > MAX_SNAPSHOT_BYTES
+        {
+            return false;
+        }
         let copy_increment = usize::from(needs_dst_snapshot)
             + usize::from(self_alias_src || self_alias_src2);
         if self.frame.cmds.len() >= MAX_COMMANDS
-            || self.frame.layer_ops.len() >= MAX_BATCH_LAYER_OPS.min(MAX_LAYER_OPS)
+            || self.frame.layer_ops.len() >= MAX_BATCH_LAYER_OPS
             || (copy_increment > 0 && self.frame.copy_ops + copy_increment > MAX_BATCH_COPIES)
         {
             if self.flush_frame().is_err() {
@@ -1538,6 +1604,9 @@ impl Renderer {
                     .layer_snapshot
                     .as_ref()
                     .map_or(h, |s| s.texture.height().max(h));
+                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
+                    return Err("snapshot too large");
+                }
                 self.layer_snapshot = Some(create_image(
                     &self.device,
                     &self.texture_layout,
@@ -1639,6 +1708,9 @@ impl Renderer {
                     .layer_op_dst_snapshot
                     .as_ref()
                     .map_or(dst_sh, |s| s.texture.height().max(dst_sh));
+                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
+                    return Err("snapshot too large");
+                }
                 self.layer_op_dst_snapshot = Some(create_image(
                     &self.device,
                     &self.texture_layout,
@@ -1670,6 +1742,9 @@ impl Renderer {
                     .layer_op_src_snapshot
                     .as_ref()
                     .map_or(src_sh, |s| s.texture.height().max(src_sh));
+                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
+                    return Err("snapshot too large");
+                }
                 self.layer_op_src_snapshot = Some(create_image(
                     &self.device,
                     &self.texture_layout,
@@ -2088,6 +2163,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if self.record_frame(&mut encoder, frame).is_err() {
             self.release_retired();
+            self.trim_large_snapshots();
             return false;
         }
         encoder.copy_texture_to_buffer(
@@ -2109,48 +2185,51 @@ impl Renderer {
         let submitted = self.queue.submit([encoder.finish()]);
         // The queue owns submitted references, even when mapping later fails.
         self.release_retired();
+        self.trim_large_snapshots();
         let Some(index) = submitted else {
             return false;
         };
-        let slice = buffer.slice(0..size);
+        let slice = buffer.slice(..size);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        if self
+        let polled = self
             .device
             .poll(PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(std::time::Duration::from_secs(5)),
             })
-            .is_err()
-        {
-            self.readback_buf = None;
-            return false;
-        }
-        if rx.try_recv().map_or(true, |r| r.is_err()) {
-            self.readback_buf = None;
-            return false;
-        }
-        {
-            let Ok(mapped) = slice.get_mapped_range() else {
-                self.readback_buf = None;
-                return false;
-            };
-            for y in 0..height as usize {
-                let src_row = if flip_y {
-                    height as usize - 1 - y
-                } else {
-                    y
-                };
-                let src = src_row * aligned as usize;
-                let dst_offset = y * pitch as usize;
-                dst[dst_offset..dst_offset + width as usize * 4]
-                    .copy_from_slice(&mapped[src..src + width as usize * 4]);
+            .is_ok();
+        let mapped_ok = polled
+            && matches!(
+                rx.recv_timeout(std::time::Duration::from_secs(1)),
+                Ok(Ok(()))
+            );
+        let mut ok = false;
+        if mapped_ok {
+            if let Ok(mapped) = slice.get_mapped_range() {
+                for y in 0..height as usize {
+                    let src_row = if flip_y {
+                        height as usize - 1 - y
+                    } else {
+                        y
+                    };
+                    let src = src_row * aligned as usize;
+                    let dst_offset = y * pitch as usize;
+                    dst[dst_offset..dst_offset + width as usize * 4]
+                        .copy_from_slice(&mapped[src..src + width as usize * 4]);
+                }
+                ok = true;
             }
         }
         buffer.unmap();
-        true
+        if !ok {
+            // Never reuse a buffer whose map state is uncertain.
+            self.readback_buf = None;
+            let _ = self.device.poll(PollType::Poll);
+        }
+        ok
     }
 
     pub fn capture_layers(
@@ -2212,33 +2291,33 @@ impl Renderer {
         slice.map_async(MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        if self
+        let polled = self
             .device
             .poll(PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(std::time::Duration::from_secs(5)),
             })
-            .is_err()
-        {
-            return None;
-        }
-        if rx.try_recv().map_or(true, |r| r.is_err()) {
-            return None;
-        }
-        let mut out = vec![0u8; width as usize * height as usize * 4];
-        {
-            let Ok(mapped) = slice.get_mapped_range() else {
-                return None;
-            };
-            for y in 0..height as usize {
-                let src = y * aligned as usize;
-                let dst = y * width as usize * 4;
-                out[dst..dst + width as usize * 4]
-                    .copy_from_slice(&mapped[src..src + width as usize * 4]);
+            .is_ok();
+        let mapped_ok = polled
+            && matches!(
+                rx.recv_timeout(std::time::Duration::from_secs(1)),
+                Ok(Ok(()))
+            );
+        let mut out = None;
+        if mapped_ok {
+            if let Ok(mapped) = slice.get_mapped_range() {
+                let mut bytes = vec![0u8; width as usize * height as usize * 4];
+                for y in 0..height as usize {
+                    let src = y * aligned as usize;
+                    let dst = y * width as usize * 4;
+                    bytes[dst..dst + width as usize * 4]
+                        .copy_from_slice(&mapped[src..src + width as usize * 4]);
+                }
+                out = Some(bytes);
             }
         }
         buffer.unmap();
-        Some(out)
+        out
     }
 
     pub fn draw_layers(
@@ -2247,8 +2326,9 @@ impl Renderer {
         target: &TextureView,
         layers: &[LayerRef],
     ) -> Result<(), &'static str> {
+        // Validation failures must not drop resources retired by the pending
+        // frame: its queued commands still reference them until it is flushed.
         if layers.is_empty() || layers.len() > crate::LIMIT {
-            self.release_retired();
             return Err("invalid layers");
         }
         for layer in layers {
@@ -2257,7 +2337,6 @@ impl Renderer {
                 || layer.rect[3] <= 0.0
                 || !self.resources.contains_key(&layer.resource)
             {
-                self.release_retired();
                 return Err("invalid layer");
             }
         }
@@ -2299,6 +2378,7 @@ impl Renderer {
             Ok(())
         })();
         self.release_retired();
+        self.trim_large_snapshots();
         result
     }
 }

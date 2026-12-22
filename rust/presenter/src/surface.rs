@@ -234,6 +234,19 @@ pub unsafe extern "C" fn krwg_presenter_destroy(ptr: *mut Presenter) {
     }
 }
 
+// Release scratch snapshot textures and poll completed GPU work. Hosts call
+// this on memory-pressure/compact events so scratch VRAM is not retained when
+// the application is backgrounded or the system asks for memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_presenter_trim_caches(ptr: *mut Presenter) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    p.renderer.release_snapshots();
+    let _ = p.device.poll(PollType::Poll);
+    true
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_surface_open(
     ptr: *mut Presenter,
@@ -605,11 +618,22 @@ pub unsafe extern "C" fn krwg_present_layers(
             let _ = p.renderer.flush_and_poll();
             return -3;
         }
-        CurrentSurfaceTexture::Outdated => {
+        CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+            // Surface must be reconfigured (size/format change or lost swapchain).
+            // Capture validation failures so a persistently broken configuration
+            // reports an error instead of looping forever on -4.
             let scope = p.device.push_error_scope(ErrorFilter::Validation);
             s.surface.configure(&p.device, &s.config);
-            let _ = pollster::block_on(scope.pop());
+            let configure_error = block_on(scope.pop());
             let _ = p.renderer.flush_and_poll();
+            if let Some(error) = configure_error {
+                set_last_error(format!(
+                    "surface reconfigure failed: {}",
+                    summarize_wgpu_error(&error)
+                ));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
             return -4;
         }
         _ => return -1,

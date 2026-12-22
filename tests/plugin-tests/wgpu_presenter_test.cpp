@@ -32,6 +32,7 @@ struct HeadlessWgpuScope
     ~HeadlessWgpuScope()
     {
         krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+        krkrwgpu3::wg::SetFailNextTextureUploadForTest(0);
         TVPSetRenderManager(nullptr);
         krkrwgpu3::TVPShutdownRenderBackend();
         krkrwgpu3::wg::Close();
@@ -125,6 +126,8 @@ TEST_CASE("TVPActivateWgpuRenderManager requires explicit -wgpulayer=yes", "[wgp
 {
     HeadlessWgpuScope scope;
     TVPSetRenderManager(nullptr);
+    tTJSVariant prevValue;
+    const bool hadPrev = TVPGetCommandLine(TJS_N("-wgpulayer"), &prevValue);
 
     TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(TJS_N("")));
     TVPActivateWgpuRenderManager();
@@ -134,10 +137,26 @@ TEST_CASE("TVPActivateWgpuRenderManager requires explicit -wgpulayer=yes", "[wgp
     TVPActivateWgpuRenderManager();
     REQUIRE(TVPIsSoftwareRenderManager());
 
+    TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(TJS_N("on")));
+    TVPSetRenderManager(nullptr);
+    TVPActivateWgpuRenderManager();
+    REQUIRE_FALSE(TVPIsSoftwareRenderManager());
+
+    TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(TJS_N("1")));
+    TVPSetRenderManager(nullptr);
+    TVPActivateWgpuRenderManager();
+    REQUIRE_FALSE(TVPIsSoftwareRenderManager());
+
     TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(TJS_N("yes")));
+    TVPSetRenderManager(nullptr);
     TVPActivateWgpuRenderManager();
     REQUIRE_FALSE(TVPIsSoftwareRenderManager());
     REQUIRE(std::string(TVPGetRenderManager()->GetName()) == "wgpu");
+
+    if (hadPrev)
+        TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(prevValue));
+    else
+        TVPSetCommandLine(TJS_N("-wgpulayer"), ttstr(TJS_N("")));
 }
 
 TEST_CASE("wgpu window alias survives TVP_COMPACT_LEVEL_MAX present and partial update",
@@ -311,6 +330,64 @@ TEST_CASE("wgpu texture SyncCPU failure preserves GPU content and recovers on re
     tex->Release();
 }
 
+TEST_CASE("wgpu geometry fallback aborts safely when GPU readback fails",
+          "[wgpu][layer][readback]")
+{
+    HeadlessWgpuScope scope;
+    iTVPRenderManager* gpuMgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(gpuMgr != nullptr);
+    constexpr int W = 8, H = 8;
+    const uint32_t gpuColor = PackRGBA(0xCC, 0xBB, 0xAA, 0xFF);
+    std::vector<uint32_t> init(W * H, PackRGBA(0x11, 0x22, 0x33, 0xFF));
+    iTVPTexture2D* tex =
+        gpuMgr->CreateTexture2D(init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    REQUIRE(tex != nullptr);
+    FillRectOp(gpuMgr, tex, 0, 0, W, H, gpuColor);
+    REQUIRE_FALSE(tex->IsCPUResident());
+
+    iTVPRenderMethod* method = gpuMgr->GetRenderMethod("Copy");
+    REQUIRE(method != nullptr);
+    tRenderTexQuadArray::Element elems[1] = {{tex, nullptr}};
+    tRenderTexQuadArray quads(elems, 1);
+    tTVPPointD pts[6] = {};
+    const tTVPRect clip(0, 0, W, H);
+
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(16);
+    // Must abort cleanly instead of dereferencing null scanlines in the inherited
+    // software geometry implementation.
+    gpuMgr->OperateTriangles(method, 2, tex, tex, clip, pts, quads);
+    gpuMgr->OperatePerspective(method, 1, tex, tex, clip, pts, quads);
+    REQUIRE_FALSE(tex->IsCPUResident());
+
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    REQUIRE(tex->GetPoint(2, 2) == gpuColor);
+    tex->Release();
+}
+
+TEST_CASE("wgpu window texture upload failure is propagated and recoverable",
+          "[wgpu][layer][upload]")
+{
+    HeadlessWgpuScope scope;
+    constexpr int W = 8, H = 8;
+    std::vector<uint32_t> pixels(W * H, PackRGBA(10, 20, 30, 255));
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
+    REQUIRE(backend != nullptr);
+    REQUIRE(std::string(backend->GetName()) == "wgpu");
+
+    TVPSprite sprite{};
+    sprite.width = W;
+    sprite.height = H;
+    krkrwgpu3::TVPCreateTexture(sprite);
+    REQUIRE(sprite.texture.swTexture != nullptr);
+
+    krkrwgpu3::wg::SetFailNextTextureUploadForTest(1);
+    REQUIRE_FALSE(krkrwgpu3::TVPUpdateTexture(&sprite, reinterpret_cast<uint8_t*>(pixels.data()),
+                                              W, H, W * 4));
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sprite, reinterpret_cast<uint8_t*>(pixels.data()), W,
+                                        H, W * 4));
+    krkrwgpu3::TVPDestroyTexture(&sprite);
+}
+
 TEST_CASE("wgpu 2D layer manager matches C++ software manager across all 45 modes",
           "[wgpu][layer][modes]")
 {
@@ -470,6 +547,8 @@ TEST_CASE("wgpu 2D layer manager matches C++ software manager across all 45 mode
 
             swMgr->OperateRect(swMethod, swDst, swDst, fullRect, swArr);
             gpuMgr->OperateRect(gpuMethod, gpuDst, gpuDst, fullRect, gpuArr);
+            // All 45 table modes must be executed on the GPU path, not the CPU fallback.
+            REQUIRE_FALSE(gpuDst->IsCPUResident());
 
             int maxDiff = 0;
             int worstX = -1, worstY = -1, worstCh = -1;
@@ -551,6 +630,7 @@ TEST_CASE("wgpu 2D layer manager matches C++ software manager across all 45 mode
             tRenderTexRectArray ga(ge, 1);
             swMgr->OperateRect(sm, swDst, swDst, fullRect, sa);
             gpuMgr->OperateRect(gm, gpuDst, gpuDst, fullRect, ga);
+            REQUIRE_FALSE(gpuDst->IsCPUResident());
         }
         int maxDiff = 0;
         for (int y = 0; y < H; ++y)

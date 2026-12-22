@@ -19,6 +19,9 @@ struct KrSurface;
 uint32_t krwg_abi_version(void); // 2
 struct KrPresenter* krwg_presenter_create(void);
 void krwg_presenter_destroy(struct KrPresenter* presenter);
+// Releases scratch snapshot textures and polls completed GPU work. Hosts call
+// this on compact/memory-pressure events; cached textures/targets are kept.
+bool krwg_presenter_trim_caches(struct KrPresenter* presenter);
 // Copies the last presenter/surface creation error detail into dst and
 // NUL-terminates it (truncated to capacity - 1 bytes). Returns true when a
 // non-empty error detail is available.
@@ -40,17 +43,23 @@ bool krwg_texture_upload(struct KrPresenter* presenter, uint64_t texture, uint32
 void krwg_texture_destroy(struct KrPresenter* presenter, uint64_t texture);
 
 uint64_t krwg_target_create(struct KrPresenter* presenter, uint32_t w, uint32_t h);
-// Upload the top-left w*h region of a target with row stride pitch (bottom-up flip for GL-style targets).
+// Legacy GL-style target pair: krwg_target_upload + krwg_target_read use
+// bottom-up physical row order (upload flips top-down input into physical row
+// height - h; read flips it back). Do not mix this pair with the top-down pair.
 bool krwg_target_upload(struct KrPresenter* presenter, uint64_t target, uint32_t w,
                         uint32_t h, uint32_t pitch, const uint8_t* data, size_t length);
-// Upload a top-down rectangle into a target without vertical row flipping (for 2D layer targets).
+// 2D layer target pair: krwg_target_upload_rect + krwg_target_read_top_down use
+// top-down physical row order (row 0 = top) with no flipping. Do not mix this
+// pair with the legacy krwg_target_upload + krwg_target_read pair on one target.
 bool krwg_target_upload_rect(struct KrPresenter* presenter, uint64_t target, uint32_t x,
                              uint32_t y, uint32_t w, uint32_t h, uint32_t pitch,
                              const uint8_t* data, size_t length);
-// Synchronous readback (bottom-up rows like GL, pitch >= w*4). Flushes queued frame commands.
+// Synchronous legacy readback (bottom-up rows like GL, pitch >= w*4; pairs with
+// krwg_target_upload). Flushes queued frame commands.
 bool krwg_target_read(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                       size_t length, uint32_t pitch);
-// Synchronous top-down readback (row 0 = top, pitch >= w*4). Flushes queued frame commands.
+// Synchronous layer readback (row 0 = top, pitch >= w*4; pairs with
+// krwg_target_upload_rect). Flushes queued frame commands.
 bool krwg_target_read_top_down(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                                size_t length, uint32_t pitch);
 void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);

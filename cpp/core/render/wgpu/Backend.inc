@@ -9,6 +9,8 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
         TVPSceneProbeStats probeStats{};
         bool hasProbeStats = false;
         uint32_t probeFrame = 0;
+        std::vector<uint8_t> probeMirror;
+        bool probeMirrorValid = false;
     };
     std::unordered_map<void*, WindowTexture> windows;
     std::vector<uint8_t> probeReadback;
@@ -216,27 +218,78 @@ public:
         TVPSoftwareRenderBackend::DestroyTarget(handle);
     }
 
-    void UpdateWindowTexture(
+    static bool ProbeEnabled()
+    {
+        return TVPUnderlayPresentHookFn != nullptr || emoteLayerUsed;
+    }
+
+    static void ResetProbe(WindowTexture& m)
+    {
+        m.hasProbeStats = false;
+        m.probeFrame = 0;
+    }
+
+    static void UpdateProbeMirror(WindowTexture& m,
+                                  const uint8_t* src,
+                                  int w,
+                                  int h,
+                                  int pitch,
+                                  int x,
+                                  int y,
+                                  int dw,
+                                  int dh)
+    {
+        if (!ProbeEnabled())
+            return;
+        const size_t dstPitch = size_t(w) * 4;
+        if (x == 0 && y == 0 && dw == w && dh == h)
+        {
+            m.probeMirror.resize(dstPitch * size_t(h));
+            for (int row = 0; row < h; ++row)
+                std::memcpy(m.probeMirror.data() + size_t(row) * dstPitch,
+                            src + size_t(row) * size_t(pitch), dstPitch);
+            m.probeMirrorValid = true;
+        }
+        else if (m.probeMirrorValid && m.probeMirror.size() == dstPitch * size_t(h))
+        {
+            for (int row = 0; row < dh; ++row)
+                std::memcpy(m.probeMirror.data() + size_t(y + row) * dstPitch + size_t(x) * 4,
+                            src + size_t(row) * size_t(pitch), size_t(dw) * 4);
+        }
+        if (m.probeMirrorValid && (!m.hasProbeStats || (++m.probeFrame % 6 == 0)))
+        {
+            SampleSceneProbe(m.probeMirror.data(), static_cast<int>(dstPitch), w, h, m.probeStats);
+            m.hasProbeStats = true;
+        }
+    }
+
+    bool UpdateWindowTexture(
         void* handle, const uint8_t* src, int w, int h, int pitch, int x, int y, int dw, int dh)
         override
     {
         auto it = windows.find(handle);
         if (it == windows.end() || !src || it->second.width != w || it->second.height != h ||
             x < 0 || y < 0 || dw <= 0 || dh <= 0 || x > w - dw || y > h - dh || pitch / 4 < dw)
-            return wg::Failed();
+            return false;
         auto& m = it->second;
-        m.aliasTarget = 0;
         const size_t span = size_t(pitch) * (size_t)(dh - 1) + (size_t)dw * 4;
         if (!wg::TextureUpload(m.texture, (uint32_t)x, (uint32_t)y, (uint32_t)dw, (uint32_t)dh,
                                (uint32_t)pitch, src, span))
-            return wg::Failed();
-        if ((TVPUnderlayPresentHookFn != nullptr || emoteLayerUsed) &&
-            (!m.hasProbeStats || (++m.probeFrame % 6 == 0)) &&
-            (int64_t)dw * dh >= (int64_t)w * h / 2)
         {
-            SampleSceneProbe(src, pitch, dw, dh, m.probeStats);
-            m.hasProbeStats = true;
+            wg::Failed();
+            return false;
         }
+        // Only drop the alias after the CPU fallback upload has actually landed.
+        if (m.aliasTarget != 0)
+        {
+            m.aliasTarget = 0;
+            ResetProbe(m);
+            m.probeMirror.clear();
+            m.probeMirror.shrink_to_fit();
+            m.probeMirrorValid = false;
+        }
+        UpdateProbeMirror(m, src, w, h, pitch, x, y, dw, dh);
+        return true;
     }
 
     bool CopyTexture(TVPSprite* sp,
@@ -260,16 +313,19 @@ public:
         if (it->second.width != sourceWidth || it->second.height != sourceHeight)
         {
             it->second.aliasTarget = 0;
-            it->second.hasProbeStats = false;
-            it->second.probeFrame = 0;
+            ResetProbe(it->second);
+            it->second.probeMirror.clear();
+            it->second.probeMirrorValid = false;
             return false;
         }
         const uint64_t nextAlias = static_cast<uint64_t>(sourceTexture);
         if (it->second.aliasTarget != nextAlias)
         {
             it->second.aliasTarget = nextAlias;
-            it->second.hasProbeStats = false;
-            it->second.probeFrame = 0;
+            ResetProbe(it->second);
+            it->second.probeMirror.clear();
+            it->second.probeMirror.shrink_to_fit();
+            it->second.probeMirrorValid = false;
         }
         TVPRequestPresent();
         return true;
@@ -299,8 +355,10 @@ public:
             auto& m = kv.second;
             if (m.aliasTarget != resourceId)
                 continue;
-            if (fallbackPixels && fallbackWidth == m.width && fallbackHeight == m.height &&
-                fallbackPitch >= m.width * 4)
+            const bool hasFallback = fallbackPixels && fallbackWidth == m.width &&
+                                     fallbackHeight == m.height &&
+                                     fallbackPitch >= m.width * 4;
+            if (hasFallback)
             {
                 const size_t span =
                     size_t(fallbackPitch) * (size_t)(m.height - 1) + (size_t)m.width * 4;
@@ -312,8 +370,12 @@ public:
                 }
             }
             m.aliasTarget = 0;
-            m.hasProbeStats = false;
-            m.probeFrame = 0;
+            ResetProbe(m);
+            m.probeMirror.clear();
+            m.probeMirrorValid = false;
+            if (hasFallback)
+                UpdateProbeMirror(m, fallbackPixels, m.width, m.height, fallbackPitch, 0, 0,
+                                  m.width, m.height);
         }
         return ok;
     }
@@ -337,6 +399,12 @@ public:
                                      m.probeStats);
                     m.hasProbeStats = true;
                 }
+            }
+            if (!m.hasProbeStats && m.aliasTarget == 0 && m.probeMirrorValid &&
+                m.probeMirror.size() == size_t(m.width) * 4 * size_t(m.height) && ProbeEnabled())
+            {
+                SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height, m.probeStats);
+                m.hasProbeStats = true;
             }
             if (!m.hasProbeStats)
             {

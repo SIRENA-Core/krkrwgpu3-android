@@ -44,7 +44,7 @@ public:
     void LinkFront(tTVPWgpuTexture2D* tex, size_t bytes);
     void Unlink(tTVPWgpuTexture2D* tex);
     void Touch(tTVPWgpuTexture2D* tex);
-    void EvictForAllocation(size_t neededBytes,
+    bool EvictForAllocation(size_t neededBytes,
                             const tTVPWgpuTexture2D* pin0 = nullptr,
                             const tTVPWgpuTexture2D* pin1 = nullptr,
                             const tTVPWgpuTexture2D* pin2 = nullptr);
@@ -244,19 +244,24 @@ public:
         const uint64_t epoch = krkrwgpu3::wg::PresenterEpoch();
         if (GpuTarget != 0 && GpuEpoch != epoch)
         {
-            krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
+            // The old presenter is gone; its numeric resource IDs may be reused
+            // by the new presenter, so never invalidate window aliases by stale ID.
             if (InLru)
                 TVPGetWgpuGpuCache().Unlink(this);
             GpuTarget = 0;
             GpuEpoch = 0;
             GpuBytes = 0;
+            GPUChanged = false;
+            CPUChanged = true;
+            MarkFullDirty();
         }
         if (GpuTarget == 0)
         {
             const size_t needed = (size_t)Width * (size_t)Height * 4u;
             auto& cache = TVPGetWgpuGpuCache();
             cache.EnsureHookRegistered();
-            cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2);
+            if (!cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2))
+                return 0;
             GpuTarget = krkrwgpu3::wg::TargetCreate((uint32_t)Width, (uint32_t)Height);
             if (GpuTarget == 0)
                 return 0;
@@ -280,7 +285,7 @@ public:
         const uint64_t epoch = krkrwgpu3::wg::PresenterEpoch();
         if (GpuTarget != 0 && GpuEpoch != epoch)
         {
-            krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
+            // Do not invalidate aliases on stale IDs after presenter reset.
             if (InLru)
                 TVPGetWgpuGpuCache().Unlink(this);
             GpuTarget = 0;
@@ -296,7 +301,8 @@ public:
             const size_t needed = (size_t)Width * (size_t)Height * 4u;
             auto& cache = TVPGetWgpuGpuCache();
             cache.EnsureHookRegistered();
-            cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2);
+            if (!cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2))
+                return 0;
             GpuTarget = krkrwgpu3::wg::TargetCreate((uint32_t)Width, (uint32_t)Height);
             if (GpuTarget == 0)
                 return 0;
@@ -587,7 +593,7 @@ void tTVPWgpuGpuCache::Touch(tTVPWgpuTexture2D* tex)
     Head = tex;
 }
 
-void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
+bool tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
                                           const tTVPWgpuTexture2D* pin0,
                                           const tTVPWgpuTexture2D* pin1,
                                           const tTVPWgpuTexture2D* pin2)
@@ -597,11 +603,12 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
                (t->HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(t->GpuTarget));
     };
     auto overBudget = [&]() {
-        return (TotalGpuBytes + neededBytes > kDefaultVramBudgetBytes) ||
-               (LiveGpuCount + 1u > kMaxLiveGpuTargets);
+        return neededBytes > kDefaultVramBudgetBytes ||
+               TotalGpuBytes > kDefaultVramBudgetBytes - neededBytes ||
+               LiveGpuCount >= kMaxLiveGpuTargets;
     };
     if (!overBudget())
-        return;
+        return true;
 
     // Pass 1: evict CPU-clean LRU targets first (zero GPU->CPU readback).
     for (tTVPWgpuTexture2D* cur = Tail; cur && overBudget();)
@@ -619,6 +626,9 @@ void tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
             cur->EvictFromGpu();
         cur = prev;
     }
+    // The budget is a hard limit: callers must fall back to the CPU path if
+    // protected/pinned targets still prevent the allocation from fitting.
+    return !overBudget();
 }
 
 void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount)
@@ -647,6 +657,10 @@ void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount)
 
 void tTVPWgpuGpuCache::OnCompact(tjs_int level)
 {
+    // Scratch snapshots live in the Rust presenter and are outside the LRU
+    // budget; release them on any compact request so they do not survive
+    // background/minimize memory pressure.
+    krkrwgpu3::wg::TrimCaches();
     if (level >= TVP_COMPACT_LEVEL_MAX)
         TrimToBudget(0, 0);
     else if (level >= TVP_COMPACT_LEVEL_MINIMIZE)
@@ -928,6 +942,76 @@ public:
     {
         (void)stream;
         return nullptr;
+    }
+
+    static bool SyncTextureForCPU(iTVPTexture2D* tex)
+    {
+        if (auto* gpuTex = dynamic_cast<tTVPWgpuTexture2D*>(tex))
+            return gpuTex->SyncCPU();
+        return true;
+    }
+
+    bool SyncFallbackInputs(iTVPTexture2D* tar,
+                            iTVPTexture2D* reftar,
+                            const tRenderTexQuadArray& textures)
+    {
+        if (!tar || !textures.size())
+            return false;
+        bool synced = SyncTextureForCPU(tar) && SyncTextureForCPU(reftar);
+        for (size_t i = 0; synced && i < textures.size(); ++i)
+        {
+            iTVPTexture2D* tex = textures[i].first;
+            if (!tex)
+                synced = false;
+            else
+                synced = SyncTextureForCPU(tex);
+        }
+        if (!synced)
+            TVPAddImportantLog(
+                TJS_N("wgpu geometry fallback aborted: GPU readback failed"));
+        return synced;
+    }
+
+    void OperateTriangles(iTVPRenderMethod* method,
+                          int nTriangles,
+                          iTVPTexture2D* target,
+                          iTVPTexture2D* reftar,
+                          const tTVPRect& rcclip,
+                          const tTVPPointD* pttar,
+                          const tRenderTexQuadArray& textures) override
+    {
+        ++GPUFallbackCount;
+        const std::string methodName = method ? method->GetName() : "(null)";
+        const unsigned int methodCount = ++GPUFallbackByMethod[methodName];
+        if (methodCount == 1 || (GPUFallbackCount % 240) == 1)
+            TVPAddImportantLog(ttstr(TJS_N("wgpu geometry CPU fallback count=")) +
+                               TJSIntegerToString(GPUFallbackCount) + TJS_N(" method=") +
+                               methodName.c_str());
+        if (!pttar || !SyncFallbackInputs(target, reftar, textures))
+            return;
+        tTVPSoftwareRenderManager::OperateTriangles(method, nTriangles, target, reftar, rcclip,
+                                                   pttar, textures);
+    }
+
+    void OperatePerspective(iTVPRenderMethod* method,
+                            int nQuads,
+                            iTVPTexture2D* target,
+                            iTVPTexture2D* reftar,
+                            const tTVPRect& rcclip,
+                            const tTVPPointD* pttar,
+                            const tRenderTexQuadArray& textures) override
+    {
+        ++GPUFallbackCount;
+        const std::string methodName = method ? method->GetName() : "(null)";
+        const unsigned int methodCount = ++GPUFallbackByMethod[methodName];
+        if (methodCount == 1 || (GPUFallbackCount % 240) == 1)
+            TVPAddImportantLog(ttstr(TJS_N("wgpu perspective CPU fallback count=")) +
+                               TJSIntegerToString(GPUFallbackCount) + TJS_N(" method=") +
+                               methodName.c_str());
+        if (!pttar || !SyncFallbackInputs(target, reftar, textures))
+            return;
+        tTVPSoftwareRenderManager::OperatePerspective(method, nQuads, target, reftar, rcclip,
+                                                     pttar, textures);
     }
 
     void OperateRect(iTVPRenderMethod* method,

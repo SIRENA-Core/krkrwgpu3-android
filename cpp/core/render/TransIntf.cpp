@@ -266,14 +266,20 @@ tjs_error tTVPScanLineProviderForBaseBitmap::GetPitchBytes(/*out*/ tjs_int* pitc
 tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLine(/*in*/ tjs_int line,
                                                          /*out*/ const void** scanline)
 {
-    *scanline = Bitmap->GetScanLine(line);
+    const void* ptr = Bitmap->GetScanLine(line);
+    if (!ptr)
+        return TJS_E_FAIL;
+    *scanline = ptr;
     return TJS_S_OK;
 }
 tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLineForWrite(
     /*in*/ tjs_int line,
     /*out*/ void** scanline)
 {
-    *scanline = Bitmap->GetScanLineForWrite(line);
+    void* ptr = Bitmap->GetScanLineForWrite(line);
+    if (!ptr)
+        return TJS_E_FAIL;
+    *scanline = ptr;
     return TJS_S_OK;
 }
 

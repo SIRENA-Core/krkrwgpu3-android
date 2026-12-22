@@ -164,7 +164,8 @@ enum
     KR_SCHED_REASON_KEEP_ALIVE_PRESENT = 11,
     KR_SCHED_REASON_FIRST_PRESENT = 12,
     KR_SCHED_REASON_NO_WINDOW = 13,
-    KR_SCHED_REASON_FATAL = 14
+    KR_SCHED_REASON_FATAL = 14,
+    KR_SCHED_REASON_OCCLUDED = 15
 };
 
 // Every structure carries `size` = sizeof(struct). Fields are fixed-width and
@@ -247,6 +248,7 @@ int32_t kr_sched_present(uint64_t session,
 int32_t kr_sched_note_generation(uint64_t session, uint64_t generation, uint64_t now_ns);
 // Returns the number of failed present attempts recovered (>= 0) or an error.
 int32_t kr_sched_report_presented(uint64_t session, uint64_t now_ns, uint64_t generation);
+int32_t kr_sched_report_occluded(uint64_t session, uint64_t now_ns, uint64_t generation);
 int32_t kr_sched_report_retry(uint64_t session, uint64_t now_ns, KrSchedRetryOut* out);
 int32_t kr_sched_report_no_window(uint64_t session, uint64_t now_ns);
 int32_t kr_sched_report_fatal(uint64_t session, uint64_t now_ns);

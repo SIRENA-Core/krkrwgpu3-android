@@ -192,6 +192,11 @@ public:
                 pSprite->height = h;
                 krkrwgpu3::TVPCreateTexture(*pSprite);
                 krkrwgpu3::TVPJoinTexture(pSprite);
+                if (pSprite->texture.swTexture)
+                {
+                    lastPresentedByAlias = false;
+                    spriteNeedsFullUpload = true;
+                }
             }
         }
 
@@ -555,12 +560,20 @@ public:
                     bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
                     if (picData)
                     {
-                        krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width,
-                                                   pSprite->height, pic_pitch, clipped.left,
-                                                   clipped.top, clipped.get_width(),
-                                                   clipped.get_height());
-                        lastPresentedByAlias = false;
-                        spriteNeedsFullUpload = false;
+                        if (krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width,
+                                                       pSprite->height, pic_pitch, clipped.left,
+                                                       clipped.top, clipped.get_width(),
+                                                       clipped.get_height()))
+                        {
+                            lastPresentedByAlias = false;
+                            spriteNeedsFullUpload = false;
+                        }
+                        else
+                        {
+                            // Keep the upload dirty and retry a full frame on the
+                            // next update instead of silently losing this content.
+                            spriteNeedsFullUpload = true;
+                        }
                     }
                     if (isNeedFree)
                         free(picData);

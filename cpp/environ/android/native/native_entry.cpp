@@ -141,6 +141,8 @@ const char* SchedReasonName(uint32_t reason)
             return "NoWindow";
         case KR_SCHED_REASON_FATAL:
             return "Fatal";
+        case KR_SCHED_REASON_OCCLUDED:
+            return "Occluded";
         default:
             return "Unknown";
     }
@@ -189,6 +191,12 @@ uint32_t SchedReportPresented(uint64_t generation)
         return 0;
     const int32_t recovered = kr_sched_report_presented(session, SchedNow(), generation);
     return recovered > 0 ? static_cast<uint32_t>(recovered) : 0;
+}
+
+void SchedReportOccluded(uint64_t generation)
+{
+    if (const uint64_t session = SchedId())
+        kr_sched_report_occluded(session, SchedNow(), generation);
 }
 
 uint64_t SchedFailedPresents()
@@ -597,9 +605,10 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         }
         if (result == -3)
         {
-            // Surface is temporarily occluded (covered/transitioning). Consume
-            // this slot without counting a failed present.
-            SchedReportPresented(id);
+            // Surface is temporarily occluded (covered/transitioning). Do not
+            // count it as presented or failed; the scheduler throttles and
+            // probes visibility again.
+            SchedReportOccluded(id);
             return krkrwgpu3::EngineResult::Continue;
         }
         if (result == -4)

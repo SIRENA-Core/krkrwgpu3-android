@@ -20,6 +20,8 @@ uint64_t PresenterEpoch();
 void Queue(uint64_t resource, const float rect[4], uint32_t blend);
 void Failed();
 int Present(uint64_t generation);
+// Release presenter scratch snapshot textures (called on memory compact events).
+bool TrimCaches();
 
 // GPU textures, targets and mesh commands (presenter must exist).
 uint64_t TextureCreate(uint32_t width, uint32_t height);
@@ -60,6 +62,7 @@ bool LayerOp(const KrLayerOpCmd& cmd);
 
 // Test hooks (host/contract regression testing only).
 void SetFailNextTargetReadForTest(int count);
+void SetFailNextTextureUploadForTest(int count);
 bool InitHeadlessForTest();
 uint64_t LastQueuedResourceForTest();
 } // namespace krkrwgpu3::wg

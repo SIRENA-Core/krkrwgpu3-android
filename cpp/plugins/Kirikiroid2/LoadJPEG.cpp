@@ -617,6 +617,9 @@ void TVPSaveAsJPG(void* formatdata,
     tjs_uint width = image->GetWidth();
     if (height == 0 || width == 0)
         TVPThrowInternalError;
+    // Force any GPU-backed bitmap to materialize before the JPEG encoder starts.
+    if (!image->GetScanLine(0))
+        TVPThrowExceptionMessage(TJS_N("Failed to read bitmap scanline"));
 
     // open stream
     tTJSBinaryStream* stream = dst;

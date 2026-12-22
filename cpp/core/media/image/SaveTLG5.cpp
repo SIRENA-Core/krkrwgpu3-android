@@ -320,6 +320,8 @@ static void Compress(const iTVPBaseBitmap* bmp, tTJSBinaryStream* out, bool is24
                     upper = NULL;
                 const unsigned char* current;
                 current = (const unsigned char*)bmp->GetScanLine(y);
+                if (!current || (y != 0 && !upper))
+                    TVPThrowExceptionMessage(TJS_N("Failed to read bitmap scanline"));
 
                 // prepare buffer
                 int prevcl[4];

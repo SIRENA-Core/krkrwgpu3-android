@@ -56,6 +56,7 @@ bool error = false;
 uint64_t submitted = 0;
 uint64_t presenterEpoch = 0;
 std::atomic<int> failNextTargetRead{0};
+std::atomic<int> failNextTextureUpload{0};
 const char* lastError = nullptr;
 std::string lastErrorText;
 
@@ -145,6 +146,7 @@ void Close()
     submitted = 0;
     commands.clear();
     current.reset();
+    error = false;
 }
 
 void WakeStartupWait()
@@ -246,6 +248,11 @@ void Failed()
     error = true;
 }
 
+bool TrimCaches()
+{
+    return presenter && krwg_presenter_trim_caches(presenter);
+}
+
 int Present(uint64_t generation)
 {
     if (!presenter || !surface || !current || current->id != generation)
@@ -281,6 +288,13 @@ bool TextureUpload(uint64_t texture,
                    const uint8_t* data,
                    size_t length)
 {
+    int remaining = failNextTextureUpload.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTextureUpload.compare_exchange_weak(remaining, remaining - 1,
+                                                        std::memory_order_relaxed))
+            return false;
+    }
     return presenter && krwg_texture_upload(presenter, texture, x, y, width, height, pitch, data,
                                             length);
 }
@@ -364,6 +378,11 @@ bool LayerOp(const KrLayerOpCmd& cmd)
 void SetFailNextTargetReadForTest(int count)
 {
     failNextTargetRead.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+void SetFailNextTextureUploadForTest(int count)
+{
+    failNextTextureUpload.store(count > 0 ? count : 0, std::memory_order_relaxed);
 }
 
 bool InitHeadlessForTest()

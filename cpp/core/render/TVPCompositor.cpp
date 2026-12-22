@@ -997,7 +997,7 @@ public:
     {
         return CreateTexture(width, height);
     }
-    void UpdateWindowTexture(void* handle,
+    bool UpdateWindowTexture(void* handle,
                              const uint8_t* buff,
                              int width,
                              int height,
@@ -1013,7 +1013,7 @@ public:
         if (!texture || !buff || updateX < 0 || updateY < 0 || updateWidth <= 0 ||
             updateHeight <= 0 || updateX > texture->width - updateWidth ||
             updateY > texture->height - updateHeight || pitch < updateWidth * 4)
-            return;
+            return false;
         uint8_t* dst = texture->pixels.data();
         const size_t dstPitch = (size_t)texture->width * 4;
         for (int i = 0; i < updateHeight; ++i)
@@ -1021,6 +1021,7 @@ public:
             std::memcpy(dst + (size_t)(updateY + i) * dstPitch + (size_t)updateX * 4,
                         buff + (size_t)i * pitch, (size_t)updateWidth * 4);
         }
+        return true;
     }
     void DestroyWindowTexture(void* handle) override
     {
@@ -2217,7 +2218,7 @@ public:
     {
         return CreateTexture(width, height);
     }
-    void UpdateWindowTexture(void* handle,
+    bool UpdateWindowTexture(void* handle,
                              const uint8_t* buff,
                              int width,
                              int height,
@@ -2227,9 +2228,11 @@ public:
                              int updateWidth,
                              int updateHeight) override
     {
+        (void)width;
+        (void)height;
         Texture* texture = FindTexture(handle);
         if (!texture || !buff)
-            return;
+            return false;
         glBindTexture(GL_TEXTURE_2D, texture->id);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -2237,6 +2240,7 @@ public:
                         GL_UNSIGNED_BYTE, buff);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        return true;
     }
     void DestroyWindowTexture(void* handle) override
     {
@@ -3266,7 +3270,7 @@ void TVPCreateTexture(TVPSprite& sp)
 }
 
 // 更新素材
-void TVPUpdateTexture(TVPSprite* sp,
+bool TVPUpdateTexture(TVPSprite* sp,
                       uint8_t* buff,
                       int width,
                       int height,
@@ -3277,7 +3281,7 @@ void TVPUpdateTexture(TVPSprite* sp,
                       int updateHeight)
 {
     if (!sp || !buff || width <= 0 || height <= 0 || pitch <= 0)
-        return;
+        return false;
     if (updateWidth < 0)
         updateWidth = width;
     if (updateHeight < 0)
@@ -3287,15 +3291,17 @@ void TVPUpdateTexture(TVPSprite* sp,
     updateWidth = std::min(updateWidth, width - updateX);
     updateHeight = std::min(updateHeight, height - updateY);
     if (updateWidth <= 0 || updateHeight <= 0)
-        return;
+        return false;
 
     uint8_t* updateBuffer = buff + updateY * pitch + updateX * 4;
     TVPInitializeRenderBackend();
+    bool ok = false;
     if (TVPCurrentRenderBackend)
-        TVPCurrentRenderBackend->UpdateWindowTexture(sp->texture.swTexture, updateBuffer, width,
-                                                     height, pitch, updateX, updateY, updateWidth,
-                                                     updateHeight);
+        ok = TVPCurrentRenderBackend->UpdateWindowTexture(sp->texture.swTexture, updateBuffer,
+                                                          width, height, pitch, updateX, updateY,
+                                                          updateWidth, updateHeight);
     TVPRequestPresent();
+    return ok;
 }
 
 bool TVPCopyTexture(TVPSprite* sp,

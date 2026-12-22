@@ -40,7 +40,7 @@ public:
     virtual void BeginFrame(int winWidth, int winHeight) = 0;
     virtual void EndFrame() = 0;
     virtual void* CreateWindowTexture(int width, int height) = 0;
-    virtual void UpdateWindowTexture(void* handle,
+    virtual bool UpdateWindowTexture(void* handle,
                                      const uint8_t* buff,
                                      int width,
                                      int height,
@@ -328,7 +328,7 @@ extern uint64_t g_l2dActiveTick;
 void TVPRequestPresent();
 bool TVPConsumePresentRequest();
 void TVPCreateTexture(TVPSprite& sp);
-void TVPUpdateTexture(TVPSprite* sp,
+bool TVPUpdateTexture(TVPSprite* sp,
                       uint8_t* buff,
                       int width,
                       int height,

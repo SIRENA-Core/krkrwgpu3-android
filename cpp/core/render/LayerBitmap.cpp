@@ -704,8 +704,10 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     }
 
     const tjs_uint32* src = (const tjs_uint32*)ref->GetScanLine(0);
-    tjs_int pitch = ref->GetPitchBytes() / sizeof(tjs_uint32);
     const tjs_uint32* srcbottom = (const tjs_uint32*)ref->GetScanLine(h - 1);
+    if (!src || !srcbottom)
+        return false;
+    tjs_int pitch = ref->GetPitchBytes() / sizeof(tjs_uint32);
     tTVPRect scale(-1, -1, -1, -1);
     margin = tTVPRect(-1, -1, -1, -1);
     // tTVPARGB<tjs_uint8> hor, ver;
@@ -776,6 +778,8 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     const tjs_int src_center_step = (src_center_width << 16) / dst_center_width;
 
     tjs_uint32* dst = (tjs_uint32*)GetScanLineForWrite(0);
+    if (!dst)
+        return false;
     tjs_int dpitch = GetPitchBytes() / sizeof(tjs_uint32);
     const tjs_uint32* s1 = src + pitch + 1;
     const tjs_uint32* s2 = src + pitch + scale.right;
@@ -1468,6 +1472,8 @@ void tTVPBaseBitmap::UDFlip(const tTVPRect& rect)
     tjs_int pitch = GetPitchBytes();
     tjs_uint8* l1 = (tjs_uint8*)GetScanLineForWrite(rect.top);
     tjs_uint8* l2 = (tjs_uint8*)GetScanLineForWrite(rect.bottom - 1);
+    if (!l1 || !l2)
+        TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
 
     if (Is32BPP())
     {
@@ -1523,6 +1529,8 @@ void tTVPBaseBitmap::LRFlip(const tTVPRect& rect)
 
     tjs_int pitch = GetPitchBytes();
     tjs_uint8* line = (tjs_uint8*)GetScanLineForWrite(rect.top);
+    if (!line)
+        TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
 
     if (Is32BPP())
     {

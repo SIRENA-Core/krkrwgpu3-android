@@ -250,6 +250,8 @@ const char* SchedReasonName(uint32_t reason)
             return "NoWindow";
         case KR_SCHED_REASON_FATAL:
             return "Fatal";
+        case KR_SCHED_REASON_OCCLUDED:
+            return "Occluded";
         default:
             return "Unknown";
     }
@@ -294,6 +296,13 @@ bool SchedEnter(const KrSchedEnter& input, KrSchedPlan& plan)
     plan = {};
     plan.size = static_cast<uint32_t>(sizeof(plan));
     return kr_sched_enter(session, &input, &plan) == KR_SCHED_OK;
+}
+
+void SchedReportOccluded(uint64_t generation)
+{
+    const uint64_t session = SchedId();
+    if (session)
+        kr_sched_report_occluded(session, SchedNow(), generation);
 }
 
 uint32_t SchedReportPresented(uint64_t generation)
@@ -509,7 +518,7 @@ krkrwgpu3::EngineResult TickEngineScheduled()
         }
         if (result == -3)
         {
-            SchedReportPresented(id);
+            SchedReportOccluded(id);
             return EngineResult::Continue;
         }
         if (result == -4)
@@ -950,7 +959,10 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         if (result == -2)
             return EngineResult::Continue; // No game window yet. Continue script initialization.
         if (result == -3)
+        {
+            SDL_Delay(16);
             return EngineResult::Continue;
+        }
         if (result == -4)
         {
             krkrwgpu3::TVPRequestPresent();

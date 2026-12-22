@@ -518,6 +518,16 @@ pub extern "C" fn kr_sched_report_presented(session: u64, now_ns: u64, generatio
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn kr_sched_report_occluded(session: u64, now_ns: u64, generation: u64) -> i32 {
+    let state = match lookup_owner_session(session) {
+        Ok(state) => state,
+        Err(code) => return code,
+    };
+    state.with_scheduler(|scheduler| scheduler.report_occluded(now_ns, generation));
+    SESSION_OK
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn kr_sched_report_retry(
     session: u64,
     now_ns: u64,
@@ -1246,6 +1256,16 @@ mod tests {
         let surface_in = new_sched_present_in(0, 0, sched_now + 520_000_000);
         assert_eq!(kr_sched_present(id, &surface_in, &mut pout), SESSION_OK);
         assert_eq!(pout.present, 1);
+        assert_eq!(
+            kr_sched_report_occluded(id, sched_now + 530_000_000, 4),
+            SESSION_OK
+        );
+        let occluded_in = new_sched_present_in(0, 1, sched_now + 540_000_000);
+        assert_eq!(kr_sched_present(id, &occluded_in, &mut pout), SESSION_OK);
+        assert_eq!(pout.present, 0);
+        assert_eq!(pout.reason, Reason::Occluded as u32);
+        assert_eq!(pout.wait_ms, 16);
+        assert_eq!(kr_sched_report_occluded(id.wrapping_add(1), 1, 4), SESSION_ERR_STALE);
         let bad_pin = KrSchedPresentIn { size: 0, ..pin };
         assert_eq!(
             kr_sched_present(id, &bad_pin, &mut pout),
