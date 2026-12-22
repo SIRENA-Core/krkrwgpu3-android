@@ -51,6 +51,7 @@ bool TargetUploadRect(uint64_t target,
                       size_t length);
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
 bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
+bool TargetReadPixel(uint64_t target, uint32_t x, uint32_t y, uint32_t& color);
 void TargetDestroy(uint64_t target);
 bool TargetClear(uint64_t target, uint32_t rgba);
 bool DrawMesh(const KrMeshCmd& cmd,

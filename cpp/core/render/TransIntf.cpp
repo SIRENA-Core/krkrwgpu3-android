@@ -283,6 +283,16 @@ tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLineForWrite(
     return TJS_S_OK;
 }
 
+void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite()
+{
+    if (!Bitmap)
+        return;
+    Bitmap->Independ();
+    iTVPTexture2D* tex = Bitmap->GetTexture();
+    if (tex && !tex->IsCPUResident())
+        tex->MarkCPUModified();
+}
+
 iTVPTexture2D* tTVPScanLineProviderForBaseBitmap::GetTexture()
 {
     return Bitmap->GetTexture();

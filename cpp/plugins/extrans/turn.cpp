@@ -176,6 +176,7 @@ tjs_error tTVPTurnTransHandler::Process(tTVPDivisibleData* data)
     tjs_int src1pitch;
     const tjs_uint8* src2;
     tjs_int src2pitch;
+    data->Dest->DiscardBeforeWrite();
     if (TJS_FAILED(data->Dest->GetScanLineForWrite(0, (void**)&dest)))
         return TJS_E_FAIL;
     if (TJS_FAILED(data->Src1->GetScanLine(0, (const void**)&src1)))

@@ -192,6 +192,7 @@ tjs_error tTVPWaveTransHandler::Process(tTVPDivisibleData* data)
 
     // ラインごとに処理
     tjs_int n;
+    data->Dest->DiscardBeforeWrite();
     for (n = 0; n < data->Height; n++, rad += CurOmega)
     {
         // ズレ位置

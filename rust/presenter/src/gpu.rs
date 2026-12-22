@@ -22,6 +22,10 @@ const MAX_SNAPSHOT_BYTES: u64 = 48 * 1024 * 1024;
 // Do not keep oversized scratch textures allocated between frames; release
 // them after each flush and let the next frame recreate only what it needs.
 const MAX_RETAINED_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
+// Bound synchronous GPU->CPU readback waits so a stalled driver/queue cannot
+// freeze the main thread for multiple seconds per texture.
+const READBACK_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const READBACK_MAP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 const UNIFORM_SIZE: u64 = 64;
 const LAYER_OP_UNIFORM_SIZE: u64 = 112;
 const UNIFORM_STRIDE: u64 = 256;
@@ -2117,6 +2121,94 @@ impl Renderer {
         self.read_target_impl(id, dst, pitch, false)
     }
 
+    pub fn read_target_pixel(&mut self, id: u64, x: u32, y: u32) -> Option<u32> {
+        let res = self.resources.get(&id)?;
+        if !res.target || x >= res.width || y >= res.height {
+            return None;
+        }
+        let texture = res.image.texture.clone();
+        let frame = std::mem::take(&mut self.frame);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.record_frame(&mut encoder, frame).is_err() {
+            self.release_retired();
+            self.trim_large_snapshots();
+            return None;
+        }
+        const PIXEL_BYTES: u64 = 256;
+        if self
+            .readback_buf
+            .as_ref()
+            .map_or(true, |(_, cap)| *cap < PIXEL_BYTES)
+        {
+            let buffer = self.device.create_buffer(&BufferDescriptor {
+                label: Some("TVP pixel readback"),
+                size: PIXEL_BYTES,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.readback_buf = Some((buffer, PIXEL_BYTES));
+        }
+        let buffer = self.readback_buf.as_ref().unwrap().0.clone();
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d { x, y, z: 0 },
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(READBACK_ALIGN),
+                    rows_per_image: Some(1),
+                },
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submitted = self.queue.submit([encoder.finish()]);
+        self.release_retired();
+        self.trim_large_snapshots();
+        let index = submitted?;
+        let slice = buffer.slice(..4);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let polled = self
+            .device
+            .poll(PollType::Wait {
+                submission_index: Some(index),
+                timeout: Some(READBACK_POLL_TIMEOUT),
+            })
+            .is_ok();
+        let mapped_ok = polled
+            && matches!(
+                rx.recv_timeout(READBACK_MAP_TIMEOUT),
+                Ok(Ok(()))
+            );
+        let mut pixel = None;
+        if mapped_ok {
+            if let Ok(mapped) = slice.get_mapped_range() {
+                if mapped.len() >= 4 {
+                    pixel = Some(u32::from_le_bytes([
+                        mapped[0], mapped[1], mapped[2], mapped[3],
+                    ]));
+                }
+            }
+        }
+        buffer.unmap();
+        if pixel.is_none() {
+            self.readback_buf = None;
+            let _ = self.device.poll(PollType::Poll);
+        }
+        pixel
+    }
+
     fn read_target_impl(&mut self, id: u64, dst: &mut [u8], pitch: u32, flip_y: bool) -> bool {
         let Some(res) = self.resources.get(&id) else {
             return false;
@@ -2198,12 +2290,12 @@ impl Renderer {
             .device
             .poll(PollType::Wait {
                 submission_index: Some(index),
-                timeout: Some(std::time::Duration::from_secs(5)),
+                timeout: Some(READBACK_POLL_TIMEOUT),
             })
             .is_ok();
         let mapped_ok = polled
             && matches!(
-                rx.recv_timeout(std::time::Duration::from_secs(1)),
+                rx.recv_timeout(READBACK_MAP_TIMEOUT),
                 Ok(Ok(()))
             );
         let mut ok = false;
@@ -2295,12 +2387,12 @@ impl Renderer {
             .device
             .poll(PollType::Wait {
                 submission_index: Some(index),
-                timeout: Some(std::time::Duration::from_secs(5)),
+                timeout: Some(READBACK_POLL_TIMEOUT),
             })
             .is_ok();
         let mapped_ok = polled
             && matches!(
-                rx.recv_timeout(std::time::Duration::from_secs(1)),
+                rx.recv_timeout(READBACK_MAP_TIMEOUT),
                 Ok(Ok(()))
             );
         let mut out = None;

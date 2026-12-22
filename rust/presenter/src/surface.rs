@@ -481,6 +481,29 @@ pub unsafe extern "C" fn krwg_target_read_top_down(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_pixel(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    out: *mut u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if target == 0 || out.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(pixel) = p.renderer.read_target_pixel(target, x, y) else {
+        return false;
+    };
+    unsafe {
+        *out = pixel;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_layer_op(
     ptr: *mut Presenter,
     cmd: *const KrLayerOpCmdFFI,

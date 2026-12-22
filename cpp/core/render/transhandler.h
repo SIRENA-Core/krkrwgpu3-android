@@ -101,6 +101,10 @@ public:
     // return image pixel scan line pointer
     virtual tjs_error GetScanLineForWrite(/*in*/ tjs_int line,
                                           /*out*/ void** scanline) = 0;
+    // Called before a full-frame CPU transition overwrites the destination.
+    // GPU-backed destinations may drop stale GPU content instead of reading it
+    // back to the CPU shadow just to overwrite every pixel.
+    virtual void DiscardBeforeWrite() {}
 
     // return image pixel scan line pointer for writing
     virtual iTVPTexture2D* GetTexture() = 0;

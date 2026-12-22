@@ -305,6 +305,8 @@ TEST_CASE("wgpu texture SyncCPU failure preserves GPU content and recovers on re
     // Clear failure injection and retry: prior GPU draw must be 100% intact.
     krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
     REQUIRE(tex->GetPoint(4, 4) == gpuColor);
+    REQUIRE_FALSE(tex->IsCPUResident());
+    REQUIRE(tex->GetScanLineForRead(0) != nullptr);
     REQUIRE(tex->IsCPUResident());
     for (int y = 0; y < H; ++y)
     {
@@ -362,6 +364,53 @@ TEST_CASE("wgpu geometry fallback aborts safely when GPU readback fails",
     krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
     REQUIRE(tex->GetPoint(2, 2) == gpuColor);
     tex->Release();
+}
+
+TEST_CASE("wgpu axis-aligned triangle geometry avoids CPU readback", "[wgpu][geometry]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(mgr != nullptr);
+    constexpr int W = 8, H = 8;
+    const uint32_t gpuColor = PackRGBA(0x33, 0x66, 0x99, 0xFF);
+    auto* src = mgr->CreateTexture2D(nullptr, 0, W, H, TVPTextureFormat::RGBA);
+    auto* dst = mgr->CreateTexture2D(nullptr, 0, W, H, TVPTextureFormat::RGBA);
+    REQUIRE(src != nullptr);
+    REQUIRE(dst != nullptr);
+    FillRectOp(mgr, src, 0, 0, W, H, gpuColor);
+    REQUIRE_FALSE(src->IsCPUResident());
+
+    iTVPRenderMethod* method = mgr->GetRenderMethod("Copy");
+    REQUIRE(method != nullptr);
+    tTVPPointD srcPts[6] = {};
+    tTVPPointD dstPts[6] = {};
+    srcPts[0] = {0.0, 0.0};
+    srcPts[1] = {(double)W, 0.0};
+    srcPts[2] = {0.0, (double)H};
+    srcPts[3] = {(double)W, (double)H};
+    srcPts[5] = {(double)W, (double)H};
+    dstPts[0] = {0.0, 0.0};
+    dstPts[1] = {(double)W, 0.0};
+    dstPts[2] = {0.0, (double)H};
+    dstPts[3] = {(double)W, (double)H};
+    dstPts[5] = {(double)W, (double)H};
+    tRenderTexQuadArray::Element elems[1] = {{src, srcPts}};
+    tRenderTexQuadArray quads(elems, 1);
+    const tTVPRect clip(0, 0, W, H);
+
+    // The axis-aligned rectangle path must go through GPU OperateRect and not
+    // consume a GPU->CPU readback.
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    mgr->OperateTriangles(method, 2, dst, dst, clip, dstPts, quads);
+    mgr->OperatePerspective(method, 1, dst, dst, clip, dstPts, quads);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK_FALSE(src->IsCPUResident());
+    CHECK_FALSE(dst->IsCPUResident());
+    CHECK(dst->GetPoint(2, 2) == gpuColor);
+    // Single-pixel GetPoint must not force a full-layer CPU sync.
+    CHECK_FALSE(dst->IsCPUResident());
+    dst->Release();
+    src->Release();
 }
 
 TEST_CASE("wgpu window texture upload failure is propagated and recoverable",

@@ -48,7 +48,7 @@ public:
                             const tTVPWgpuTexture2D* pin0 = nullptr,
                             const tTVPWgpuTexture2D* pin1 = nullptr,
                             const tTVPWgpuTexture2D* pin2 = nullptr);
-    void TrimToBudget(size_t targetBytes, size_t targetCount);
+    void TrimToBudget(size_t targetBytes, size_t targetCount, bool evictDirty = true);
     void OnCompact(tjs_int level) override;
 };
 
@@ -374,8 +374,23 @@ public:
             GPUChanged = false;
             return true;
         }
-        if (!krkrwgpu3::wg::TargetReadTopDown(GpuTarget, Pixels.data(), Pixels.size(),
-                                              (uint32_t)Pitch))
+        const uint64_t readbackBegin = TVPGetRoughTickCount();
+        const bool readbackOk = krkrwgpu3::wg::TargetReadTopDown(
+            GpuTarget, Pixels.data(), Pixels.size(), (uint32_t)Pitch);
+        const uint64_t readbackEnd = TVPGetRoughTickCount();
+        const uint64_t readbackMs = readbackEnd - readbackBegin;
+        static uint64_t lastSlowReadbackLog = 0;
+        if (!readbackOk ||
+            (readbackMs >= 50 && readbackEnd - lastSlowReadbackLog >= 1000))
+        {
+            if (readbackOk)
+                lastSlowReadbackLog = readbackEnd;
+            TVPAddImportantLog(ttstr(TJS_N("wgpu readback ")) + ttstr((tjs_int)Width) +
+                               TJS_N("x") + ttstr((tjs_int)Height) +
+                               (readbackOk ? TJS_N(" ok ") : TJS_N(" failed ")) +
+                               ttstr((tjs_int)readbackMs) + TJS_N("ms"));
+        }
+        if (!readbackOk)
             return false;
         GPUChanged = false;
         return true;
@@ -421,12 +436,26 @@ public:
     }
     uint32_t GetPoint(int x, int y) override
     {
-        if (!SyncCPU())
-            return 0;
         if (Pixels.empty() || x < 0 || y < 0 || x >= (int)Width || y >= (int)Height)
             return 0;
         if (Format == TVPTextureFormat::Gray)
+        {
+            if (!SyncCPU())
+                return 0;
             return Pixels[(size_t)y * (size_t)Pitch + (size_t)x];
+        }
+        if (!GPUChanged)
+            return reinterpret_cast<const uint32_t*>(Pixels.data() + (size_t)y * (size_t)Pitch)[x];
+        // Hit tests and pixel getters often read one pixel from a GPU-resident
+        // layer; avoid syncing the entire CPU shadow for a single sample.
+        if (HasLiveGpuTarget())
+        {
+            uint32_t color = 0;
+            if (krkrwgpu3::wg::TargetReadPixel(GpuTarget, (uint32_t)x, (uint32_t)y, color))
+                return color;
+        }
+        if (!SyncCPU())
+            return 0;
         return reinterpret_cast<const uint32_t*>(Pixels.data() + (size_t)y * (size_t)Pitch)[x];
     }
     void SetPoint(int x, int y, uint32_t color) override
@@ -631,7 +660,7 @@ bool tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
     return !overBudget();
 }
 
-void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount)
+void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount, bool evictDirty)
 {
     const bool keepWindowAliases = (targetBytes > 0 || targetCount > 0);
     auto isProtected = [&](const tTVPWgpuTexture2D* t) {
@@ -649,7 +678,9 @@ void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount)
     for (tTVPWgpuTexture2D* cur = Tail; cur && overTarget();)
     {
         tTVPWgpuTexture2D* prev = cur->LruPrev;
-        if (!isProtected(cur))
+        const bool isWindowAlias = cur->HasLiveGpuTarget() &&
+                                   krkrwgpu3::TVPIsWindowAliasedTarget(cur->GpuTarget);
+        if (!isProtected(cur) && (evictDirty || isWindowAlias))
             cur->EvictFromGpu();
         cur = prev;
     }
@@ -661,12 +692,18 @@ void tTVPWgpuGpuCache::OnCompact(tjs_int level)
     // budget; release them on any compact request so they do not survive
     // background/minimize memory pressure.
     krkrwgpu3::wg::TrimCaches();
+    // Explicit compact requests are delivered on the main/UI thread. Evict
+    // CPU-clean targets and Rust scratch snapshots without synchronously
+    // reading back ordinary GPU-dirty targets here: that stalls transitions
+    // and saveload screen changes by tens to hundreds of milliseconds. Only
+    // window aliases are still invalidated on MAX (falling back to the window
+    // texture), and EvictForAllocation still bounds dirty targets on demand.
     if (level >= TVP_COMPACT_LEVEL_MAX)
-        TrimToBudget(0, 0);
+        TrimToBudget(0, 0, false);
     else if (level >= TVP_COMPACT_LEVEL_MINIMIZE)
-        TrimToBudget(32u * 1024u * 1024u, 128u);
+        TrimToBudget(32u * 1024u * 1024u, 128u, false);
     else if (level >= TVP_COMPACT_LEVEL_DEACTIVATE)
-        TrimToBudget(96u * 1024u * 1024u, 512u);
+        TrimToBudget(96u * 1024u * 1024u, 512u, false);
 }
 
 class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
@@ -977,6 +1014,91 @@ public:
         return synced;
     }
 
+    bool TryOperateRectQuad(iTVPRenderMethod* method,
+                            iTVPTexture2D* target,
+                            iTVPTexture2D* reftar,
+                            const tTVPRect& rcclip,
+                            const tTVPPointD* dstpt,
+                            const tTVPPointD* srcpt,
+                            const tRenderTexQuadArray& textures,
+                            bool perspective)
+    {
+        if (!method || !target || !dstpt || !srcpt || textures.size() != 1 ||
+            !textures[0].first || !textures[0].second)
+            return false;
+        bool isRect;
+        tTVPRect dstrect;
+        tTVPRect refrect;
+        if (perspective)
+        {
+            isRect = isDoubleEqual(srcpt[0].y, srcpt[1].y) &&
+                     isDoubleEqual(srcpt[1].x, srcpt[3].x) &&
+                     isDoubleEqual(srcpt[0].x, srcpt[2].x) &&
+                     isDoubleEqual(srcpt[2].y, srcpt[3].y) &&
+                     isDoubleEqual(dstpt[0].y, dstpt[1].y) &&
+                     isDoubleEqual(dstpt[1].x, dstpt[3].x) &&
+                     isDoubleEqual(dstpt[0].x, dstpt[2].x) &&
+                     isDoubleEqual(dstpt[2].y, dstpt[3].y);
+            dstrect = tTVPRect(dstpt[0].x, dstpt[0].y, dstpt[2].x, dstpt[2].y);
+            refrect = tTVPRect(srcpt[0].x, srcpt[0].y, srcpt[2].x, srcpt[2].y);
+        }
+        else
+        {
+            isRect = isDoubleEqual(srcpt[0].y, srcpt[1].y) &&
+                     isDoubleEqual(srcpt[1].x, srcpt[5].x) &&
+                     isDoubleEqual(srcpt[0].x, srcpt[2].x) &&
+                     isDoubleEqual(srcpt[2].y, srcpt[5].y) &&
+                     isDoubleEqual(dstpt[0].y, dstpt[1].y) &&
+                     isDoubleEqual(dstpt[1].x, dstpt[5].x) &&
+                     isDoubleEqual(dstpt[0].x, dstpt[2].x) &&
+                     isDoubleEqual(dstpt[2].y, dstpt[5].y);
+            dstrect = tTVPRect(dstpt[0].x, dstpt[0].y, dstpt[5].x, dstpt[5].y);
+            refrect = tTVPRect(srcpt[0].x, srcpt[0].y, srcpt[5].x, srcpt[5].y);
+        }
+        if (!isRect)
+            return false;
+        if (dstrect.left > dstrect.right || dstrect.top > dstrect.bottom ||
+            refrect.left > refrect.right || refrect.top > refrect.bottom)
+            return false;
+        if (refrect.right < refrect.left && dstrect.right < dstrect.left)
+        {
+            std::swap(refrect.left, refrect.right);
+            std::swap(dstrect.left, dstrect.right);
+        }
+        if (refrect.bottom < refrect.top && dstrect.bottom < dstrect.top)
+        {
+            std::swap(refrect.bottom, refrect.top);
+            std::swap(dstrect.bottom, dstrect.top);
+        }
+        const tTVPRect targetRect(0, 0, target->GetWidth(), target->GetHeight());
+        tTVPRect clipBounds;
+        if (!TVPIntersectRect(&clipBounds, rcclip, targetRect))
+            return true;
+        tTVPRect rcdest;
+        if (!TVPIntersectRect(&rcdest, clipBounds, dstrect))
+            return true;
+        const tjs_int dw = dstrect.get_width();
+        const tjs_int dh = dstrect.get_height();
+        const tjs_int rw = refrect.get_width();
+        const tjs_int rh = refrect.get_height();
+        if (dw <= 0 || dh <= 0)
+            return true;
+        if (rcdest.left > dstrect.left)
+            refrect.left += (float)rw / dw * (rcdest.left - dstrect.left);
+        if (rcdest.right < dstrect.right)
+            refrect.right -= (float)rw / dw * (dstrect.right - rcdest.right);
+        if (rcdest.top > dstrect.top)
+            refrect.top += (float)rh / dh * (rcdest.top - dstrect.top);
+        if (rcdest.bottom < dstrect.bottom)
+            refrect.bottom -= (float)rh / dh * (dstrect.bottom - rcdest.bottom);
+        // Route axis-aligned geometry through the same GPU/CPU OperateRect
+        // path instead of forcing a full GPU->CPU readback in the inherited
+        // software implementation.
+        tRenderTexRectArray::Element elems[1] = {{textures[0].first, refrect}};
+        OperateRect(method, target, reftar, rcdest, tRenderTexRectArray(elems, 1));
+        return true;
+    }
+
     void OperateTriangles(iTVPRenderMethod* method,
                           int nTriangles,
                           iTVPTexture2D* target,
@@ -985,6 +1107,10 @@ public:
                           const tTVPPointD* pttar,
                           const tRenderTexQuadArray& textures) override
     {
+        if (textures.size() == 1 && textures[0].second &&
+            TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                               textures, false))
+            return;
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";
         const unsigned int methodCount = ++GPUFallbackByMethod[methodName];
@@ -1006,6 +1132,10 @@ public:
                             const tTVPPointD* pttar,
                             const tRenderTexQuadArray& textures) override
     {
+        if (nQuads == 1 && textures.size() == 1 && textures[0].second &&
+            TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                               textures, true))
+            return;
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";
         const unsigned int methodCount = ++GPUFallbackByMethod[methodName];

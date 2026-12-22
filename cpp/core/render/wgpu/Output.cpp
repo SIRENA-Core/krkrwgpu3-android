@@ -350,6 +350,18 @@ bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pi
     return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
 }
 
+bool TargetReadPixel(uint64_t target, uint32_t x, uint32_t y, uint32_t& color)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    return presenter && krwg_target_read_pixel(presenter, target, x, y, &color);
+}
+
 void TargetDestroy(uint64_t target)
 {
     if (presenter && target)

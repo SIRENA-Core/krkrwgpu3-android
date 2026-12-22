@@ -62,6 +62,10 @@ bool krwg_target_read(struct KrPresenter* presenter, uint64_t target, uint8_t* d
 // krwg_target_upload_rect). Flushes queued frame commands.
 bool krwg_target_read_top_down(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                                size_t length, uint32_t pitch);
+// Synchronous single-pixel layer readback (row 0 = top). Flushes queued frame
+// commands. Returns RGBA bytes packed little-endian (r bits 0..7, a 24..31).
+bool krwg_target_read_pixel(struct KrPresenter* presenter, uint64_t target, uint32_t x,
+                            uint32_t y, uint32_t* out);
 void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);
 // Clear a target to rgba bytes (r in bits 0..7, g 8..15, b 16..23, a 24..31).
 bool krwg_target_clear(struct KrPresenter* presenter, uint64_t target, uint32_t rgba);
