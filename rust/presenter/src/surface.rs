@@ -221,6 +221,13 @@ pub unsafe extern "C" fn krwg_presenter_destroy(ptr: *mut Presenter) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_presenter_discard_frame(ptr: *mut Presenter) {
+    if let Some(p) = unsafe { ptr.as_mut() } {
+        p.renderer.discard_frame();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_surface_open(
     ptr: *mut Presenter,
     native_window: *mut c_void,

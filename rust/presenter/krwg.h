@@ -19,6 +19,8 @@ struct KrSurface;
 uint32_t krwg_abi_version(void); // 2
 struct KrPresenter* krwg_presenter_create(void);
 void krwg_presenter_destroy(struct KrPresenter* presenter);
+// Drops queued frame commands without submitting or presenting them.
+void krwg_presenter_discard_frame(struct KrPresenter* presenter);
 // Copies the last presenter/surface creation error detail into dst and
 // NUL-terminates it (truncated to capacity - 1 bytes). Returns true when a
 // non-empty error detail is available.

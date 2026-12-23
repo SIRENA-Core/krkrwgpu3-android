@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use wgpu::*;
 
-const MAX_DRAWS: usize = 8192;
-const MAX_COMMANDS: usize = 16384;
+const MAX_DRAWS: usize = 16384;
+const MAX_COMMANDS: usize = 32768;
 const MAX_VERTICES: u32 = 1 << 16;
 const MAX_INDICES: u32 = 1 << 18;
-const MAX_FRAME_VERTICES: usize = 1 << 22;
-const MAX_FRAME_INDICES: usize = 1 << 23;
+const MAX_FRAME_VERTICES: usize = 1 << 24;
+const MAX_FRAME_INDICES: usize = 1 << 24;
 const MAX_RESOURCES: usize = 512;
 const MAX_DIM: u32 = 8192;
 const UNIFORM_SIZE: u64 = 64;
@@ -381,36 +381,51 @@ impl Renderer {
         blend: MeshBlend,
         stencil: Option<StencilKey>,
     ) -> RenderPipeline {
-        let depth_stencil = stencil.map(|key| {
-            let face = StencilFaceState {
-                compare: if key.less_equal {
-                    CompareFunction::LessEqual
-                } else {
-                    CompareFunction::Always
+        // Every mesh pipeline shares the Depth24PlusStencil8 attachment so draws
+        // with and without stencil state can stay in one render pass. Non-stencil
+        // draws compare Always and keep the stencil untouched.
+        let (face, write_mask) = match stencil {
+            Some(key) => (
+                StencilFaceState {
+                    compare: if key.less_equal {
+                        CompareFunction::LessEqual
+                    } else {
+                        CompareFunction::Always
+                    },
+                    fail_op: StencilOperation::Keep,
+                    depth_fail_op: StencilOperation::Keep,
+                    pass_op: if key.replace {
+                        StencilOperation::Replace
+                    } else {
+                        StencilOperation::Keep
+                    },
                 },
-                fail_op: StencilOperation::Keep,
-                depth_fail_op: StencilOperation::Keep,
-                pass_op: if key.replace {
-                    StencilOperation::Replace
-                } else {
-                    StencilOperation::Keep
+                u32::from(key.write_mask),
+            ),
+            None => (
+                StencilFaceState {
+                    compare: CompareFunction::Always,
+                    fail_op: StencilOperation::Keep,
+                    depth_fail_op: StencilOperation::Keep,
+                    pass_op: StencilOperation::Keep,
                 },
-            };
-            // Depth24PlusStencil8 has a depth aspect, so wgpu requires
-            // depth_write_enabled to be Some; the depth test is always disabled
-            // for the mesh pipeline (motionplayer only uses stencil).
-            DepthStencilState {
-                format: TextureFormat::Depth24PlusStencil8,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: StencilState {
-                    front: face,
-                    back: face,
-                    read_mask: 0xFF,
-                    write_mask: u32::from(key.write_mask),
-                },
-                bias: Default::default(),
-            }
+                0,
+            ),
+        };
+        // Depth24PlusStencil8 has a depth aspect, so wgpu requires
+        // depth_write_enabled to be Some; the depth test is always disabled
+        // for the mesh pipeline (motionplayer only uses stencil).
+        let depth_stencil = Some(DepthStencilState {
+            format: TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::Always),
+            stencil: StencilState {
+                front: face,
+                back: face,
+                read_mask: 0xFF,
+                write_mask,
+            },
+            bias: Default::default(),
         });
         device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("TVP mesh"),
@@ -601,6 +616,11 @@ impl Renderer {
         for id in std::mem::take(&mut self.retired) {
             self.forget_resource(id);
         }
+    }
+
+    pub fn discard_frame(&mut self) {
+        self.frame = FrameState::default();
+        self.release_retired();
     }
 
     pub fn upload_texture(
@@ -1110,7 +1130,6 @@ impl Renderer {
                 }
                 FrameCmd::Draw(slot) => {
                     let target = frame.draws[slot].target;
-                    let has_stencil = frame.draws[slot].stencil_key().is_some();
                     if frame.draws[slot].needs_snapshot() {
                         let src = &self
                             .resources
@@ -1130,8 +1149,7 @@ impl Renderer {
                         match frame.cmds[end] {
                             FrameCmd::Draw(next)
                                 if frame.draws[next].target == target
-                                    && !frame.draws[next].needs_snapshot()
-                                    && frame.draws[next].stencil_key().is_some() == has_stencil =>
+                                    && !frame.draws[next].needs_snapshot() =>
                             {
                                 end += 1
                             }
@@ -1145,23 +1163,7 @@ impl Renderer {
                         .image
                         .view
                         .clone();
-                    let stencil_view = if has_stencil {
-                        Some(self.ensure_stencil(target).ok_or("missing stencil target")?)
-                    } else {
-                        None
-                    };
-                    let depth_stencil_attachment =
-                        stencil_view.as_ref().map(|view| RenderPassDepthStencilAttachment {
-                            view,
-                            depth_ops: Some(Operations {
-                                load: LoadOp::Load,
-                                store: StoreOp::Store,
-                            }),
-                            stencil_ops: Some(Operations {
-                                load: LoadOp::Load,
-                                store: StoreOp::Store,
-                            }),
-                        });
+                    let stencil_view = self.ensure_stencil(target).ok_or("missing stencil target")?;
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("TVP mesh pass"),
                         color_attachments: &[Some(RenderPassColorAttachment {
@@ -1173,7 +1175,17 @@ impl Renderer {
                                 store: StoreOp::Store,
                             },
                         })],
-                        depth_stencil_attachment,
+                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                            view: &stencil_view,
+                            depth_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                        }),
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,

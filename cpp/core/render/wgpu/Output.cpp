@@ -237,6 +237,7 @@ int Present(uint64_t generation)
         return 0;
     if (error)
     {
+        krwg_presenter_discard_frame(presenter);
         error = false;
         return 0;
     }
@@ -245,6 +246,8 @@ int Present(uint64_t generation)
     const int result = krwg_present_layers(presenter, surface, commands.data(), commands.size());
     if (!Active())
         return 0;
+    if (result < 0)
+        krwg_presenter_discard_frame(presenter);
     if (result > 0)
         submitted = generation;
     return result;
