@@ -2320,12 +2320,12 @@ bool tTVPNativeBaseBitmap::AssignBitmap(const tTVPNativeBaseBitmap& rhs)
 }
 bool tTVPNativeBaseBitmap::AssignTexture(iTVPTexture2D* tex)
 {
-    if (Bitmap == tex)
+    if (!tex || Bitmap == tex)
         return false;
 
+    tex->AddRef();
     Bitmap->Release();
     Bitmap = tex; // CreateTexture2D(bmp);
-    Bitmap->AddRef();
 
     // font information are not copyed
     FontChanged = true; // informs internal font information is invalidated

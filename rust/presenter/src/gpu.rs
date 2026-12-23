@@ -9,8 +9,9 @@ const MAX_COMMANDS: usize = 16384;
 const MAX_BATCH_LAYER_OPS: usize = 256;
 const MAX_BATCH_COPIES: usize = 32;
 const MAX_BIND_CACHE: usize = 1024;
-const MAX_VERTICES: u32 = 1 << 16;
-const MAX_INDICES: u32 = 1 << 18;
+pub(crate) const MAX_VERTICES: u32 = 1 << 16;
+pub(crate) const MAX_INDICES: u32 = 1 << 18;
+const MAX_MESH_PIPELINE_CACHE: usize = 2048;
 const MAX_FRAME_VERTICES: usize = 1 << 22;
 const MAX_FRAME_INDICES: usize = 1 << 23;
 const MAX_RESOURCES: usize = 8192;
@@ -829,6 +830,9 @@ impl Renderer {
         if let Some(pipeline) = self.mesh_pipelines.get(&key) {
             return pipeline.clone();
         }
+        if self.mesh_pipelines.len() >= MAX_MESH_PIPELINE_CACHE {
+            self.mesh_pipelines.clear();
+        }
         let pipeline = Self::create_mesh_pipeline(
             &self.device,
             &self.mesh_shader,
@@ -1072,17 +1076,40 @@ impl Renderer {
     }
 
     fn trim_large_snapshots(&mut self) {
-        if Self::snapshot_bytes(&self.layer_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
-            self.layer_snapshot = None;
-            self.bind_cache.clear();
-        }
-        if Self::snapshot_bytes(&self.layer_op_dst_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
-            self.layer_op_dst_snapshot = None;
-            self.layer_op_bind_cache.clear();
-        }
-        if Self::snapshot_bytes(&self.layer_op_src_snapshot) > MAX_RETAINED_SNAPSHOT_BYTES {
-            self.layer_op_src_snapshot = None;
-            self.layer_op_bind_cache.clear();
+        let mut sizes = [
+            Self::snapshot_bytes(&self.layer_snapshot),
+            Self::snapshot_bytes(&self.layer_op_dst_snapshot),
+            Self::snapshot_bytes(&self.layer_op_src_snapshot),
+        ];
+        let mut total: u64 = sizes.iter().sum();
+        while total > MAX_RETAINED_SNAPSHOT_BYTES {
+            let mut victim: Option<usize> = None;
+            for i in 0..sizes.len() {
+                if sizes[i] > 0
+                    && victim.is_none_or(|j| sizes[i] > sizes[j])
+                {
+                    victim = Some(i);
+                }
+            }
+            let Some(i) = victim else {
+                break;
+            };
+            total = total.saturating_sub(sizes[i]);
+            sizes[i] = 0;
+            match i {
+                0 => {
+                    self.layer_snapshot = None;
+                    self.bind_cache.clear();
+                }
+                1 => {
+                    self.layer_op_dst_snapshot = None;
+                    self.layer_op_bind_cache.clear();
+                }
+                _ => {
+                    self.layer_op_src_snapshot = None;
+                    self.layer_op_bind_cache.clear();
+                }
+            }
         }
     }
 
@@ -1090,10 +1117,11 @@ impl Renderer {
         if self.frame.cmds.is_empty() {
             let had_retired = !self.retired.is_empty();
             self.release_retired();
-            if had_retired {
-                let _ = self.device.poll(PollType::Poll);
-            }
+            let poll_failed = had_retired && self.device.poll(PollType::Poll).is_err();
             self.trim_large_snapshots();
+            if poll_failed {
+                return Err("device poll failed");
+            }
             return Ok(());
         }
         let frame = std::mem::take(&mut self.frame);
@@ -1109,8 +1137,12 @@ impl Renderer {
         };
         self.release_retired();
         self.trim_large_snapshots();
-        let _ = self.device.poll(PollType::Poll);
-        submit_res
+        let poll_res = self.device.poll(PollType::Poll);
+        submit_res?;
+        if poll_res.is_err() {
+            return Err("device poll failed");
+        }
+        Ok(())
     }
 
     pub fn flush_and_poll(&mut self) -> Result<(), &'static str> {
@@ -1118,7 +1150,9 @@ impl Renderer {
             return self.flush_frame();
         }
         self.trim_large_snapshots();
-        let _ = self.device.poll(PollType::Poll);
+        if self.device.poll(PollType::Poll).is_err() {
+            return Err("device poll failed");
+        }
         Ok(())
     }
 
@@ -1928,7 +1962,13 @@ impl Renderer {
                         bind_groups.push(group);
                         continue;
                     }
-                    self.bind_cache.insert(key, group);
+                    if self.bind_cache.len() < MAX_BIND_CACHE {
+                        bind_groups.push(group.clone());
+                        self.bind_cache.insert(key, group);
+                    } else {
+                        bind_groups.push(group);
+                    }
+                    continue;
                 }
                 bind_groups.push(self.bind_cache[&key].clone());
             }
@@ -2089,9 +2129,15 @@ impl Renderer {
                             },
                         ],
                     });
-                    self.layer_op_bind_cache.insert(key, group);
+                    if self.layer_op_bind_cache.len() < MAX_BIND_CACHE {
+                        layer_op_bind_groups.push(group.clone());
+                        self.layer_op_bind_cache.insert(key, group);
+                    } else {
+                        layer_op_bind_groups.push(group);
+                    }
+                } else {
+                    layer_op_bind_groups.push(self.layer_op_bind_cache[&key].clone());
                 }
-                layer_op_bind_groups.push(self.layer_op_bind_cache[&key].clone());
             }
         }
         let mut i = 0usize;

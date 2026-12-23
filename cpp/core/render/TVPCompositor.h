@@ -139,14 +139,14 @@ public:
     // 直接更新目标内容（整幅上传；用于 GPU 纹理的像素上传）。
     // GL 走 glTexSubImage2D，Vulkan 走 staging buffer + copy，
     // 软渲染直接写缓冲。调用后目标内容立即可作为采样/回读源。
-    virtual void UpdateTargetTexture(void* target,
+    virtual bool UpdateTargetTexture(void* target,
                                      const uint8_t* pixels,
                                      int width,
                                      int height,
                                      int pitch) = 0;
 
     virtual void* CreateTexture(int width, int height) = 0;
-    virtual void UpdateTexture(void* texture,
+    virtual bool UpdateTexture(void* texture,
                                const uint8_t* pixels,
                                int width,
                                int height,
@@ -280,6 +280,8 @@ public:
     // 后端信息采集（GL 的厂商/版本/扩展日志等），无操作默认实现
     virtual void FetchInfo() {}
     virtual void Shutdown() {}
+    // Drop reclaimable scratch buffers owned by the backend on compact.
+    virtual void ReleaseCompactCaches() {}
 };
 
 void TVPInitializeRenderBackend();

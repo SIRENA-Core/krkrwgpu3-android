@@ -443,8 +443,8 @@ void DrawDeviceD3D::ComposeLayerManager(int index, void* target)
                 ScratchTexture = Backend->CreateTexture(bufW, bufH);
             if (ScratchTexture)
             {
-                Backend->UpdateTexture(ScratchTexture, data, bufW, bufH, pitch);
-                srcTex = ScratchTexture;
+                if (Backend->UpdateTexture(ScratchTexture, data, bufW, bufH, pitch))
+                    srcTex = ScratchTexture;
             }
         }
     }

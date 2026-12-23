@@ -64,6 +64,9 @@ fn layer(in: VsOut) -> vec4f {
 fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
+    // Reference alpha test uses texel.a * modulation.a * opacity only (mask is
+    // a binary pass and uniform_color is not part of the threshold input).
+    let source_alpha = color.a;
     if ((u.flags & 1u) != 0u) {
         // Layer targets and GPU-drawn masks share the same top-down row order;
         // normalize by target size so differently-sized masks still scale.
@@ -80,7 +83,7 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     color = color * u.modulation;
     // Alpha test follows the modulated source alpha (including opacity), before
     // constant-alpha / force-opaque blend flags rewrite color.a.
-    let test_alpha = color.a * u.opacity;
+    let test_alpha = source_alpha * u.modulation.a * u.opacity;
     if ((u.flags & 8u) != 0u) {
         color.a = 1.0;
     }

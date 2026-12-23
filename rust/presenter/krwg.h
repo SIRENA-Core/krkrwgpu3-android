@@ -54,8 +54,9 @@ bool krwg_target_upload(struct KrPresenter* presenter, uint64_t target, uint32_t
 bool krwg_target_upload_rect(struct KrPresenter* presenter, uint64_t target, uint32_t x,
                              uint32_t y, uint32_t w, uint32_t h, uint32_t pitch,
                              const uint8_t* data, size_t length);
-// Synchronous legacy readback (bottom-up rows like GL, pitch >= w*4; pairs with
-// krwg_target_upload). Flushes queued frame commands.
+// Synchronous legacy readback (flips the bottom-up physical rows back to the
+// uploaded top-down row order, pitch >= w*4; pairs with krwg_target_upload).
+// Flushes queued frame commands. Do not mix with krwg_target_read_top_down.
 bool krwg_target_read(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                       size_t length, uint32_t pitch);
 // Synchronous layer readback (row 0 = top, pitch >= w*4; pairs with
@@ -115,8 +116,8 @@ struct KrMeshCmd
                     //   2 LEQUAL REPLACE, 3 ALWAYS REPLACE
                     // bits 4..11 stencil reference value
                     // bits 12..19 stencil write mask (maskRef, used by modes 2/3)
-                    // bits 20..27 alpha test threshold (0 = off; modulated source alpha * opacity * 255 < threshold discarded)
-                    // bit 28: stencil-clear command (clears target stencil only; no mesh draw)
+                    // bits 20..27 alpha test threshold (0 = off; texel alpha * modulation.a * opacity * 255 < threshold discarded)
+                    // bit 28: stencil-clear command (clears target stencil only; no mesh draw; vertex/index args ignored)
                     // bits 29..31 reserved (must be 0)
     uint32_t blend; // 0/3 alpha, 1/4 mul, 21 uniform color, 30 PMA normal, 31 PMA add, 32 PMA mul
                     // 40 motion Alpha, 41 motion AlphaAdd, 42 PsAdd, 43 PsSub, 44 PsMul, 45 PsScreen

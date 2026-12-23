@@ -536,6 +536,7 @@ public:
 
     virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) override
     {
+        retryUpdateRequested = false;
         if (!tex)
             return;
         if (pSprite->texture.gpuTexture == 0)

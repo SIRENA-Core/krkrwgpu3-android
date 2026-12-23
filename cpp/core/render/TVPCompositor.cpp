@@ -1291,22 +1291,25 @@ public:
     {
         return FindTarget(handle) ? handle : nullptr;
     }
-    void UpdateTargetTexture(void* handle,
+    bool UpdateTargetTexture(void* handle,
                              const uint8_t* pixels,
                              int width,
                              int height,
                              int pitch) override
     {
         Target* target = FindTarget(handle);
-        if (!target || !pixels)
-            return;
+        if (!target || !pixels || width <= 0 || height <= 0 || pitch <= 0)
+            return false;
         const int copyWidth = std::min(width, target->width);
         const int copyHeight = std::min(height, target->height);
+        if (copyWidth <= 0 || copyHeight <= 0)
+            return false;
         for (int y = 0; y < copyHeight; y++)
         {
             std::memcpy(target->pixels.data() + (size_t)y * target->width * 4,
                         pixels + (size_t)y * pitch, (size_t)copyWidth * 4);
         }
+        return true;
     }
     void* CreateTexture(int width, int height) override
     {
@@ -1319,18 +1322,21 @@ public:
         Textures.push_back(texture);
         return texture;
     }
-    void UpdateTexture(void* handle, const uint8_t* pixels, int width, int height, int pitch) override
+    bool UpdateTexture(void* handle, const uint8_t* pixels, int width, int height, int pitch) override
     {
         Texture* texture = FindTexture(handle);
-        if (!texture || !pixels)
-            return;
+        if (!texture || !pixels || width <= 0 || height <= 0 || pitch <= 0)
+            return false;
         const int copyWidth = std::min(width, texture->width);
         const int copyHeight = std::min(height, texture->height);
+        if (copyWidth <= 0 || copyHeight <= 0)
+            return false;
         for (int y = 0; y < copyHeight; y++)
         {
             std::memcpy(texture->pixels.data() + (size_t)y * texture->width * 4,
                         pixels + (size_t)y * pitch, (size_t)copyWidth * 4);
         }
+        return true;
     }
     void DestroyTexture(void* handle) override
     {
@@ -2616,21 +2622,22 @@ public:
     {
         return FindTarget(handle) ? handle : nullptr;
     }
-    void UpdateTargetTexture(void* handle,
+    bool UpdateTargetTexture(void* handle,
                              const uint8_t* pixels,
                              int width,
                              int height,
                              int pitch) override
     {
         Target* target = FindTarget(handle);
-        if (!target || !pixels)
-            return;
+        if (!target || !pixels || width <= 0 || height <= 0 || pitch <= 0)
+            return false;
         glBindTexture(GL_TEXTURE_2D, target->colorTex);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        return true;
     }
     void* CreateTexture(int width, int height) override
     {
@@ -2680,11 +2687,11 @@ public:
         Textures.push_back(texture);
         return texture;
     }
-    void UpdateTexture(void* handle, const uint8_t* pixels, int width, int height, int pitch) override
+    bool UpdateTexture(void* handle, const uint8_t* pixels, int width, int height, int pitch) override
     {
         Texture* texture = FindTexture(handle);
-        if (!texture || !pixels)
-            return;
+        if (!texture || !pixels || width <= 0 || height <= 0 || pitch <= 0)
+            return false;
         glBindTexture(GL_TEXTURE_2D, texture->id);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -2692,6 +2699,7 @@ public:
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glGenerateMipmap(GL_TEXTURE_2D);
+        return true;
     }
     void DestroyTexture(void* handle) override
     {

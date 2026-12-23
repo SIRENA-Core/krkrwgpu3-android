@@ -523,6 +523,7 @@ krkrwgpu3::EngineResult TickEngineScheduled()
         }
         if (result == -4)
         {
+            SDL_Delay(16);
             krkrwgpu3::TVPRequestPresent();
             return EngineResult::Continue;
         }
@@ -968,6 +969,7 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         }
         if (result == -4)
         {
+            SDL_Delay(16);
             krkrwgpu3::TVPRequestPresent();
             return EngineResult::Continue;
         }

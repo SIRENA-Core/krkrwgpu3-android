@@ -133,7 +133,8 @@ extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_EngineOutput_withdraw(JNIEnv
 
 bool HasDisplayedSurface()
 {
-    return surface && Active() && submitted == current->id;
+    std::lock_guard<std::mutex> guard(mutex);
+    return surface && current && current == pending && submitted == current->id;
 }
 
 void Close()
@@ -147,9 +148,9 @@ void Close()
     }
     submitted = 0;
     commands.clear();
-    current.reset();
     {
         std::lock_guard<std::mutex> guard(mutex);
+        current.reset();
         startupWake = false;
     }
     error = false;

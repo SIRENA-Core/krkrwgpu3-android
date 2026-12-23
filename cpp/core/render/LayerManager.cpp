@@ -89,8 +89,12 @@ void tTVPLayerManager::SetHoldAlpha(bool b)
 //---------------------------------------------------------------------------
 void tTVPLayerManager::EnsureDrawBufferSize(tjs_int w, tjs_int h)
 {
-    if (w <= 0 || h <= 0)
-        return;
+    // Match tTVPBaseTexture's minimum 1x1 bitmap instead of leaving DrawBuffer
+    // null for callers that request a zero-sized primary region.
+    if (w <= 0)
+        w = 1;
+    if (h <= 0)
+        h = 1;
     const tjs_uint32 clearColor = HoldAlpha ? 0xFF000000u : 0x00000000u;
     if (!DrawBuffer)
     {

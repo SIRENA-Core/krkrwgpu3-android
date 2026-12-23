@@ -1,5 +1,5 @@
 //! v2 C ABI: a persistent presenter (device, queue, resources) plus independent surfaces.
-use super::gpu::{LayerOp, LayerRef, MeshDraw, Renderer};
+use super::gpu::{LayerOp, LayerRef, MAX_INDICES, MAX_VERTICES, MeshDraw, Renderer};
 use super::Blend;
 use pollster::block_on;
 #[cfg(target_os = "android")]
@@ -248,7 +248,10 @@ pub unsafe extern "C" fn krwg_presenter_trim_caches(ptr: *mut Presenter) -> bool
         return false;
     };
     p.renderer.release_snapshots();
-    let _ = p.device.poll(PollType::Poll);
+    if p.device.poll(PollType::Poll).is_err() {
+        set_last_error("presenter trim cache poll failed");
+        return false;
+    }
     true
 }
 
@@ -608,12 +611,44 @@ pub unsafe extern "C" fn krwg_draw_mesh(
     let Some(p) = (unsafe { ptr.as_mut() }) else {
         return false;
     };
-    if cmd.is_null()
-        || vertices.is_null()
+    if cmd.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let cmd = unsafe { *cmd };
+    let scissor = {
+        let w = cmd.pad[1] & 0xffff;
+        let h = cmd.pad[1] >> 16;
+        if w == 0 || h == 0 {
+            None
+        } else {
+            Some([cmd.pad[0] & 0xffff, cmd.pad[0] >> 16, w, h])
+        }
+    };
+    let stencil_clear = cmd.flags & (1 << 28) != 0;
+    if stencil_clear {
+        // ClearStencil needs no mesh vertices/indices; keep the documented
+        // contract usable with null pointers and zero counts.
+        let draw = MeshDraw {
+            target: cmd.target,
+            texture: cmd.texture,
+            mask: cmd.mask,
+            flags: cmd.flags,
+            blend: cmd.blend,
+            opacity: cmd.opacity,
+            modulation: cmd.modulation,
+            uniform_color: cmd.uniform_color,
+            vertices: &[],
+            indices: &[],
+            scissor,
+        };
+        return p.renderer.draw_mesh(&draw);
+    }
+    if vertices.is_null()
         || indices.is_null()
         || vertex_count == 0
         || index_count == 0
-        || p.failed.load(Ordering::Acquire)
+        || vertex_count > MAX_VERTICES
+        || index_count > MAX_INDICES
     {
         return false;
     }
@@ -623,7 +658,6 @@ pub unsafe extern "C" fn krwg_draw_mesh(
     let Ok(index_len) = usize::try_from(index_count) else {
         return false;
     };
-    let cmd = unsafe { *cmd };
     let vertices = unsafe { std::slice::from_raw_parts(vertices, vertex_len) };
     let indices = unsafe { std::slice::from_raw_parts(indices, index_len) };
     let draw = MeshDraw {
@@ -637,15 +671,7 @@ pub unsafe extern "C" fn krwg_draw_mesh(
         uniform_color: cmd.uniform_color,
         vertices,
         indices,
-        scissor: {
-            let w = cmd.pad[1] & 0xffff;
-            let h = cmd.pad[1] >> 16;
-            if w == 0 || h == 0 {
-                None
-            } else {
-                Some([cmd.pad[0] & 0xffff, cmd.pad[0] >> 16, w, h])
-            }
-        },
+        scissor,
     };
     p.renderer.draw_mesh(&draw)
 }
@@ -693,6 +719,12 @@ pub unsafe extern "C" fn krwg_present_layers(
                 p.failed.store(true, Ordering::Release);
                 return -1;
             }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
+                return -1;
+            }
             return 0;
         }
         // Occluded is a normal transient state (fullscreen/minimize/covered
@@ -702,6 +734,12 @@ pub unsafe extern "C" fn krwg_present_layers(
             if let Err(error) = p.renderer.flush_and_poll() {
                 set_last_error(format!("offscreen flush failed: {error}"));
                 p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
                 return -1;
             }
             return -3;
@@ -726,12 +764,19 @@ pub unsafe extern "C" fn krwg_present_layers(
                 p.failed.store(true, Ordering::Release);
                 return -1;
             }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
+                return -1;
+            }
             return -4;
         }
         _ => return -1,
     };
     let view = frame.texture.create_view(&Default::default());
-    if p.renderer.draw_layers(s.format, &view, &refs).is_err() {
+    if let Err(error) = p.renderer.draw_layers(s.format, &view, &refs) {
+        set_last_error(format!("present layers failed: {error}"));
         return -1;
     }
     s.last_layers = unsafe { std::slice::from_raw_parts(layers, count) }.to_vec();

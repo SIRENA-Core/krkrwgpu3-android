@@ -12,13 +12,17 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
         std::vector<uint8_t> probeMirror;
         bool probeMirrorValid = false;
         bool probeNeedsRefresh = false;
-        bool probeFallbackFailed = false;
+        uint32_t probeFallbackCooldown = 0;
+    };
+    struct OverlayTexture
+    {
+        uint64_t texture = 0;
+        int width = 0, height = 0;
     };
     std::unordered_map<void*, WindowTexture> windows;
+    std::unordered_map<void*, OverlayTexture> overlays;
     std::vector<uint8_t> probeReadback;
     int width = 0, height = 0;
-    uint64_t overlayTexture = 0;
-    int overlayWidth = 0, overlayHeight = 0;
 
     static void SampleSceneProbe(const uint8_t* src,
                                  int pitch,
@@ -127,21 +131,26 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
         wg::Queue(resource, rect, blend);
     }
 
-    bool UploadOverlay(const uint8_t* pixels, int w, int h, int pitch)
+    uint64_t UploadOverlay(void* handle, const uint8_t* pixels, int w, int h, int pitch)
     {
-        if (!overlayTexture || overlayWidth != w || overlayHeight != h)
+        if (!handle || !pixels || w <= 0 || h <= 0 || pitch / 4 < w)
+            return 0;
+        auto& slot = overlays[handle];
+        if (!slot.texture || slot.width != w || slot.height != h)
         {
-            if (overlayTexture)
-                wg::TextureDestroy(overlayTexture);
-            overlayTexture = wg::TextureCreate((uint32_t)w, (uint32_t)h);
-            overlayWidth = w;
-            overlayHeight = h;
+            if (slot.texture)
+                wg::TextureDestroy(slot.texture);
+            slot.texture = wg::TextureCreate((uint32_t)w, (uint32_t)h);
+            slot.width = w;
+            slot.height = h;
         }
-        if (!overlayTexture || !pixels || w <= 0 || h <= 0 || pitch / 4 < w)
-            return false;
+        if (!slot.texture)
+            return 0;
         const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
-        return wg::TextureUpload(overlayTexture, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
-                                 pixels, span);
+        if (!wg::TextureUpload(slot.texture, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
+                               pixels, span))
+            return 0;
+        return slot.texture;
     }
 
 public:
@@ -154,11 +163,12 @@ public:
             delete static_cast<WindowTexture*>(kv.first);
         }
         windows.clear();
-        if (overlayTexture)
+        for (auto& kv : overlays)
         {
-            wg::TextureDestroy(overlayTexture);
-            overlayTexture = 0;
+            if (kv.second.texture)
+                wg::TextureDestroy(kv.second.texture);
         }
+        overlays.clear();
 #if defined(KR_WGPU_GPU_MESH)
         for (auto& kv : gpuTextures)
         {
@@ -173,6 +183,19 @@ public:
         }
         gpuTargets.clear();
 #endif
+    }
+
+    void ReleaseCompactCaches() override
+    {
+        std::vector<uint8_t>().swap(probeReadback);
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            std::vector<uint8_t>().swap(m.probeMirror);
+            m.probeMirrorValid = false;
+            m.probeFrame = 0;
+            m.probeFallbackCooldown = 0;
+        }
     }
 
     const char* GetName() const override { return "wgpu"; }
@@ -265,7 +288,7 @@ public:
         m.hasProbeStats = false;
         m.probeFrame = 0;
         m.probeNeedsRefresh = false;
-        m.probeFallbackFailed = false;
+        m.probeFallbackCooldown = 0;
         if (ProbeEnabled() && m.probeMirrorValid)
         {
             SampleSceneProbe(m.probeMirror.data(), static_cast<int>(dstPitch), w, h, m.probeStats);
@@ -304,7 +327,7 @@ public:
                 m.probeMirror.assign(probeReadback.begin(), probeReadback.begin() + bytes);
                 m.probeMirrorValid = true;
                 m.probeNeedsRefresh = false;
-                m.probeFallbackFailed = false;
+                m.probeFallbackCooldown = 0;
             }
         }
         wg::TargetDestroy(scratch);
@@ -341,7 +364,7 @@ public:
             m.probeMirror.shrink_to_fit();
             m.probeMirrorValid = false;
             m.probeNeedsRefresh = false;
-            m.probeFallbackFailed = false;
+            m.probeFallbackCooldown = 0;
         }
         UpdateProbeMirror(m, src, w, h, pitch, x, y, dw, dh);
         return true;
@@ -372,7 +395,7 @@ public:
             it->second.probeMirror.clear();
             it->second.probeMirrorValid = false;
             it->second.probeNeedsRefresh = false;
-            it->second.probeFallbackFailed = false;
+            it->second.probeFallbackCooldown = 0;
             return false;
         }
         const uint64_t nextAlias = static_cast<uint64_t>(sourceTexture);
@@ -384,7 +407,7 @@ public:
             it->second.probeMirror.shrink_to_fit();
             it->second.probeMirrorValid = false;
             it->second.probeNeedsRefresh = false;
-            it->second.probeFallbackFailed = false;
+            it->second.probeFallbackCooldown = 0;
         }
         TVPRequestPresent();
         return true;
@@ -454,7 +477,7 @@ public:
                 m.probeMirrorValid = false;
                 m.probeFrame = 0;
                 m.probeNeedsRefresh = true;
-                m.probeFallbackFailed = false;
+                m.probeFallbackCooldown = 0;
             }
         }
         return ok;
@@ -474,7 +497,7 @@ public:
             m.probeMirror.clear();
             m.probeMirrorValid = false;
             m.probeNeedsRefresh = false;
-            m.probeFallbackFailed = false;
+            m.probeFallbackCooldown = 0;
         }
     }
 
@@ -500,17 +523,17 @@ public:
             }
             if (m.aliasTarget == 0 && ProbeEnabled())
             {
-                if (m.probeNeedsRefresh && !m.probeFallbackFailed)
+                if (m.probeNeedsRefresh)
                 {
                     m.probeNeedsRefresh = false;
                     if (ProbeWindowTextureFallback(m, m.probeStats))
                     {
                         m.hasProbeStats = true;
-                        m.probeFallbackFailed = false;
+                        m.probeFallbackCooldown = 0;
                     }
                     else
                     {
-                        m.probeFallbackFailed = true;
+                        m.probeFallbackCooldown = 30;
                     }
                 }
                 if (!m.hasProbeStats && m.probeMirrorValid &&
@@ -520,18 +543,20 @@ public:
                                      m.probeStats);
                     m.hasProbeStats = true;
                 }
-                else if (!m.hasProbeStats && !m.probeMirrorValid && !m.probeFallbackFailed)
+                else if (!m.hasProbeStats && !m.probeMirrorValid && m.probeFallbackCooldown == 0)
                 {
                     if (ProbeWindowTextureFallback(m, m.probeStats))
                     {
                         m.hasProbeStats = true;
-                        m.probeFallbackFailed = false;
+                        m.probeFallbackCooldown = 0;
                     }
                     else
                     {
-                        m.probeFallbackFailed = true;
+                        m.probeFallbackCooldown = 30;
                     }
                 }
+                if (m.probeFallbackCooldown > 0)
+                    --m.probeFallbackCooldown;
             }
 
             if (!m.hasProbeStats)
@@ -611,10 +636,13 @@ public:
         }
         const float rect[4] = {x / width, y / height, w / width, h / height};
         auto* image = FindTexture(handle);
-        if (!image || !UploadOverlay(image->pixels.data(), image->width, image->height,
-                                     image->width * 4))
+        const uint64_t overlay =
+            image ? UploadOverlay(handle, image->pixels.data(), image->width, image->height,
+                                  image->width * 4)
+                  : 0;
+        if (!overlay)
             return wg::Failed();
-        wg::Queue(overlayTexture, rect, 1);
+        wg::Queue(overlay, rect, 1);
     }
 
 #if defined(KR_WGPU_GPU_MESH)
@@ -630,19 +658,26 @@ public:
         return texture;
     }
 
-    void UpdateTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch) override
+    bool UpdateTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch) override
     {
         auto* texture = FindGpuTexture(handle);
         if (!texture || !pixels || pitch <= 0)
-            return;
+            return false;
         const int uw = std::min(w, texture->width);
         const int uh = std::min(h, texture->height);
         if (uw <= 0 || uh <= 0 || pitch / 4 < uw)
-            return wg::Failed();
+        {
+            wg::Failed();
+            return false;
+        }
         const size_t span = size_t(pitch) * (uh - 1) + size_t(uw) * 4;
         if (!wg::TextureUpload(texture->id, 0, 0, (uint32_t)uw, (uint32_t)uh, (uint32_t)pitch,
                                pixels, span))
+        {
             wg::Failed();
+            return false;
+        }
+        return true;
     }
 
     void DestroyTexture(void* handle) override
@@ -748,22 +783,28 @@ public:
         return TVPSoftwareRenderBackend::GetTargetTexture(handle);
     }
 
-    void UpdateTargetTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch)
+    bool UpdateTargetTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch)
         override
     {
         auto* target = FindGpuTarget(handle);
         if (!target)
         {
-            TVPSoftwareRenderBackend::UpdateTargetTexture(handle, pixels, w, h, pitch);
-            return;
+            return TVPSoftwareRenderBackend::UpdateTargetTexture(handle, pixels, w, h, pitch);
         }
         if (!pixels || w <= 0 || h <= 0 || w > target->width || h > target->height ||
-            pitch / 4 < w)
-            return wg::Failed();
+            pitch <= 0 || pitch / 4 < w)
+        {
+            wg::Failed();
+            return false;
+        }
         const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
         if (!wg::TargetUploadRect(target->id, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
                                   pixels, span))
+        {
             wg::Failed();
+            return false;
+        }
+        return true;
     }
 
     void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override

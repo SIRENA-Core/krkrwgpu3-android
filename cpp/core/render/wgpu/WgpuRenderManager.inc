@@ -80,6 +80,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
     int DirtyY0 = 0;
     int DirtyX1 = 0;
     int DirtyY1 = 0;
+    uint64_t DirtyVersion = 0;
 
     int PixelSize() const { return Format == TVPTextureFormat::Gray ? 1 : 4; }
 
@@ -90,6 +91,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         DirtyY0 = 0;
         DirtyX1 = Width;
         DirtyY1 = Height;
+        ++DirtyVersion;
     }
 
     void ClearDirty()
@@ -99,6 +101,20 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         DirtyY0 = Height;
         DirtyX1 = 0;
         DirtyY1 = 0;
+        ++DirtyVersion;
+    }
+
+    bool ClearDirtyIfUnchanged(uint64_t version)
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        if (DirtyVersion != version)
+            return false;
+        DirtyX0 = Width;
+        DirtyY0 = Height;
+        DirtyX1 = 0;
+        DirtyY1 = 0;
+        ++DirtyVersion;
+        return true;
     }
 
     void ExpandDirty(int x0, int y0, int x1, int y1)
@@ -124,16 +140,24 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
             DirtyX1 = std::max(DirtyX1, x1);
             DirtyY1 = std::max(DirtyY1, y1);
         }
+        ++DirtyVersion;
     }
 
-    bool GetDirtyRect(int& x0, int& y0, int& x1, int& y1) const
+    bool GetDirtySnapshot(int& x0, int& y0, int& x1, int& y1, uint64_t& version) const
     {
         std::lock_guard<std::mutex> lock(DirtyMutex);
         x0 = DirtyX0;
         y0 = DirtyY0;
         x1 = DirtyX1;
         y1 = DirtyY1;
+        version = DirtyVersion;
         return x0 < x1 && y0 < y1;
+    }
+
+    bool GetDirtyRect(int& x0, int& y0, int& x1, int& y1) const
+    {
+        uint64_t version = 0;
+        return GetDirtySnapshot(x0, y0, x1, y1, version);
     }
 
     void AllocateCPU()
@@ -347,7 +371,8 @@ public:
         if (CPUChanged && !GPUChanged)
         {
             int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
-            const bool hasDirty = GetDirtyRect(dx0, dy0, dx1, dy1);
+            uint64_t dirtyVersion = 0;
+            const bool hasDirty = GetDirtySnapshot(dx0, dy0, dx1, dy1, dirtyVersion);
             const int x0 = std::max(0, std::min(dx0, (int)Width));
             const int y0 = std::max(0, std::min(dy0, (int)Height));
             const int x1 = std::max(0, std::min(dx1, (int)Width));
@@ -366,9 +391,10 @@ public:
                     return 0;
                 }
             }
-            CPUChanged = false;
+            // A concurrent CPU writer may have expanded the dirty rect while
+            // the snapshot was being uploaded; keep the flag set in that case.
+            CPUChanged = !ClearDirtyIfUnchanged(dirtyVersion);
             GPUChanged = false;
-            ClearDirty();
         }
         return GpuTarget;
     }
@@ -425,7 +451,8 @@ public:
             return true;
         }
         int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
-        const bool hasDirty = GetDirtyRect(dx0, dy0, dx1, dy1);
+        uint64_t dirtyVersion = 0;
+        const bool hasDirty = GetDirtySnapshot(dx0, dy0, dx1, dy1, dirtyVersion);
         const int x0 = std::max(0, std::min(dx0, (int)Width));
         const int y0 = std::max(0, std::min(dy0, (int)Height));
         const int x1 = std::max(0, std::min(dx1, (int)Width));
@@ -466,7 +493,13 @@ public:
         if (!readbackOk)
             return false;
         GPUChanged = false;
-        ClearDirty();
+        if (!ClearDirtyIfUnchanged(dirtyVersion))
+        {
+            // New CPU writes arrived after the dirty snapshot; make sure a
+            // subsequent GPU target allocation re-uploads the shadow.
+            CPUChanged = true;
+            MarkFullDirty();
+        }
         return true;
     }
 
@@ -718,9 +751,10 @@ bool tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
         return t == pin0 || t == pin1 || t == pin2 || t == pin3 ||
                (t->HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(t->GpuTarget));
     };
+    if (neededBytes > kDefaultVramBudgetBytes)
+        return false;
     auto overBudget = [&]() {
-        return neededBytes > kDefaultVramBudgetBytes ||
-               TotalGpuBytes > kDefaultVramBudgetBytes - neededBytes ||
+        return TotalGpuBytes > kDefaultVramBudgetBytes - neededBytes ||
                LiveGpuCount >= kMaxLiveGpuTargets;
     };
     if (!overBudget())
@@ -786,6 +820,8 @@ void tTVPWgpuGpuCache::OnCompact(tjs_int level)
     // budget; release them on any compact request so they do not survive
     // background/minimize memory pressure.
     krkrwgpu3::wg::TrimCaches();
+    if (auto* backend = krkrwgpu3::TVPGetRenderBackend())
+        backend->ReleaseCompactCaches();
     // Explicit compact requests are delivered on the main/UI thread. Evict
     // CPU-clean targets and Rust scratch snapshots without synchronously
     // reading back ordinary GPU-dirty targets here: that stalls transitions

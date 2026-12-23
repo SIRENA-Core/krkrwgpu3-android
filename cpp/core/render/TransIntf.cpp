@@ -298,7 +298,9 @@ void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite(tjs_int destLeft,
     // Partial transition updates must keep the remaining pixels intact.
     if (destLeft != 0 || destTop != 0 || width < bw || height < bh)
         return;
-    Bitmap->Independ();
+    // The caller overwrites the whole destination, so no old pixel copy or
+    // GPU->CPU readback is needed; allocate a fresh independent bitmap instead.
+    Bitmap->IndependNoCopy();
     if (!Bitmap->IsIndependent())
         return;
     iTVPTexture2D* tex = Bitmap->GetTexture();
@@ -759,7 +761,8 @@ public:
         Rule = rule;
         Rule->AddRef();
         RuleTexture = nullptr;
-
+        try
+        {
         // Convert the 8bpp rule graphic to RGBA once per transition so the GPU
         // manager can upload and reuse it without per-frame conversion.
         tjs_int rw = 0, rh = 0;
@@ -825,6 +828,17 @@ public:
             MethodVagueID = vague_id;
         }
         Method->SetParameterInt(MethodVagueID, vague);
+        }
+        catch (...)
+        {
+            if (RuleTexture)
+            {
+                RuleTexture->Release();
+                RuleTexture = nullptr;
+            }
+            Rule->Release();
+            throw;
+        }
     }
 
     ~tTVPUniversalTransHandler()
