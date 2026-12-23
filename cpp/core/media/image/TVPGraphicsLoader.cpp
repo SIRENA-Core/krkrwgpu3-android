@@ -1212,7 +1212,7 @@ void TVPLoadGraphicProvince(
     std::vector<tTVPGraphicMetaInfoPair>* mi = nullptr;
     try
     {
-        tTVPBitmap* bmp = TVPInternalLoadBitmap(nname, keyidx, desw, desh, &mi, glmPalettized, &pn);
+        tTVPBitmap* bmp = TVPInternalLoadBitmap(name, keyidx, desw, desh, &mi, glmPalettized, &pn);
         dest->AssignBitmap(bmp);
         if (TVPGraphicCacheEnabled)
         {
@@ -1301,11 +1301,11 @@ int TVPLoadGraphic(iTVPBaseBitmap* dest,
         iTVPTexture2D* texture = nullptr;
         if (mode == glmNormal && keyidx == TVP_clNone && !desw && !desh)
         {
-            texture = TVPInternalLoadTexture(nname, &mi, &pn);
+            texture = TVPInternalLoadTexture(name, &mi, &pn);
         }
         if (!texture)
         {
-            bmp = TVPInternalLoadBitmap(nname, keyidx, desw, desh, &mi, mode, &pn);
+            bmp = TVPInternalLoadBitmap(name, keyidx, desw, desh, &mi, mode, &pn);
         }
 
         if (provincename)
@@ -1460,7 +1460,7 @@ void TVPTouchImages(const std::vector<ttstr>& storages, tjs_int64 limit, tjs_uin
                 }
             }
             Application->GetAsyncImageLoader()->PushLoadQueue(nullptr, new tBitmapForAsyncTouch(),
-                                                              nname);
+                                                              name, nname);
         }
         return;
     }

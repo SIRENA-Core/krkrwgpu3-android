@@ -22,6 +22,7 @@ struct tTVPImageLoadCommand
     iTJSDispatch2* owner_;     // send to event
     class tTJSNI_Bitmap* bmp_; // set bitmap image
     ttstr path_;
+    ttstr cache_name_;
     tTVPTmpBitmapImage* dest_;
     ttstr result_;
     tTVPImageLoadCommand();
@@ -59,7 +60,10 @@ public:
     /**
      * 読込みを読込みスレッドに要求する(キューへ入れる)
      */
-    void PushLoadQueue(iTJSDispatch2* owner, tTJSNI_Bitmap* bmp, const ttstr& nname);
+    void PushLoadQueue(iTJSDispatch2* owner,
+                       tTJSNI_Bitmap* bmp,
+                       const ttstr& path,
+                       const ttstr& cacheName);
 
     /**
      * 読込みスレッド実体
