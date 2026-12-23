@@ -235,7 +235,7 @@ void tTVPApplication::PostUserMessage(const std::function<void()>& func, void* h
         tTJSCSH cs(m_msgQueueLock);
         m_lstUserMsg.emplace_back(host, msg, func);
     }
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
 }
 
 void tTVPApplication::FilterUserMessage(
@@ -308,7 +308,7 @@ void tTVPApplication::OnExit()
     {
         TVPClearAllAutoPath();
         TVPClearAllWindows();
-        krkrsdl3::TVPClearAllTexture();
+        krkrwgpu3::TVPClearAllTexture();
         iTVPTexture2D::RecycleProcess();
     }
 }

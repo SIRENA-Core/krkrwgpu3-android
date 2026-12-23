@@ -28,8 +28,8 @@ VideoPresentOverlay::~VideoPresentOverlay()
     {
         if (pSprite->texture.gpuTexture != 0)
         {
-            krkrsdl3::TVPDepartTexture(pSprite);
-            krkrsdl3::TVPDestroyTexture(pSprite);
+            krkrwgpu3::TVPDepartTexture(pSprite);
+            krkrwgpu3::TVPDestroyTexture(pSprite);
         }
         delete pSprite;
     }
@@ -84,11 +84,11 @@ void VideoPresentOverlay::OnContinuousCallback(tjs_uint64 tick)
         {
             pSprite->width = pic.width;
             pSprite->height = pic.height;
-            krkrsdl3::TVPCreateTexture(*pSprite);
-            krkrsdl3::TVPJoinTexture(pSprite);
+            krkrwgpu3::TVPCreateTexture(*pSprite);
+            krkrwgpu3::TVPJoinTexture(pSprite);
         }
         int pitch = pic.width * 4;
-        krkrsdl3::TVPUpdateTexture(pSprite, pic.rgba, pic.width, pic.height, pitch);
+        krkrwgpu3::TVPUpdateTexture(pSprite, pic.rgba, pic.width, pic.height, pitch);
     }
 }
 

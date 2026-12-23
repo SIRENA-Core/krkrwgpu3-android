@@ -41,7 +41,7 @@
 | 检查 | 结果 |
 |---|---|
 | `git diff --check` | 通过 |
-| macOS 宿主 `krkrsdl3_macos` | PASS |
+| macOS 宿主 `krkrwgpu3_macos` | PASS |
 | macOS `plugin_tests` 全量 | **399 cases：360 passed / 0 failed / 39 skipped**；`[wgpu]` 通过 |
 | 临时注入非法 WGSL 验证错误上报 | 进入 `presenter validation failed: ... parsing error ... assigning each component individually` 细节路径（验证后已还原） |
 | Android C 组（`S12/C-inject`，`KR_WGPU_GPU_MESH=ON`） | PASS |

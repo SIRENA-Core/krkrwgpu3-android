@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "ncbind.hpp" -> "ncbind/ncbind.hpp"
+ *   - include 适配 krkrwgpu3: "ncbind.hpp" -> "ncbind/ncbind.hpp"
  *   - TJS_W(...) 全部替换为 TJS_N(...)（本项目窄字符构建, tjs_char=char, 内部 UTF-8）
  *   - multiAffineCopy: 原版一次性传 15 参给 Layer.affineCopy(第 14 位是 opa);
  *     本项目 Layer.affineCopy 签名为 (..., type, clear) 且无 opa 参数,

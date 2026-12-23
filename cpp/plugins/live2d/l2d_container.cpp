@@ -43,7 +43,7 @@ bool InflateRaw(const uint8_t* src, size_t srcSize, std::vector<uint8_t>& dst, s
 }
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 bool Live2DContainer::Load(const uint8_t* data, size_t size)
 {
@@ -548,4 +548,4 @@ bool Live2DContainer::ParseUserData3Json(const char* json, size_t size,
     }
     return !out.empty();
 }
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

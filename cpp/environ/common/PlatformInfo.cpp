@@ -134,5 +134,5 @@ void TVPOpenPatchLibUrl()
     static const char url[] = "https://zeas2.github.io/Kirikiroid2_patch/patch";
     if (kr_platform_open_url(url))
         return;
-    krkrsdl3::native::LogError("TVPOpenPatchLibUrl: no host activity (cannot open %s)", url);
+    krkrwgpu3::native::LogError("TVPOpenPatchLibUrl: no host activity (cannot open %s)", url);
 }

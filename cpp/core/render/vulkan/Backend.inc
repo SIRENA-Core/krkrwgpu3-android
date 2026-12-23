@@ -1,4 +1,4 @@
-// Included inside namespace krkrsdl3 after TVPSoftwareRenderBackend.
+// Included inside namespace krkrwgpu3 after TVPSoftwareRenderBackend.
 // CPU targets retain existing plugin mesh/mask/readback semantics. Window textures
 // have Vulkan mirrors. Only dirty rectangles cross the CPU/GPU boundary.
 class TVPVulkanRenderBackend final : public TVPSoftwareRenderBackend

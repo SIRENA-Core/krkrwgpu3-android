@@ -332,7 +332,7 @@ tTVPLocalFileStream::~tTVPLocalFileStream()
         {
             // 析构中不抛异常（原实现 free(this) 后抛出会触发终止）；
             // 记录错误并继续释放资源，正常路径语义不变。
-            krkrsdl3::native::LogError("File Writing Error: %s", FileName.c_str());
+            krkrwgpu3::native::LogError("File Writing Error: %s", FileName.c_str());
         }
         delete MemBuffer;
         MemBuffer = nullptr;
@@ -539,7 +539,7 @@ std::string TVPSearchPath(const std::string& filename, const std::string& search
         std::string fullpath = path;
         if (!fullpath.empty() && fullpath.back() != '/' && fullpath.back() != '\\')
         {
-#ifdef _KRKRSDL3_WINDOWS
+#ifdef _KRKRWGPU3_WINDOWS
             fullpath += '\\';
 #else
             fullpath += '/';

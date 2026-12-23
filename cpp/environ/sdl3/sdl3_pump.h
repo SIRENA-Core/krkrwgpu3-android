@@ -4,9 +4,9 @@
 
 #include "common/EngineEvent.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // Translates one SDL event into the platform-neutral engine event. Shared by
 // the SDL callback adapter and the SDL platform pump.
 EngineEvent TranslateEvent(const SDL_Event& event);
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

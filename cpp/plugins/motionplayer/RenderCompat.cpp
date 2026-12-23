@@ -38,35 +38,35 @@ namespace {
         // Reference GL method names.
         if (name == "AlphaBlend_color_a" ||
             name == "AlphaBlend_color_a_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
         if (name == "AlphaBlend_color" ||
             name == "AlphaBlend_color_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD;
         if (name == "PsAddBlend_color" ||
             name == "PsAddBlend_color_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_ADD;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_ADD;
         if (name == "PsSubBlend_color" ||
             name == "PsSubBlend_color_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_SUB;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_SUB;
         if (name == "PsMulBlend_color" ||
             name == "PsMulBlend_color_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_MUL;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_MUL;
         if (name == "PsScreenBlend_color" ||
             name == "PsScreenBlend_color_AlphaTest")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_SCREEN;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_SCREEN;
 
         // Software-manager bitmap method names (3-arg GetRenderMethod cache).
         if (name == "PsAddBlend" || name == "AddBlend" ||
             name == "AdditiveAlphaBlend" || name == "AdditiveAlphaBlend_a")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_ADD;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_ADD;
         if (name == "PsSubBlend" || name == "SubBlend")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_SUB;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_SUB;
         if (name == "PsMulBlend" || name == "PsMulBlend_HDA" ||
             name == "MulBlend" || name == "MulBlend_HDA")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_MUL;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_MUL;
         if (name == "PsScreenBlend" || name == "ScreenBlend")
-            return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_PS_SCREEN;
-        return krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
+            return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_PS_SCREEN;
+        return krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
     }
 
     bool IsMotionMethodName(const std::string& name) {
@@ -312,7 +312,7 @@ iTVPRenderMethod* CompatRenderManager::GetRenderMethodFromScript(const char* scr
     (void)flags;
     auto* method = new CompatRenderMethod();
     method->MethodKind = CompatRenderMethod::Kind::Script;
-    method->BlendModeValue = krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
+    method->BlendModeValue = krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
     method->SetName("script");
     return method;
 }
@@ -358,7 +358,7 @@ void CompatRenderManager::SetParameterInt(int id, int Value) {
 }
 
 void* CompatRenderManager::EnsureDummyTexture() {
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend)
         return nullptr;
     if (!DummyTexture) {
@@ -577,7 +577,7 @@ void CompatRenderManager::NotifyTargetDrawn(iTVPTexture2D* target) {
 
 void CompatRenderManager::SetRenderTarget(iTVPTexture2D* target) {
     SelectedTarget = target;
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend)
         return;
     if (!target) {
@@ -589,7 +589,7 @@ void CompatRenderManager::SetRenderTarget(iTVPTexture2D* target) {
 }
 
 void CompatRenderManager::BeginStencil(iTVPTexture2D* reftex) {
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend)
         return;
     StencilTarget = reftex;
@@ -603,7 +603,7 @@ void CompatRenderManager::BeginStencil(iTVPTexture2D* reftex) {
 }
 
 void CompatRenderManager::EndStencil() {
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (backend)
         backend->EndStencil();
     StencilTarget = nullptr;
@@ -611,7 +611,7 @@ void CompatRenderManager::EndStencil() {
 
 void CompatRenderManager::applyStencilState(unsigned char maskRef,
                                             unsigned char writeRef) {
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (backend)
         backend->SetStencil(maskRef, writeRef);
 }
@@ -622,7 +622,7 @@ void CompatRenderManager::OperateRect(iTVPRenderMethod* method,
                                       const tTVPRect& rctar,
                                       const tRenderTexRectArray& textures) {
     (void)reftar;
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend || !tar)
         return;
     auto* compatMethod = static_cast<CompatRenderMethod*>(method);
@@ -643,7 +643,7 @@ void CompatRenderManager::OperateRect(iTVPRenderMethod* method,
                 static_cast<float>((p >> 16) & 0xFFu) / 255.0f,
                 static_cast<float>((p >> 24) & 0xFFu) / 255.0f,
             };
-            backend->LayerSetBlend(krkrsdl3::iTVPRenderBackend::LBM_FILL, 1.0f, rgba);
+            backend->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_FILL, 1.0f, rgba);
             backend->LayerDrawRect(dummy,
                                    static_cast<float>(rctar.left),
                                    static_cast<float>(rctar.top),
@@ -693,7 +693,7 @@ void CompatRenderManager::OperateRect(iTVPRenderMethod* method,
     const uint16_t indices[6] = {0, 1, 2, 1, 3, 2};
     float modulation[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     float opacity = 1.0f;
-    int blend = krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
+    int blend = krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA;
     if (compatMethod) {
         blend = compatMethod->BlendModeValue;
         if (compatMethod->MethodKind == CompatRenderMethod::Kind::Bitmap) {
@@ -723,7 +723,7 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
                                            const tTVPPointD* pttar,
                                            const tRenderTexQuadArray& textures) {
     (void)reftar;
-    auto* backend = krkrsdl3::TVPGetRenderBackend();
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend || !target || nTriangles <= 0 || !pttar || textures.size() == 0 ||
         !textures[0].first || !textures[0].second) {
         return;
@@ -932,7 +932,7 @@ namespace render_backend_guess {
             manager->applyStencilState(maskRef, writeRef);
             return;
         }
-        if (auto* backend = krkrsdl3::TVPGetRenderBackend())
+        if (auto* backend = krkrwgpu3::TVPGetRenderBackend())
             backend->SetStencil(maskRef, writeRef);
     }
 } // namespace render_backend_guess

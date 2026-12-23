@@ -8,16 +8,16 @@ cmake -S . -B "$BUILD" \
   -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_RUST_SCHEDULER=ON \
   -DKR_ENABLE_WGPU=ON -DKR_ENABLE_VULKAN=OFF -DKR_RUST_LOOP=OFF \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake"
+  -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$PWD/tests/render/contracts.cmake"
 
 cmake --build "$BUILD" --target \
   layer_contract debug_contract archive_contract startup_contract --parallel 4
 
 mkdir -p /tmp/kr-core
-adb push "$BUILD"/{layer_contract,debug_contract,archive_contract,startup_contract,libkrkrsdl3.so} \
+adb push "$BUILD"/{layer_contract,debug_contract,archive_contract,startup_contract,libkrkrwgpu3.so} \
   /data/local/tmp/kr-core/
 adb shell 'cd /data/local/tmp/kr-core &&
-  chmod 755 layer_contract debug_contract archive_contract startup_contract libkrkrsdl3.so &&
+  chmod 755 layer_contract debug_contract archive_contract startup_contract libkrkrwgpu3.so &&
   for t in layer_contract debug_contract archive_contract startup_contract; do
     LD_LIBRARY_PATH=. ./$t || exit 1
   done'
@@ -33,5 +33,5 @@ adb shell 'cd /data/local/tmp/kr-core &&
 ## 诊断接口
 
 - TJS 行钩子见 `cpp/tjs2/tjsHostDebug.h`：只能在 TJS 执行线程回调；字符串只在回调期间有效；回调可以阻塞但不得重入 TJS 或抛出异常；释放 `userData` 前必须先 `TJSClearHostDebugLineHook()` 并等待正在执行的回调返回。`TVPUninitScriptEngine` 会清理已注册钩子。
-- Layer 树见 `cpp/core/render/LayerAccessibility.h`：`TVPBuildLayerAccessibilityJson(manager)` 为纯函数（引擎线程调用，不保留层指针）；`krkrsdl3_layer_accessibility_json(buffer, capacity)` 是导出 C 入口，使用当前主窗口并在当前引擎线程执行，返回含结尾 NUL 的所需长度，容量不足时写入截断的 NUL 结尾 JSON。疑似超深/超量/成环节点会按 64 层、4096 节点上限截断。
+- Layer 树见 `cpp/core/render/LayerAccessibility.h`：`TVPBuildLayerAccessibilityJson(manager)` 为纯函数（引擎线程调用，不保留层指针）；`krkrwgpu3_layer_accessibility_json(buffer, capacity)` 是导出 C 入口，使用当前主窗口并在当前引擎线程执行，返回含结尾 NUL 的所需长度，容量不足时写入截断的 NUL 结尾 JSON。疑似超深/超量/成环节点会按 64 层、4096 节点上限截断。
 - 这两个入口只提供内核侧 C/C++ 能力，没有修改测试宿主 `org.tvp.nativehost.NativeEngineActivity` 的 JNI；生产 TYN 桥接入时再按需包装并在混淆 keep 规则中保留对应类和方法。

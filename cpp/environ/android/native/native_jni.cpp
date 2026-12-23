@@ -784,7 +784,7 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeHostAttach(JNIEnv* env,
     {
         env->ExceptionClear();
         env->DeleteLocalRef(cls);
-        krkrsdl3::native::LogError("Native host method cache failed");
+        krkrwgpu3::native::LogError("Native host method cache failed");
         return 0;
     }
     jobject newActivity = env->NewGlobalRef(thiz);
@@ -866,7 +866,7 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeHostStart(JNIEnv* env,
     }
     catch (const std::exception& error)
     {
-        krkrsdl3::native::LogError("Native host thread create failed: %s",
+        krkrwgpu3::native::LogError("Native host thread create failed: %s",
                                    error.what());
         engineStarted.store(false);
         return JNI_FALSE;
@@ -883,7 +883,7 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeHostDestroy(JNIEnv* env,
         return;
     if (!krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    krkrsdl3::RequestSessionStop();
+    krkrwgpu3::RequestSessionStop();
     uint64_t expected = static_cast<uint64_t>(gen);
     hostGeneration.compare_exchange_strong(expected, 0);
     krhost::SetAssetManager(nullptr);
@@ -923,33 +923,33 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativePointer(JNIEnv*,
 {
     if (!krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    krkrsdl3::EngineEvent event;
+    krkrwgpu3::EngineEvent event;
     switch (phase)
     {
         case 0:
-            event.type = krkrsdl3::EventType::PointerDown;
-            event.phase = krkrsdl3::InputPhase::Down;
+            event.type = krkrwgpu3::EventType::PointerDown;
+            event.phase = krkrwgpu3::InputPhase::Down;
             break;
         case 1:
-            event.type = krkrsdl3::EventType::PointerMove;
-            event.phase = krkrsdl3::InputPhase::Move;
+            event.type = krkrwgpu3::EventType::PointerMove;
+            event.phase = krkrwgpu3::InputPhase::Move;
             break;
         case 2:
-            event.type = krkrsdl3::EventType::PointerUp;
-            event.phase = krkrsdl3::InputPhase::Up;
+            event.type = krkrwgpu3::EventType::PointerUp;
+            event.phase = krkrwgpu3::InputPhase::Up;
             break;
         case 3:
-            event.type = krkrsdl3::EventType::PointerCancel;
-            event.phase = krkrsdl3::InputPhase::Cancel;
+            event.type = krkrwgpu3::EventType::PointerCancel;
+            event.phase = krkrwgpu3::InputPhase::Cancel;
             break;
         default:
             return;
     }
     event.timestampNs = timestampNs > 0 ? static_cast<uint64_t>(timestampNs)
-                                        : krkrsdl3::platform::NowNs();
+                                        : krkrwgpu3::platform::NowNs();
     event.deviceId = static_cast<uint32_t>(deviceId);
     event.pointerId = static_cast<uint32_t>(pointerId);
-    event.space = krkrsdl3::CoordinateSpace::Normalized;
+    event.space = krkrwgpu3::CoordinateSpace::Normalized;
     event.x = x;
     event.y = y;
     krhost::PostEngineEvent(event);
@@ -964,9 +964,9 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeKey(JNIEnv*,
 {
     if (!krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    krkrsdl3::EngineEvent event;
-    event.type = down ? krkrsdl3::EventType::KeyDown : krkrsdl3::EventType::KeyUp;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    krkrwgpu3::EngineEvent event;
+    event.type = down ? krkrwgpu3::EventType::KeyDown : krkrwgpu3::EventType::KeyUp;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     event.keycode = scancode;
     event.scancode = scancode;
     event.mod = 0;
@@ -984,9 +984,9 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeText(JNIEnv* env,
     std::string value = krhost::JavaStringToUtf8(env, text);
     if (value.empty())
         return;
-    krkrsdl3::EngineEvent event;
-    event.type = krkrsdl3::EventType::TextInput;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    krkrwgpu3::EngineEvent event;
+    event.type = krkrwgpu3::EventType::TextInput;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     event.text = std::move(value);
     krhost::PostEngineEvent(event);
 }
@@ -998,9 +998,9 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeBack(JNIEnv*,
 {
     if (!krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    krkrsdl3::EngineEvent event;
-    event.type = krkrsdl3::EventType::Close;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    krkrwgpu3::EngineEvent event;
+    event.type = krkrwgpu3::EventType::Close;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     krhost::PostEngineEvent(event);
 }
 
@@ -1012,10 +1012,10 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeForeground(JNIEnv*,
 {
     if (!krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    krkrsdl3::EngineEvent event;
-    event.type = foreground ? krkrsdl3::EventType::EnterForeground
-                            : krkrsdl3::EventType::EnterBackground;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    krkrwgpu3::EngineEvent event;
+    event.type = foreground ? krkrwgpu3::EventType::EnterForeground
+                            : krkrwgpu3::EventType::EnterBackground;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     krhost::PostEngineEvent(event);
 }
 

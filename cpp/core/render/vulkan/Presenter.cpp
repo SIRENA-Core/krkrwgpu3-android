@@ -1,7 +1,7 @@
 #include "Presenter.h"
 #include <SDL3/SDL_log.h>
 
-namespace krkrsdl3::vk
+namespace krkrwgpu3::vk
 {
 namespace
 {

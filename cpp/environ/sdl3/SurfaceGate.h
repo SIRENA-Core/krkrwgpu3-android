@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <mutex>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // Single SDLThread consumer. Never hold this mutex while entering SDL, Java
 // or the driver. Only short, CPU-bounded operations may hold a lease.
@@ -60,4 +60,4 @@ public:
         idle.wait(lock, [&] { return !active || generation != id; });
     }
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

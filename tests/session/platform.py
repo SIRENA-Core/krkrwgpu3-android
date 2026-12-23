@@ -11,14 +11,14 @@ Checks per run:
   delta with end >= start and delta in 150..800 ms, plus a rapid consecutive
   pair (S5-RAPID) that must not go backwards; executed in two separate runs.
 - Debug.message("S5-LOG 中文テスト") appears exactly once under logcat tag
-  KRSDL3, and a >2048-byte message with Japanese text survives the dynamic
+  KRKRWGPU3, and a >2048-byte message with Japanese text survives the dynamic
   TVPConsoleLog buffer unchanged.
 - Startup logs contain CPU Vendor:, CPU cores:, CPU RAM: and CPU features:
   exactly once each, and no fatal markers appear.
 - System.platformName == "Android", System.processorNum >= 1 and
   System.screenWidth/Height > 0 (tTVPScreen via the window logical size).
 - Safe destroy (Probe/NativeEngineActivity finish) ends with a single
-  "KRKRSDL3 quit successfully!" log.
+  "KRKRWGPU3 quit successfully!" log.
 
 TVPGetCurrentLanguage is not exposed through TJS and TVPOpenPatchLibUrl only
 runs from the startup-patch failure dialog; both are covered by code review
@@ -176,23 +176,23 @@ def run_once(index):
         for marker in FATAL:
             if marker in all_logs:
                 raise SystemExit(f"run {index}: test process reported {marker}")
-        if "KRKRSDL3 quit successfully!" in all_logs:
+        if "KRKRWGPU3 quit successfully!" in all_logs:
             break
         if time.monotonic() >= deadline:
             raise SystemExit(f"run {index}: timeout waiting for quit log")
         time.sleep(0.15)
     time.sleep(0.2)
     all_logs = shell("logcat", "-d", "--pid=" + pid, timeout=20)
-    krsdl3_logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", timeout=20)
+    krkrwgpu3_logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", timeout=20)
     for marker in FATAL:
         if marker in all_logs:
             raise SystemExit(f"run {index}: test process reported {marker}")
-    if all_logs.count("KRKRSDL3 quit successfully!") != 1:
+    if all_logs.count("KRKRWGPU3 quit successfully!") != 1:
         raise SystemExit(f"run {index}: expected one quit log")
     if all_logs.count("Startup script ended.") != 1:
         raise SystemExit(f"run {index}: startup script did not end exactly once")
 
-    ticks = TICK_RE.findall(krsdl3_logs)
+    ticks = TICK_RE.findall(krkrwgpu3_logs)
     if len(ticks) != 1:
         raise SystemExit(f"run {index}: expected one S5-TICK log, got {len(ticks)}")
     start, end, delta = (int(value) for value in ticks[0])
@@ -203,24 +203,24 @@ def run_once(index):
     if not 150 <= delta <= 800:
         raise SystemExit(f"run {index}: tick delta {delta} ms outside 150..800 ms")
 
-    rapid = RAPID_RE.findall(krsdl3_logs)
+    rapid = RAPID_RE.findall(krkrwgpu3_logs)
     if len(rapid) != 1:
         raise SystemExit(f"run {index}: expected one S5-RAPID log, got {len(rapid)}")
     rapid_a, rapid_b = (int(value) for value in rapid[0])
     if rapid_b < rapid_a:
         raise SystemExit(f"run {index}: rapid tick went backwards {rapid_a} -> {rapid_b}")
 
-    if krsdl3_logs.count("S5-LOG 中文テスト") != 1:
+    if krkrwgpu3_logs.count("S5-LOG 中文テスト") != 1:
         raise SystemExit(f"run {index}: missing or duplicated UTF-8 log marker")
     long_marker = "S5-LONG " + LONG_TEXT + " 終"
-    if krsdl3_logs.count(long_marker) != 1:
+    if krkrwgpu3_logs.count(long_marker) != 1:
         raise SystemExit(f"run {index}: long UTF-8 log message was truncated or duplicated")
     for marker in ("CPU Vendor:", "CPU cores:", "CPU RAM:", "CPU features:"):
-        count = krsdl3_logs.count(marker)
+        count = krkrwgpu3_logs.count(marker)
         if count != 1:
             raise SystemExit(f"run {index}: expected one {marker} log, got {count}")
 
-    system = SYS_RE.findall(krsdl3_logs)
+    system = SYS_RE.findall(krkrwgpu3_logs)
     if len(system) != 1:
         raise SystemExit(f"run {index}: expected one S5-SYS log, got {len(system)}")
     platform, cpu, width, height = system[0]

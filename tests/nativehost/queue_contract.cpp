@@ -22,33 +22,33 @@ constexpr int kFrameMs = 16;
 constexpr uint32_t kExpectedPerWorker = 1500;
 
 constexpr uint32_t kEvPointerDown =
-    static_cast<uint32_t>(krkrsdl3::EventType::PointerDown);
+    static_cast<uint32_t>(krkrwgpu3::EventType::PointerDown);
 constexpr uint32_t kEvPointerMove =
-    static_cast<uint32_t>(krkrsdl3::EventType::PointerMove);
+    static_cast<uint32_t>(krkrwgpu3::EventType::PointerMove);
 constexpr uint32_t kEvPointerUp =
-    static_cast<uint32_t>(krkrsdl3::EventType::PointerUp);
+    static_cast<uint32_t>(krkrwgpu3::EventType::PointerUp);
 constexpr uint32_t kEvPointerCancel =
-    static_cast<uint32_t>(krkrsdl3::EventType::PointerCancel);
+    static_cast<uint32_t>(krkrwgpu3::EventType::PointerCancel);
 constexpr uint32_t kEvKeyDown =
-    static_cast<uint32_t>(krkrsdl3::EventType::KeyDown);
+    static_cast<uint32_t>(krkrwgpu3::EventType::KeyDown);
 constexpr uint32_t kEvKeyUp =
-    static_cast<uint32_t>(krkrsdl3::EventType::KeyUp);
+    static_cast<uint32_t>(krkrwgpu3::EventType::KeyUp);
 constexpr uint32_t kEvTextInput =
-    static_cast<uint32_t>(krkrsdl3::EventType::TextInput);
+    static_cast<uint32_t>(krkrwgpu3::EventType::TextInput);
 constexpr uint32_t kEvClose =
-    static_cast<uint32_t>(krkrsdl3::EventType::Close);
+    static_cast<uint32_t>(krkrwgpu3::EventType::Close);
 constexpr uint32_t kPhaseNone =
-    static_cast<uint32_t>(krkrsdl3::InputPhase::None);
+    static_cast<uint32_t>(krkrwgpu3::InputPhase::None);
 constexpr uint32_t kPhaseDown =
-    static_cast<uint32_t>(krkrsdl3::InputPhase::Down);
+    static_cast<uint32_t>(krkrwgpu3::InputPhase::Down);
 constexpr uint32_t kPhaseMove =
-    static_cast<uint32_t>(krkrsdl3::InputPhase::Move);
+    static_cast<uint32_t>(krkrwgpu3::InputPhase::Move);
 constexpr uint32_t kPhaseUp =
-    static_cast<uint32_t>(krkrsdl3::InputPhase::Up);
+    static_cast<uint32_t>(krkrwgpu3::InputPhase::Up);
 constexpr uint32_t kPhaseCancel =
-    static_cast<uint32_t>(krkrsdl3::InputPhase::Cancel);
+    static_cast<uint32_t>(krkrwgpu3::InputPhase::Cancel);
 constexpr uint32_t kSpaceNormalized =
-    static_cast<uint32_t>(krkrsdl3::CoordinateSpace::Normalized);
+    static_cast<uint32_t>(krkrwgpu3::CoordinateSpace::Normalized);
 
 struct Step
 {

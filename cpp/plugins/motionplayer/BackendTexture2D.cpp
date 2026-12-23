@@ -74,9 +74,9 @@ BackendTexture2D::~BackendTexture2D() {
     }
 }
 
-krkrsdl3::iTVPRenderBackend* BackendTexture2D::ResolveBackend() {
+krkrwgpu3::iTVPRenderBackend* BackendTexture2D::ResolveBackend() {
     if (!Backend) {
-        Backend = krkrsdl3::TVPGetRenderBackend();
+        Backend = krkrwgpu3::TVPGetRenderBackend();
     }
     return Backend;
 }

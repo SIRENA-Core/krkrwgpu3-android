@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace krkrsdl3::wg
+namespace krkrwgpu3::wg
 {
 // Only the engine thread may use the presenter. Zero means no usable surface.
 uint64_t Prepare(bool startup);
@@ -45,4 +45,4 @@ bool DrawMesh(const KrMeshCmd& cmd,
               uint32_t vertexCount,
               const uint16_t* indices,
               uint32_t indexCount);
-} // namespace krkrsdl3::wg
+} // namespace krkrwgpu3::wg

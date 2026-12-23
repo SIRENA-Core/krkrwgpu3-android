@@ -40,7 +40,7 @@ bool leftPressed = false;
 bool multiMoved = false;
 float lastX = 0.0f, lastY = 0.0f;
 
-bool SendMouseEvent(const krkrsdl3::EngineEventHost& host, tTVPMouseButton button, bool down,
+bool SendMouseEvent(const krkrwgpu3::EngineEventHost& host, tTVPMouseButton button, bool down,
                     float pX, float pY)
 {
     int pixelX = 0, pixelY = 0;
@@ -67,25 +67,25 @@ bool SendMouseEvent(const krkrsdl3::EngineEventHost& host, tTVPMouseButton butto
     {
         if (down)
         {
-            krkrsdl3::KRKR_Trig_MouseDown(tmp, pixelX, pixelY);
+            krkrwgpu3::KRKR_Trig_MouseDown(tmp, pixelX, pixelY);
         }
         else
         {
-            krkrsdl3::KRKR_Trig_MouseUp(tmp, pixelX, pixelY);
+            krkrwgpu3::KRKR_Trig_MouseUp(tmp, pixelX, pixelY);
         }
     }
     return tmp != mbX1;
 }
 
-void SendMouseMotion(const krkrsdl3::EngineEventHost& host, float pX, float pY)
+void SendMouseMotion(const krkrwgpu3::EngineEventHost& host, float pX, float pY)
 {
     int pixelX = 0, pixelY = 0;
     if (!host.mapPointer || !host.mapPointer(host.context, pX, pY, pixelX, pixelY))
         return;
-    krkrsdl3::KRKR_Trig_MouseMove(pixelX, pixelY);
+    krkrwgpu3::KRKR_Trig_MouseMove(pixelX, pixelY);
 }
 
-void ReleaseLeftButton(const krkrsdl3::EngineEventHost& host, float x, float y)
+void ReleaseLeftButton(const krkrwgpu3::EngineEventHost& host, float x, float y)
 {
     if (!leftPressed)
         return;
@@ -93,7 +93,7 @@ void ReleaseLeftButton(const krkrsdl3::EngineEventHost& host, float x, float y)
     leftPressed = false;
 }
 
-void ResetTouchState(const krkrsdl3::EngineEventHost& host)
+void ResetTouchState(const krkrwgpu3::EngineEventHost& host)
 {
     ReleaseLeftButton(host, lastX, lastY);
     fingers.clear();
@@ -101,7 +101,7 @@ void ResetTouchState(const krkrsdl3::EngineEventHost& host)
     multiMoved = false;
 }
 
-void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventHost& host)
+void HandleFingerDown(const krkrwgpu3::EngineEvent& e, const krkrwgpu3::EngineEventHost& host)
 {
     Finger f;
     f.id = e.pointerId;
@@ -149,7 +149,7 @@ void HandleFingerDown(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEven
     }
 }
 
-void HandleFingerUp(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventHost& host)
+void HandleFingerUp(const krkrwgpu3::EngineEvent& e, const krkrwgpu3::EngineEventHost& host)
 {
     auto it = fingers.find(e.pointerId);
     if (it == fingers.end())
@@ -193,7 +193,7 @@ void HandleFingerUp(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventH
     }
 }
 
-void HandleFingerMotion(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEventHost& host)
+void HandleFingerMotion(const krkrwgpu3::EngineEvent& e, const krkrwgpu3::EngineEventHost& host)
 {
     auto it = fingers.find(e.pointerId);
     if (it == fingers.end())
@@ -229,8 +229,8 @@ void HandleFingerMotion(const krkrsdl3::EngineEvent& e, const krkrsdl3::EngineEv
     }
 }
 
-void HandleFingerCancel(const krkrsdl3::EngineEvent& e,
-                        const krkrsdl3::EngineEventHost& host)
+void HandleFingerCancel(const krkrwgpu3::EngineEvent& e,
+                        const krkrwgpu3::EngineEventHost& host)
 {
     auto it = fingers.find(e.pointerId);
     if (it == fingers.end())
@@ -254,8 +254,8 @@ void HandleFingerCancel(const krkrsdl3::EngineEvent& e,
 }
 } // namespace
 
-krkrsdl3::EngineResult krkrsdl3::DispatchEngineEvent(const krkrsdl3::EngineEvent& event,
-                                                     const krkrsdl3::EngineEventHost& host)
+krkrwgpu3::EngineResult krkrwgpu3::DispatchEngineEvent(const krkrwgpu3::EngineEvent& event,
+                                                     const krkrwgpu3::EngineEventHost& host)
 {
     switch (event.type)
     {

@@ -125,7 +125,7 @@ def sample(name):
 
 
 def wait_quit(pid, timeout=15):
-    return wait_log(pid, "KRKRSDL3 quit successfully!", timeout)
+    return wait_log(pid, "KRKRWGPU3 quit successfully!", timeout)
 
 
 def check_apk_dex():
@@ -152,7 +152,7 @@ def check_apk_dex():
 
 def parse_elf_dynamic(data):
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
-        raise SystemExit("libkrkrsdl3.so is not a 64-bit little-endian ELF")
+        raise SystemExit("libkrkrwgpu3.so is not a 64-bit little-endian ELF")
     e_shoff = struct.unpack_from("<Q", data, 40)[0]
     e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
     sections = []
@@ -194,16 +194,16 @@ def check_apk_libs():
         raise SystemExit(f"missing APK: {APK} (build tests/nativehost/host first)")
     with zipfile.ZipFile(APK) as archive:
         libs = sorted(name for name in archive.namelist() if name.startswith("lib/"))
-        if libs != ["lib/arm64-v8a/libkrkrsdl3.so"]:
+        if libs != ["lib/arm64-v8a/libkrkrwgpu3.so"]:
             raise SystemExit(f"APK libraries unexpected: {libs}")
-        data = archive.read("lib/arm64-v8a/libkrkrsdl3.so")
+        data = archive.read("lib/arm64-v8a/libkrkrwgpu3.so")
     needed, symbols = parse_elf_dynamic(data)
     sdl_needed = [name for name in needed if "SDL" in name]
     if sdl_needed:
-        raise SystemExit(f"libkrkrsdl3.so has SDL NEEDED entries: {sdl_needed}")
+        raise SystemExit(f"libkrkrwgpu3.so has SDL NEEDED entries: {sdl_needed}")
     sdl_symbols = sorted({name for name in symbols if name.startswith("SDL_")})
     if sdl_symbols:
-        raise SystemExit(f"libkrkrsdl3.so imports SDL symbols: {sdl_symbols[:8]}")
+        raise SystemExit(f"libkrkrwgpu3.so imports SDL symbols: {sdl_symbols[:8]}")
 
 
 READY = ("Selected Render: wgpu", "Render backend initialized: wgpu",
@@ -234,15 +234,15 @@ def case_cold_start():
     time.sleep(0.5)
     sample(name)
     maps = shell("run-as", PACKAGE, "cat", f"/proc/{pid}/maps")
-    if "libkrkrsdl3.so" not in maps:
-        raise SystemExit("cold-start: libkrkrsdl3.so not mapped")
+    if "libkrkrwgpu3.so" not in maps:
+        raise SystemExit("cold-start: libkrkrwgpu3.so not mapped")
     if "libSDL" in maps:
         raise SystemExit("cold-start: residual libSDL library mapped")
     # BACK is translated into a Close event and consumed by the Activity.
     shell("input", "keyevent", "KEYCODE_BACK")
     time.sleep(0.4)
     logs = wait_quit(pid)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_once(logs, "Startup script ended.", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
@@ -288,7 +288,7 @@ def case_touch():
         if abs(x - gx) > 2 or abs(y - gy) > 2 or button != 0:
             raise SystemExit(f"{name}: unexpected hit {(x, y, button)} for {(gx, gy)}")
     logs = wait_quit(pid, 20)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 
@@ -314,7 +314,7 @@ def case_touch():
     if abs(hits[0][0] - 320) > 3 or abs(hits[0][1] - 180) > 3:
         raise SystemExit(f"{name}: unexpected right-button position {hits[0]}")
     logs = wait_quit(pid)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 
@@ -347,7 +347,7 @@ def case_dialogs():
     pid = wait_pid()
     logs = wait_quit(pid, 20)
     for marker in ("R2-CONFIRMED", "R2-CANCELLED", "R2-BUTTON",
-                   "Startup script ended.", "KRKRSDL3 quit successfully!"):
+                   "Startup script ended.", "KRKRWGPU3 quit successfully!"):
         assert_once(logs, marker, name)
     finishes = [(int(req), int(kind), int(code))
                 for req, kind, code in FINISH_RE.findall(logs)]
@@ -365,7 +365,7 @@ def case_dialogs():
     logs = wait_quit(pid, 20)
     assert_once(logs, "R2-CLICK", name)
     assert_once(logs, "Startup script ended.", name)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     menu_finishes = [entry for entry in FINISH_RE.findall(logs) if entry[1] == "2"]
     if len(menu_finishes) != 2:
         raise SystemExit(f"{name}: expected two menu requests, got {menu_finishes}")
@@ -401,7 +401,7 @@ def case_ime_keys():
         raise SystemExit(f"{name}: missing backspace key up")
     logs = wait_quit(pid)
     assert_once(logs, "Startup script ended.", name)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 
@@ -418,7 +418,7 @@ def case_ime_keys():
     logs = wait_quit(pid)
     assert_once(logs, "R2-CLICK", name)
     assert_once(logs, "Startup script ended.", name)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 
@@ -467,7 +467,7 @@ Debug.message("S4-MODAL-STOP");
     assert_once(logs, "S4-MODAL-START", name)
     assert_once(logs, "S4-MODAL-STOP", name)
     assert_once(logs, "Startup script ended.", name)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 
@@ -482,7 +482,7 @@ if (value === void) Debug.message("S4-CANCELLED");
     logs = wait_quit(pid, 15)
     assert_once(logs, "S4-CANCELLED", name)
     assert_once(logs, "Startup script ended.", name)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     finishes = [(int(req), int(kind), int(code))
                 for req, kind, code in FINISH_RE.findall(logs)]
     if finishes != [(1, 0, -1)]:
@@ -502,7 +502,7 @@ if (value === void) Debug.message("S4-CANCELLED");
     time.sleep(0.5)
     sample(name)
     logs = wait_quit(pid)
-    assert_once(logs, "KRKRSDL3 quit successfully!", name)
+    assert_once(logs, "KRKRWGPU3 quit successfully!", name)
     assert_clean(logs, name)
     print(name, "ok", flush=True)
 

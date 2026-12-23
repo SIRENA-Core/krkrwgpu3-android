@@ -27,13 +27,13 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
-#define GLES_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-gles", fmt, ##__VA_ARGS__)
+#define GLES_LOG(fmt, ...) __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-gles", fmt, ##__VA_ARGS__)
 #else
 #define GLES_LOG(fmt, ...) TVPConsoleLog(fmt, ##__VA_ARGS__)
 #endif
 
 // krkrlive2d.dll 提供：把当前 Live2D 合成帧回填到 KAG 图层（定义于 krkrlive2d.cpp）
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 bool Live2DCompositeToScreen();
 bool Live2DBlitToLayer(iTJSDispatch2* layerObj);
@@ -383,7 +383,7 @@ namespace
         if (TraceCall(#Cls "::makeCurrent", c))                                    \
             DumpParams(#Cls "::makeCurrent", n, p);                                \
         /* Phase 5：每帧合成当前 Live2D 到窗口画面（register 钩子，幂等） */        \
-        krkrsdl3::Live2DCompositeToScreen();                                       \
+        krkrwgpu3::Live2DCompositeToScreen();                                       \
         if (r)                                                                     \
             *r = true;                                                             \
         return TJS_S_OK;                                                           \
@@ -421,7 +421,7 @@ namespace
         /* 回调里已经渲染好模型（未调用 copyLayer 时由这里回填），保证 target      \
            图层有内容——游戏随后把它当作本源的图像参与合成与触摸判定。 */         \
         if (layer)                                                                 \
-            krkrsdl3::Live2DBlitToLayer(layer);                                    \
+            krkrwgpu3::Live2DBlitToLayer(layer);                                    \
         if (r)                                                                     \
         {                                                                          \
             if (layer)                                                             \
@@ -447,7 +447,7 @@ namespace
         if (layer)                                                                 \
         {                                                                          \
             g_registeredLayer = layer;                                             \
-            krkrsdl3::Live2DBlitToLayer(layer);                                    \
+            krkrwgpu3::Live2DBlitToLayer(layer);                                    \
         }                                                                          \
         if (r)                                                                     \
             *r = true;                                                             \

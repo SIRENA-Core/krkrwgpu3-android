@@ -4,7 +4,7 @@
 //
 // The reference plugin talks to iTVPRenderManager / iTVPTexture2D and uses a
 // private OpenGL manager.  The current project renders through
-// krkrsdl3::iTVPRenderBackend (software / wgpu), so CompatRenderManager
+// krkrwgpu3::iTVPRenderBackend (software / wgpu), so CompatRenderManager
 // implements the iTVPRenderManager surface used by motionplayer and forwards
 // draw work to the current backend (including the W1 motion/stencil/alpha-test
 // capabilities).

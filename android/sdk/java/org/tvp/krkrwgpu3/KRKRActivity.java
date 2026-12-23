@@ -1,4 +1,4 @@
-package org.tvp.krkrsdl3;
+package org.tvp.krkrwgpu3;
 
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -21,14 +21,14 @@ public class KRKRActivity extends SDLActivity {
     // override sdl functions
     static {
         System.loadLibrary("SDL3");
-        System.loadLibrary("krkrsdl3");
+        System.loadLibrary("krkrwgpu3");
     }
 
     @Override
     protected String[] getLibraries() {
         return new String[] {
                 "SDL3",
-                "krkrsdl3"
+                "krkrwgpu3"
         };
     }
 

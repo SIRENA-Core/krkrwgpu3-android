@@ -22,9 +22,9 @@ std::mutex& BackendMutex()
     return mutex;
 }
 
-krkrsdl3::hostui::Backend*& BackendSlot()
+krkrwgpu3::hostui::Backend*& BackendSlot()
 {
-    static krkrsdl3::hostui::Backend* backend = nullptr;
+    static krkrwgpu3::hostui::Backend* backend = nullptr;
     return backend;
 }
 
@@ -36,20 +36,20 @@ struct UiOutcome
 };
 
 template <typename Submit>
-UiOutcome RunUiRequest(krkrsdl3::hostui::Kind kind, Submit submit)
+UiOutcome RunUiRequest(krkrwgpu3::hostui::Kind kind, Submit submit)
 {
     UiOutcome outcome;
-    if (krkrsdl3::SessionStopping())
+    if (krkrwgpu3::SessionStopping())
         return outcome;
     const int kindValue = static_cast<int>(kind);
-    const uint64_t request = krkrsdl3::hostui::Requests().Begin(kindValue);
+    const uint64_t request = krkrwgpu3::hostui::Requests().Begin(kindValue);
     if (!request)
         return outcome;
-    krkrsdl3::hostui::Backend* backend = krkrsdl3::hostui::CurrentBackend();
+    krkrwgpu3::hostui::Backend* backend = krkrwgpu3::hostui::CurrentBackend();
     const bool sent = backend && submit(*backend, request);
     if (!sent)
-        krkrsdl3::hostui::Requests().Complete(kindValue, request, -1, "");
-    const auto result = krkrsdl3::hostui::Requests().Wait(request);
+        krkrwgpu3::hostui::Requests().Complete(kindValue, request, -1, "");
+    const auto result = krkrwgpu3::hostui::Requests().Wait(request);
     if (!result || result->code < 0)
         return outcome;
     outcome.ok = true;
@@ -61,8 +61,8 @@ UiOutcome RunUiRequest(krkrsdl3::hostui::Kind kind, Submit submit)
 std::string SelectPath(int mode, const std::string& title, const std::string& initial)
 {
     const UiOutcome outcome = RunUiRequest(
-        krkrsdl3::hostui::Kind::File,
-        [&](krkrsdl3::hostui::Backend& backend, uint64_t request) {
+        krkrwgpu3::hostui::Kind::File,
+        [&](krkrwgpu3::hostui::Backend& backend, uint64_t request) {
             return backend.ShowFile(request, mode, title, initial);
         });
     if (!outcome.ok)
@@ -71,7 +71,7 @@ std::string SelectPath(int mode, const std::string& title, const std::string& in
 }
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace hostui
 {
@@ -115,7 +115,7 @@ void StopFileWait()
 {
     hostui::CancelAllRequests();
 }
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 int TVPShowSimpleMessageBox(const ttstr& text, const ttstr& caption)
 {
@@ -141,7 +141,7 @@ int TVPShowSimpleMessageBox(const ttstr& text,
 {
     TVPAddLog(ttstr(TJS_N("[diag] TVPShowSimpleMessageBox text=")) + text +
               TJS_N(" caption=") + caption);
-    if (krkrsdl3::SessionStopping())
+    if (krkrwgpu3::SessionStopping())
         return -1;
     std::vector<std::string> buttons;
     buttons.reserve(vecButtons.size());
@@ -150,8 +150,8 @@ int TVPShowSimpleMessageBox(const ttstr& text,
     if (buttons.empty())
         buttons.emplace_back("确定");
     const UiOutcome outcome = RunUiRequest(
-        krkrsdl3::hostui::Kind::Message,
-        [&](krkrsdl3::hostui::Backend& backend, uint64_t request) {
+        krkrwgpu3::hostui::Kind::Message,
+        [&](krkrwgpu3::hostui::Backend& backend, uint64_t request) {
             return backend.ShowMessage(request, caption.AsStdString(), text.AsStdString(), buttons);
         });
     return outcome.ok ? outcome.code : -1;
@@ -162,7 +162,7 @@ int TVPShowSimpleInputBox(ttstr& text,
                           const ttstr& prompt,
                           const std::vector<ttstr>& btns)
 {
-    if (krkrsdl3::SessionStopping())
+    if (krkrwgpu3::SessionStopping())
         return -1;
     std::vector<std::string> buttons;
     buttons.reserve(btns.size());
@@ -174,8 +174,8 @@ int TVPShowSimpleInputBox(ttstr& text,
         buttons.emplace_back("取消");
     }
     const UiOutcome outcome = RunUiRequest(
-        krkrsdl3::hostui::Kind::Input,
-        [&](krkrsdl3::hostui::Backend& backend, uint64_t request) {
+        krkrwgpu3::hostui::Kind::Input,
+        [&](krkrwgpu3::hostui::Backend& backend, uint64_t request) {
             return backend.ShowInput(request, caption.AsStdString(), prompt.AsStdString(),
                                      text.AsStdString(), buttons);
         });
@@ -215,7 +215,7 @@ void TVPInvokeMenu(int x, int y, void* submenu)
                 reinterpret_cast<iTJSNativeInstance**>(&menu))))
             return;
     }
-    if (!menu || menu->GetChildren().empty() || krkrsdl3::SessionStopping())
+    if (!menu || menu->GetChildren().empty() || krkrwgpu3::SessionStopping())
         return;
 
     std::vector<std::string> captions;
@@ -251,8 +251,8 @@ void TVPInvokeMenu(int x, int y, void* submenu)
         return;
 
     const UiOutcome outcome = RunUiRequest(
-        krkrsdl3::hostui::Kind::Menu,
-        [&](krkrsdl3::hostui::Backend& backend, uint64_t request) {
+        krkrwgpu3::hostui::Kind::Menu,
+        [&](krkrwgpu3::hostui::Backend& backend, uint64_t request) {
             return backend.ShowMenu(request, x, y, captions, types, checked);
         });
     if (!outcome.ok || outcome.code < 0 || static_cast<size_t>(outcome.code) >= origins.size())

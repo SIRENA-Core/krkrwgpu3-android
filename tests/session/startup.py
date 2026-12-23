@@ -20,6 +20,6 @@ Debug.message("R2-MODAL-START");
 modal.showModal();
 Debug.message("R2-MODAL-STOP");
 """, destroy=True, expected=("R2-MODAL-START", "R2-MODAL-STOP", "onDestroy()",
-                            "KRKRSDL3 quit successfully!"))
+                            "KRKRWGPU3 quit successfully!"))
 finally:
     shell("am", "force-stop", PACKAGE)

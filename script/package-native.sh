@@ -27,10 +27,10 @@ rust=OFF
 grep -q '^KR_ENABLE_WGPU:BOOL=ON$' "$cache" && wgpu=ON
 grep -q '^KR_ENABLE_RUST:BOOL=ON$' "$cache" && rust=ON
 
-[[ -f "$build/libkrkrsdl3.so" ]] || die "missing $build/libkrkrsdl3.so"
+[[ -f "$build/libkrkrwgpu3.so" ]] || die "missing $build/libkrkrwgpu3.so"
 mkdir -p "$dist"
 
-whitelist=(libkrkrsdl3.so SHA256SUMS runtime.md)
+whitelist=(libkrkrwgpu3.so SHA256SUMS runtime.md)
 is_whitelisted() {
   local name=$1 allowed
   for allowed in "${whitelist[@]}"; do
@@ -98,27 +98,27 @@ fi
 [[ -x "$bin/llvm-readelf" && -x "$bin/llvm-nm" ]] \
   || die "NDK LLVM tools (llvm-readelf, llvm-nm) not found under $ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
 
-cp "$build/libkrkrsdl3.so" "$dist/"
+cp "$build/libkrkrwgpu3.so" "$dist/"
 
-elf="$build/libkrkrsdl3.so.elf"
-"$bin/llvm-readelf" -h -l -d -n -W "$dist/libkrkrsdl3.so" > "$elf"
-grep -q 'Machine:.*AArch64' "$elf" || die "libkrkrsdl3.so is not AArch64"
+elf="$build/libkrkrwgpu3.so.elf"
+"$bin/llvm-readelf" -h -l -d -n -W "$dist/libkrkrwgpu3.so" > "$elf"
+grep -q 'Machine:.*AArch64' "$elf" || die "libkrkrwgpu3.so is not AArch64"
 awk '$1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000") bad = 1 }
      END { if (!n || bad) exit 1 }' "$elf" \
   || die "every LOAD segment must be aligned to 0x4000 or 0x10000"
 id=$(awk '/Build ID:/ { print $3; exit }' "$elf")
 [[ "$id" =~ ^[0-9a-f]{40}$ ]] || die "invalid or missing Build ID: '$id'"
 if grep -Eq 'NEEDED.*\[(libSDL|libaaudio)' "$elf"; then
-  die "forbidden DT_NEEDED entry (SDL or libaaudio) in libkrkrsdl3.so"
+  die "forbidden DT_NEEDED entry (SDL or libaaudio) in libkrkrwgpu3.so"
 fi
 
-symbols="$build/libkrkrsdl3.so.symbols"
-undefined="$build/libkrkrsdl3.so.undefined"
-"$bin/llvm-nm" -D --defined-only "$dist/libkrkrsdl3.so" > "$symbols"
-"$bin/llvm-nm" -D -u "$dist/libkrkrsdl3.so" > "$undefined"
+symbols="$build/libkrkrwgpu3.so.symbols"
+undefined="$build/libkrkrwgpu3.so.undefined"
+"$bin/llvm-nm" -D --defined-only "$dist/libkrkrwgpu3.so" > "$symbols"
+"$bin/llvm-nm" -D -u "$dist/libkrkrwgpu3.so" > "$undefined"
 
 if grep -q ' SDL_' "$symbols" || grep -q ' SDL_' "$undefined"; then
-  die "libkrkrsdl3.so still defines or imports SDL_ symbols"
+  die "libkrkrwgpu3.so still defines or imports SDL_ symbols"
 fi
 if grep -Eq ' (krwg_|kr_rust_)' "$symbols"; then
   die "internal krwg_/kr_rust_ symbols leaked into the public dynamic exports"
@@ -128,7 +128,7 @@ require_symbol() {
   local sym=$1 file=$2
   grep -Eq "(^| )${sym}\$" "$file" || die "missing required dynamic symbol: $sym"
 }
-require_symbol krkrsdl3_register_stage "$symbols"
+require_symbol krkrwgpu3_register_stage "$symbols"
 for method in offer withdraw; do
   require_symbol "Java_org_tvp_wgpu_SoftwareOutput_${method}" "$symbols"
 done
@@ -137,12 +137,12 @@ if [[ "$wgpu" == ON ]]; then
     require_symbol "Java_org_tvp_wgpu_EngineOutput_${method}" "$symbols"
   done
 fi
-if [[ "$rust" == ON && -f "$build/libkrkrsdl3.so.sym" ]]; then
-  "$bin/llvm-nm" --defined-only "$build/libkrkrsdl3.so.sym" > "$build/kernel.symbols"
+if [[ "$rust" == ON && -f "$build/libkrkrwgpu3.so.sym" ]]; then
+  "$bin/llvm-nm" --defined-only "$build/libkrkrwgpu3.so.sym" > "$build/kernel.symbols"
   grep -Eq '(^| )kr_rust_version$' "$build/kernel.symbols" \
-    || die "missing kr_rust_version in libkrkrsdl3.so.sym"
+    || die "missing kr_rust_version in libkrkrwgpu3.so.sym"
   grep -Eq '(^| )kr_rust_probe$' "$build/kernel.symbols" \
-    || die "missing kr_rust_probe in libkrkrsdl3.so.sym"
+    || die "missing kr_rust_probe in libkrkrwgpu3.so.sym"
 fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -172,25 +172,25 @@ file_size() {
     echo 'Rust session/scheduler enabled.'
   fi
   echo "Source: $commit"
-  echo 'Host constraints: Java host must load only libkrkrsdl3.so via System.loadLibrary("krkrsdl3") and must not require libSDL3.so; it must provide org.tvp.wgpu.EngineOutput/SoftwareOutput JNI targets and the current org.tvp.nativehost.NativeEngineActivity JNI bridge (production TYN host bridge not included yet; see docs/原生宿主交接清单.md).'
+  echo 'Host constraints: Java host must load only libkrkrwgpu3.so via System.loadLibrary("krkrwgpu3") and must not require libSDL3.so; it must provide org.tvp.wgpu.EngineOutput/SoftwareOutput JNI targets and the current org.tvp.nativehost.NativeEngineActivity JNI bridge (production TYN host bridge not included yet; see docs/原生宿主交接清单.md).'
   echo
-  echo "- libkrkrsdl3.so · Build ID $id · $(file_size "$dist/libkrkrsdl3.so") bytes"
-  if [[ -f "$build/libkrkrsdl3.so.sym" ]]; then
-    echo "- libkrkrsdl3.so.sym · $(file_size "$build/libkrkrsdl3.so.sym") bytes (build tree only, not packaged)"
+  echo "- libkrkrwgpu3.so · Build ID $id · $(file_size "$dist/libkrkrwgpu3.so") bytes"
+  if [[ -f "$build/libkrkrwgpu3.so.sym" ]]; then
+    echo "- libkrkrwgpu3.so.sym · $(file_size "$build/libkrkrwgpu3.so.sym") bytes (build tree only, not packaged)"
   fi
   echo '- vcpkg manifest features: (none)'
   echo
-  echo "Licenses: [AGPL-3.0](https://github.com/SIRENA-Core/krsdl3-android/blob/$commit/LICENSE), [third-party notices](https://github.com/SIRENA-Core/krsdl3-android/tree/$commit), [Cubism Core](https://github.com/SIRENA-Core/krsdl3-android/blob/$commit/third_party/CubismCore/LICENSE.md). SDL3 is not installed or packaged."
+  echo "Licenses: [AGPL-3.0](https://github.com/SIRENA-Core/krkrwgpu3-android/blob/$commit/LICENSE), [third-party notices](https://github.com/SIRENA-Core/krkrwgpu3-android/tree/$commit), [Cubism Core](https://github.com/SIRENA-Core/krkrwgpu3-android/blob/$commit/third_party/CubismCore/LICENSE.md). SDL3 is not installed or packaged."
 } > "$dist/runtime.md"
 
 if command -v shasum >/dev/null 2>&1; then
-  (cd "$dist" && shasum -a 256 libkrkrsdl3.so > SHA256SUMS)
+  (cd "$dist" && shasum -a 256 libkrkrwgpu3.so > SHA256SUMS)
 else
-  (cd "$dist" && sha256sum libkrkrsdl3.so > SHA256SUMS)
+  (cd "$dist" && sha256sum libkrkrwgpu3.so > SHA256SUMS)
 fi
 
 stale=$(find "$dist" -maxdepth 1 -iname 'libSDL*' -print)
 [[ -z "$stale" ]] || die "dist contains forbidden SDL library: $stale"
 check_dist_exact
 
-echo "Packaged $dist/libkrkrsdl3.so (Build ID $id)"
+echo "Packaged $dist/libkrkrwgpu3.so (Build ID $id)"

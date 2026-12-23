@@ -1,9 +1,9 @@
-# Opt in with -DCMAKE_PROJECT_krkrsdl3_INCLUDE=<absolute path to this file>.
+# Opt in with -DCMAKE_PROJECT_krkrwgpu3_INCLUDE=<absolute path to this file>.
 function(add_render_contracts)
     add_executable(mesh_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/mesh_contract.cpp")
     target_compile_options(mesh_contract PRIVATE -UNDEBUG)
-    target_link_libraries(mesh_contract PRIVATE krkrsdl3)
+    target_link_libraries(mesh_contract PRIVATE krkrwgpu3)
     if(KR_WGPU_ACTIVE)
         add_executable(wgpu_shader_contract EXCLUDE_FROM_ALL
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/wgpu_shader_contract.cpp")
@@ -18,37 +18,37 @@ function(add_render_contracts)
     elseif(KR_ENABLE_VULKAN)
         target_compile_definitions(renderer_contract PRIVATE KR_CONTRACT_VULKAN=1)
     endif()
-    target_link_libraries(renderer_contract PRIVATE krkrsdl3)
+    target_link_libraries(renderer_contract PRIVATE krkrwgpu3)
     add_executable(stage_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/stage_contract.c")
     target_compile_options(stage_contract PRIVATE -UNDEBUG)
-    target_link_libraries(stage_contract PRIVATE krkrsdl3)
+    target_link_libraries(stage_contract PRIVATE krkrwgpu3)
     if(NOT KR_RUST_LOOP AND NOT KR_NATIVE_HOST)
         add_executable(session_contract EXCLUDE_FROM_ALL
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../session/session_contract.cpp")
         target_compile_options(session_contract PRIVATE -UNDEBUG)
-        target_link_libraries(session_contract PRIVATE krkrsdl3 SDL3::SDL3)
+        target_link_libraries(session_contract PRIVATE krkrwgpu3 SDL3::SDL3)
     endif()
     add_executable(file_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../session/file_contract.cpp")
     target_compile_options(file_contract PRIVATE -UNDEBUG)
-    target_link_libraries(file_contract PRIVATE krkrsdl3)
+    target_link_libraries(file_contract PRIVATE krkrwgpu3)
     add_executable(layer_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/layer_contract.cpp")
     target_compile_options(layer_contract PRIVATE -UNDEBUG)
-    target_link_libraries(layer_contract PRIVATE krkrsdl3)
+    target_link_libraries(layer_contract PRIVATE krkrwgpu3)
     add_executable(debug_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/debug_contract.cpp")
     target_compile_options(debug_contract PRIVATE -UNDEBUG)
-    target_link_libraries(debug_contract PRIVATE krkrsdl3)
+    target_link_libraries(debug_contract PRIVATE krkrwgpu3)
     add_executable(archive_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/archive_contract.cpp")
     target_compile_options(archive_contract PRIVATE -UNDEBUG)
-    target_link_libraries(archive_contract PRIVATE krkrsdl3)
+    target_link_libraries(archive_contract PRIVATE krkrwgpu3)
     add_executable(startup_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/startup_contract.cpp")
     target_compile_options(startup_contract PRIVATE -UNDEBUG)
-    target_link_libraries(startup_contract PRIVATE krkrsdl3)
+    target_link_libraries(startup_contract PRIVATE krkrwgpu3)
     if(KR_NATIVE_HOST)
         add_executable(pump_contract EXCLUDE_FROM_ALL
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../nativehost/pump_contract.cpp"
@@ -129,10 +129,10 @@ if(KR_TEST_WGPU_RETRY)
             message(FATAL_ERROR "KR_TEST_WGPU_RETRY needs the arm64 wgpu test kernel")
         endif()
         set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/wgpu_failure.cpp")
-        target_sources(krkrsdl3 PRIVATE "${source}")
+        target_sources(krkrwgpu3 PRIVATE "${source}")
         set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
-        target_link_options(krkrsdl3 PRIVATE -Wl,--wrap=krwg_surface_open
+        target_link_options(krkrwgpu3 PRIVATE -Wl,--wrap=krwg_surface_open
             -Wl,--wrap=krwg_texture_upload)
     endfunction()
     cmake_language(DEFER CALL enable_wgpu_retry_test)
@@ -149,10 +149,10 @@ if(KR_TEST_WGPU_STARTUP_FAIL)
             message(FATAL_ERROR "KR_TEST_WGPU_STARTUP_FAIL needs the arm64 wgpu test kernel")
         endif()
         set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/wgpu_startup_failure.cpp")
-        target_sources(krkrsdl3 PRIVATE "${source}")
+        target_sources(krkrwgpu3 PRIVATE "${source}")
         set_property(SOURCE "${source}" APPEND PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
-        target_link_options(krkrsdl3 PRIVATE -Wl,--wrap=krwg_surface_open)
+        target_link_options(krkrwgpu3 PRIVATE -Wl,--wrap=krwg_surface_open)
     endfunction()
     cmake_language(DEFER CALL enable_wgpu_startup_failure_test)
 endif()

@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace krkrsdl3::wg
+namespace krkrwgpu3::wg
 {
 namespace
 {
@@ -309,9 +309,9 @@ bool CaptureFrame(std::vector<uint8_t>& rgba, int& outW, int& outH)
     outH = height;
     return true;
 }
-} // namespace krkrsdl3::wg
+} // namespace krkrwgpu3::wg
 
-namespace krkrsdl3::mac
+namespace krkrwgpu3::mac
 {
 void SetOutputView(void* nsview, int w, int h) { wg::SetOutputView(nsview, w, h); }
 void ResizeOutput(int w, int h) { wg::ResizeOutput(w, h); }
@@ -320,4 +320,4 @@ bool CaptureOutputFrame(std::vector<uint8_t>& rgba, int& outW, int& outH)
 {
     return wg::CaptureFrame(rgba, outW, outH);
 }
-} // namespace krkrsdl3::mac
+} // namespace krkrwgpu3::mac

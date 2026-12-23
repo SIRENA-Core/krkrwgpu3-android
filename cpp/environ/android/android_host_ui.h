@@ -3,7 +3,7 @@
 #include <android/asset_manager.h>
 #include <jni.h>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace androidhost
 {
@@ -23,4 +23,4 @@ void ReleaseHost();
 // AssetManager captured by the last AttachHost, or nullptr when detached.
 AAssetManager* AssetManager();
 } // namespace androidhost
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

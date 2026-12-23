@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.28)
 # S9 second-platform macOS Metal host variant. Kept separate from the Android
 # build path so either platform can be withdrawn independently.
 if(APPLE AND NOT ANDROID)
-    project(krkrsdl3_macos VERSION "0.0.6" LANGUAGES C CXX)
+    project(krkrwgpu3_macos VERSION "0.0.6" LANGUAGES C CXX)
     include(${CMAKE_CURRENT_SOURCE_DIR}/macos/CMakeLists.txt)
     return()
 endif()
@@ -67,14 +67,14 @@ set(KR_RUST_ACTIVE OFF)
 if(KR_ENABLE_RUST AND ANDROID_ABI STREQUAL "arm64-v8a")
     set(KR_RUST_ACTIVE ON)
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust scheduler ABI probe = ${KR_RUST_ACTIVE}")
+message(STATUS "krkrwgpu3 ${ANDROID_ABI}: Rust scheduler ABI probe = ${KR_RUST_ACTIVE}")
 
 option(KR_RUST_SCHEDULER "Use Rust frame scheduler in Rust builds" ON)
 set(KR_RUST_SCHEDULER_ACTIVE OFF)
 if(KR_RUST_ACTIVE AND KR_RUST_SCHEDULER)
     set(KR_RUST_SCHEDULER_ACTIVE ON)
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust frame scheduler = ${KR_RUST_SCHEDULER_ACTIVE}")
+message(STATUS "krkrwgpu3 ${ANDROID_ABI}: Rust frame scheduler = ${KR_RUST_SCHEDULER_ACTIVE}")
 
 option(KR_RUST_LOOP "Legacy A/B: Rust-driven SDL main loop variant (frozen/unverified)" OFF)
 option(KR_NATIVE_HOST "Android native test host (no SDL window/input/Java glue)" OFF)
@@ -85,7 +85,7 @@ if(KR_RUST_LOOP AND NOT KR_RUST_SCHEDULER_ACTIVE)
         "KR_RUST_SCHEDULER_ACTIVE=${KR_RUST_SCHEDULER_ACTIVE})")
 endif()
 if(KR_RUST_LOOP)
-    message(STATUS "krkrsdl3 ${ANDROID_ABI}: Rust-driven SDL main loop = ON")
+    message(STATUS "krkrwgpu3 ${ANDROID_ABI}: Rust-driven SDL main loop = ON")
 endif()
 
 option(KR_ENABLE_VULKAN "Legacy A/B: experimental SDL3 Vulkan compositor (frozen/unverified)" OFF)
@@ -98,7 +98,7 @@ if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
     endif()
     set(KR_WGPU_ACTIVE ON)
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: wgpu = ${KR_WGPU_ACTIVE}")
+message(STATUS "krkrwgpu3 ${ANDROID_ABI}: wgpu = ${KR_WGPU_ACTIVE}")
 
 # Group C/D: standalone Android native single-library host (no SDL).
 # Group C (KR_ENABLE_WGPU=ON) renders through wgpu with native software fallback;
@@ -123,7 +123,7 @@ if(KR_NATIVE_HOST)
     endif()
     set(KR_NATIVE_HOST_ACTIVE ON)
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE} (wgpu output = ${KR_WGPU_ACTIVE})")
+message(STATUS "krkrwgpu3 ${ANDROID_ABI}: native host = ${KR_NATIVE_HOST_ACTIVE} (wgpu output = ${KR_WGPU_ACTIVE})")
 
 # Decide the platform and vcpkg manifest features before project() so the
 # vcpkg toolchain resolves a dependency tree without SDL for the native host.
@@ -141,10 +141,10 @@ if(NOT KR_NATIVE_HOST_ACTIVE)
         list(APPEND VCPKG_MANIFEST_FEATURES vulkan)
     endif()
 endif()
-message(STATUS "krkrsdl3 ${ANDROID_ABI}: USE_SDL3=${USE_SDL3} vcpkg features=[${VCPKG_MANIFEST_FEATURES}]")
+message(STATUS "krkrwgpu3 ${ANDROID_ABI}: USE_SDL3=${USE_SDL3} vcpkg features=[${VCPKG_MANIFEST_FEATURES}]")
 
 # 建立项目
-project(krkrsdl3 VERSION "0.0.6" LANGUAGES C CXX)
+project(krkrwgpu3 VERSION "0.0.6" LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
@@ -152,8 +152,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_definitions(
-    -D_KRKRSDL3_ANDROID=1
-    -D_KRKRSDL3_LIB=1
+    -D_KRKRWGPU3_ANDROID=1
+    -D_KRKRWGPU3_LIB=1
 )
 set(KR_ENABLE_GL_RENDERER OFF)
 if(KR_NATIVE_HOST_ACTIVE)
@@ -164,7 +164,7 @@ else()
 endif()
 
 # Android 16 KB page size 兼容：NDK 构建默认可能按 4 KB 对齐，
-# 显式对齐到 16 KB，否则 libkrkrsdl3.so 无法在 16 KB 页设备上加载。
+# 显式对齐到 16 KB，否则 libkrkrwgpu3.so 无法在 16 KB 页设备上加载。
 add_link_options(-Wl,-z,max-page-size=16384)
 
 #

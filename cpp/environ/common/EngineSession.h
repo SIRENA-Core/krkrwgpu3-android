@@ -5,7 +5,7 @@
 #include "EngineEvent.h"
 #include "EngineResult.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // Platform operations run on the engine owner thread. Only lifecycle
 // notifications and stop requests may bypass the owner thread.
@@ -23,4 +23,4 @@ EngineResult HostTick();
 EngineResult HostEvent(const EngineEvent& event);
 // Active Rust session id, or 0 for the pure C++ session.
 uint64_t HostSessionId();
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

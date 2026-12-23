@@ -19,7 +19,7 @@ group[0]="" count=6`（真实值已生效），但**游戏仍不调用任何 Liv
 
 进 `sc_4_041_01h` 动态 CG（`ev_cg041_01.l2d`）后画面全黑，仅对话框正常。
 
-日志关键序列（`logcat`，`krkrsdl3-live2d`）：
+日志关键序列（`logcat`，`krkrwgpu3-live2d`）：
 
 ```text
 16:36:26.256  scenario hit: sc_4_041_01h.txt.scn -> patch2.xp3>sc_4_041_01h.txt.scn
@@ -182,7 +182,7 @@ scale = `min(w/spanX, h/spanY)`（contain），随后仍走 像素→NDC：
 **结论（fix5~fix7 迭代后定案）**：模型渲染管线已通（离屏自检满帧输出），黑屏的剩余
 环节是 **Live2D 内容从未进入游戏图层**：
 
-- 日志全程无 `Live2DModel.render/progress`、无 `krkrsdl3-gles` `entryUpdateObject`
+- 日志全程无 `Live2DModel.render/progress`、无 `krkrwgpu3-gles` `entryUpdateObject`
   输出 → 游戏侧 Live2D 的逐帧驱动没有启动。
 - 游戏 `AffineSourceLive2D.tjs`（TJS2 字节码字符串表）引用整套
   `Live2DAdaptor / Live2DDevice / drawAffineGLES / glesCopyLayer / entryUpdateObject`

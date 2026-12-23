@@ -18,20 +18,20 @@
 namespace
 {
 template <typename Callback>
-krkrsdl3::EngineResult Guard(Callback callback) noexcept
+krkrwgpu3::EngineResult Guard(Callback callback) noexcept
 {
-    auto result = krkrsdl3::EngineResult::Failure;
+    auto result = krkrwgpu3::EngineResult::Failure;
     try
     {
         result = callback();
     }
     catch (const EAbort&)
     {
-        result = krkrsdl3::EngineResult::Success;
+        result = krkrwgpu3::EngineResult::Success;
     }
     catch (const TJS::eTJSSilent&)
     {
-        result = krkrsdl3::EngineResult::Success;
+        result = krkrwgpu3::EngineResult::Success;
     }
     catch (...)
     {
@@ -43,7 +43,7 @@ krkrsdl3::EngineResult Guard(Callback callback) noexcept
 int32_t SessionStartEngine(void*, int argc, char* const* argv) noexcept
 {
     return static_cast<int32_t>(Guard([&] {
-        return krkrsdl3::StartEngine(argc, const_cast<char**>(argv));
+        return krkrwgpu3::StartEngine(argc, const_cast<char**>(argv));
     }));
 }
 
@@ -51,14 +51,14 @@ int32_t SessionHandleEvent(void*, const KrEngineEvent* raw) noexcept
 {
     return static_cast<int32_t>(Guard([&] {
         if (!raw || (raw->text_len && !raw->text))
-            return krkrsdl3::EngineResult::Failure;
-        krkrsdl3::EngineEvent event;
-        event.type = static_cast<krkrsdl3::EventType>(raw->type);
+            return krkrwgpu3::EngineResult::Failure;
+        krkrwgpu3::EngineEvent event;
+        event.type = static_cast<krkrwgpu3::EventType>(raw->type);
         event.timestampNs = raw->timestamp_ns;
         event.deviceId = raw->device_id;
         event.pointerId = raw->pointer_id;
-        event.phase = static_cast<krkrsdl3::InputPhase>(raw->phase);
-        event.space = static_cast<krkrsdl3::CoordinateSpace>(raw->space);
+        event.phase = static_cast<krkrwgpu3::InputPhase>(raw->phase);
+        event.space = static_cast<krkrwgpu3::CoordinateSpace>(raw->space);
         event.x = raw->x;
         event.y = raw->y;
         event.logicalW = raw->logical_w;
@@ -70,20 +70,20 @@ int32_t SessionHandleEvent(void*, const KrEngineEvent* raw) noexcept
         event.mod = raw->mod;
         if (raw->text && raw->text_len)
             event.text.assign(raw->text, raw->text_len);
-        return krkrsdl3::HandleEngineEvent(event);
+        return krkrwgpu3::HandleEngineEvent(event);
     }));
 }
 
 int32_t SessionTick(void*) noexcept
 {
-    return static_cast<int32_t>(Guard([] { return krkrsdl3::TickEngine(); }));
+    return static_cast<int32_t>(Guard([] { return krkrwgpu3::TickEngine(); }));
 }
 
 void SessionDestroy(void*) noexcept
 {
     Guard([] {
-        krkrsdl3::DestroyEngine();
-        return krkrsdl3::EngineResult::Success;
+        krkrwgpu3::DestroyEngine();
+        return krkrwgpu3::EngineResult::Success;
     });
 }
 } // namespace
@@ -95,7 +95,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "usage: %s <game-dir-or-xp3> [options...]\n", argv[0]);
         return 2;
     }
-    if (!krkrsdl3::mac::InitHost())
+    if (!krkrwgpu3::mac::InitHost())
         return 1;
     static int contextTag = 0;
     KrSessionCallbacks callbacks{};
@@ -110,15 +110,15 @@ int main(int argc, char** argv)
     if (!session)
     {
         std::fprintf(stderr, "failed to create Rust session\n");
-        krkrsdl3::mac::ShutdownHost();
+        krkrwgpu3::mac::ShutdownHost();
         return 1;
     }
-    krkrsdl3::mac::SetSession(session);
-    krkrsdl3::mac::SetHostSession(session);
+    krkrwgpu3::mac::SetSession(session);
+    krkrwgpu3::mac::SetHostSession(session);
     int32_t result = kr_session_start(session, argc, argv);
     while (result == 0)
     {
-        krkrsdl3::mac::PumpEvents();
+        krkrwgpu3::mac::PumpEvents();
         if (kr_session_stopping(session))
             break;
         result = kr_session_tick(session);
@@ -129,13 +129,13 @@ int main(int argc, char** argv)
             waitMs = 0;
         if (waitMs > 16)
             waitMs = 16;
-        krkrsdl3::mac::WaitEvent(waitMs);
+        krkrwgpu3::mac::WaitEvent(waitMs);
     }
     kr_session_request_stop(session);
     // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(session);
-    krkrsdl3::mac::SetSession(0);
-    krkrsdl3::mac::SetHostSession(0);
-    krkrsdl3::mac::ShutdownHost();
+    krkrwgpu3::mac::SetSession(0);
+    krkrwgpu3::mac::SetHostSession(0);
+    krkrwgpu3::mac::ShutdownHost();
     return result == 2 ? 1 : 0;
 }

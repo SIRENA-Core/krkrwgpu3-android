@@ -8,7 +8,7 @@
 //---------------------------------------------------------------------------
 // Windows Compositor
 //---------------------------------------------------------------------------
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // 场景贴图的成分统计。用于决定「场景该怎么合成」——这一步**必须看内容**，
 // 不能看"游戏是否在驱动 Live2D"（切换后驱动残留会让静态 CG 被误键成透明），
@@ -329,4 +329,4 @@ bool TVPCopyTexture(TVPSprite* sp,
                     int updateHeight);
 void TVPDestroyTexture(TVPSprite* sp);
 void TVPClearAllTexture();
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 enum class EventType
 {
@@ -66,4 +66,4 @@ struct EngineEvent
     // TextInput (owned copy)
     std::string text;
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

@@ -101,7 +101,7 @@ public final class SoftwareOutput implements SurfaceHolder.Callback {
             width = 0;
             height = 0;
         }
-        Log.i("KRSDL3", "SoftwareOutput attach generation=" + id + " " + w + "x" + h
+        Log.i("KRKRWGPU3", "SoftwareOutput attach generation=" + id + " " + w + "x" + h
                 + " accepted=" + accepted);
     }
 
@@ -113,7 +113,7 @@ public final class SoftwareOutput implements SurfaceHolder.Callback {
         height = 0;
         if (id > 0) {
             withdrawQuiet(id);
-            Log.i("KRSDL3", "SoftwareOutput revoke generation=" + id);
+            Log.i("KRKRWGPU3", "SoftwareOutput revoke generation=" + id);
         }
     }
 

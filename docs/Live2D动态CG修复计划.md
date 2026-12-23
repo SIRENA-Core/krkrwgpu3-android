@@ -141,7 +141,7 @@ currentSprite 与 overlay 后，把 currentSprite 的实际矩形（含 letterbo
 而紧随其后的**场景精灵绘制 `DrawWindowTextureEx` 假定 `GL_BaseSet` 的状态仍有效**，
 于是场景（含对话框）在错误状态下绘制/被覆盖。
 **修复**：`DrawWindowTextureEx` 显式恢复窗口四边形所需的全部 GL 状态
-（`glUseProgram(krkrsdl3_program)`、VAO/VBO/EBO、`glDisable(GL_DEPTH_TEST)`、
+（`glUseProgram(krkrwgpu3_program)`、VAO/VBO/EBO、`glDisable(GL_DEPTH_TEST)`、
 `glBindFramebuffer(0)`、按 `WinWidth/WinHeight` 重设视口）。
 
 **关于"缺素材"**：离线对 `mv041_01r2s` 采样 t=5.9915（=Duration/2）与设备渲染**完全一致**；
@@ -244,7 +244,7 @@ GL_ONE_MINUS_SRC_COLOR, ...)`；SW 后端逐像素 screen 混合），仅在本�
 - 离线：插件渲染逻辑与参考一致（不透明区差 0.46%）；BC7 解码 0 差异；IEND CRC 正确；
   贝塞尔 0.0003 偏差；screen 合成数学核对（纯黑处=模型、α 对话框=α+(1-α)·模型）。
 - 真机（已验证）：CG 完整显示且有动画（`composite model` 每帧、`drawables` 随动作变化）。
-- 构建：`ninja -C out/android-arm64 libkrkrsdl3.so` 通过；部署至 TyranorNext 与
+- 构建：`ninja -C out/android-arm64 libkrkrwgpu3.so` 通过；部署至 TyranorNext 与
   RinneMobile 两处 jniLibs（2026-09-11 01:24）——**需重新打包 APK 才生效**。
 
 
@@ -387,7 +387,7 @@ mainwindow.tjs KAGWindow.glesCapture(layer, closure, ctx)     // 游戏侧包装
 - 动态 CG 正常播放（且不再双份/不再与静态 CG 重叠）；
 - 点击判定有效（图层有真实内容后 `checkTouch` 才成立）。
 
-以上均已构建通过（`ninja -C out/android-arm64 libkrkrsdl3.so`，
+以上均已构建通过（`ninja -C out/android-arm64 libkrkrwgpu3.so`，
 28,401,296 字节，2026-09-11 10:30）并部署至 TyranorNext 与 RinneMobile
 两处 jniLibs —— **需重新打包 APK 才生效**。
 

@@ -85,8 +85,8 @@ jobs:
             -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_ENABLE_WGPU=ON \
             -DKR_ENABLE_VULKAN=OFF -DKR_RUST_SCHEDULER=ON -DKR_RUST_LOOP=OFF \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-c/libkrkrsdl3.map" \
-            -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-c/libkrkrwgpu3.map" \
+            -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
       - name: Verify C CMake cache
         run: |
           grep -Eq '^ANDROID_ABI:[^=]+=arm64-v8a$' build-c/CMakeCache.txt
@@ -105,13 +105,13 @@ jobs:
             }
           done
       - name: Build C targets
-        run: cmake --build build-c --target krkrsdl3 rust_contract pump_contract audio_contract --parallel 4
+        run: cmake --build build-c --target krkrwgpu3 rust_contract pump_contract audio_contract --parallel 4
       - name: Package native single library
         run: bash script/package-native.sh build-c dist-c
       - name: Build isolated native host APK
         run: |
           mkdir -p ci/nativehost-libs/arm64-v8a
-          cp build-c/libkrkrsdl3.so ci/nativehost-libs/arm64-v8a/
+          cp build-c/libkrkrwgpu3.so ci/nativehost-libs/arm64-v8a/
           NATIVE_HOST_LIBS="$GITHUB_WORKSPACE/ci/nativehost-libs" \
             ./android/gradlew -p tests/nativehost/host assembleDebug --no-daemon
           test -f tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk
@@ -121,13 +121,13 @@ jobs:
             --build build-c \
             --dist dist-c \
             --apk tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk \
-            --map build-c/libkrkrsdl3.map \
+            --map build-c/libkrkrwgpu3.map \
             --expect-wgpu on
       - name: Negative guard self-test
         run: |
           bash script/test-native-guards.sh build-c dist-c \
             --apk tests/nativehost/host/build/outputs/apk/debug/NativeHost-debug.apk \
-            --map build-c/libkrkrsdl3.map \
+            --map build-c/libkrkrwgpu3.map \
             --expect-wgpu on
       - name: Verify dist whitelist before upload
         run: |
@@ -135,12 +135,12 @@ jobs:
           test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
           test "$(find "$dir" -type f | wc -l)" -eq 3
           test -z "$(find "$dir" -mindepth 1 ! -type f)"
-          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/libkrkrwgpu3.so"
           test -f "$dir/SHA256SUMS"
           test -f "$dir/runtime.md"
           lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
           test "$lines" -eq 1
-          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrwgpu3\.so$' "$dir/SHA256SUMS"; then
             echo "SHA256SUMS contains unexpected entries" >&2
             exit 1
           fi
@@ -149,7 +149,7 @@ jobs:
         with:
           name: native-arm64-single
           path: |
-            dist-c/libkrkrsdl3.so
+            dist-c/libkrkrwgpu3.so
             dist-c/SHA256SUMS
             dist-c/runtime.md
           if-no-files-found: error
@@ -176,12 +176,12 @@ jobs:
           test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
           test "$(find "$dir" -type f | wc -l)" -eq 3
           test -z "$(find "$dir" -mindepth 1 ! -type f)"
-          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/libkrkrwgpu3.so"
           test -f "$dir/SHA256SUMS"
           test -f "$dir/runtime.md"
           lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
           test "$lines" -eq 1
-          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrwgpu3\.so$' "$dir/SHA256SUMS"; then
             echo "SHA256SUMS contains unexpected entries" >&2
             exit 1
           fi
@@ -253,8 +253,8 @@ jobs:
             -DKR_NATIVE_HOST=ON -DKR_ENABLE_RUST=ON -DKR_ENABLE_WGPU=OFF \
             -DKR_ENABLE_VULKAN=OFF -DKR_RUST_SCHEDULER=ON -DKR_RUST_LOOP=OFF \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-d/libkrkrsdl3.map" \
-            -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Map=$GITHUB_WORKSPACE/build-d/libkrkrwgpu3.map" \
+            -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$GITHUB_WORKSPACE/tests/render/contracts.cmake"
       - name: Verify D CMake cache
         run: |
           grep -Eq '^ANDROID_ABI:[^=]+=arm64-v8a$' build-d/CMakeCache.txt
@@ -273,7 +273,7 @@ jobs:
             }
           done
       - name: Build D targets
-        run: cmake --build build-d --target krkrsdl3 rust_contract pump_contract audio_contract --parallel 4
+        run: cmake --build build-d --target krkrwgpu3 rust_contract pump_contract audio_contract --parallel 4
       - name: Package D validation library
         run: bash script/package-native.sh build-d dist-d
       - name: Check D validation package (not published)
@@ -281,7 +281,7 @@ jobs:
           python3 script/check-native.py \
             --build build-d \
             --dist dist-d \
-            --map build-d/libkrkrsdl3.map \
+            --map build-d/libkrkrwgpu3.map \
             --expect-wgpu off
 
   publish:
@@ -310,12 +310,12 @@ jobs:
           test "$(find "$dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 3
           test "$(find "$dir" -type f | wc -l)" -eq 3
           test -z "$(find "$dir" -mindepth 1 ! -type f)"
-          test -f "$dir/libkrkrsdl3.so"
+          test -f "$dir/libkrkrwgpu3.so"
           test -f "$dir/SHA256SUMS"
           test -f "$dir/runtime.md"
           lines=$(wc -l < "$dir/SHA256SUMS" | tr -d ' ')
           test "$lines" -eq 1
-          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrsdl3\.so$' "$dir/SHA256SUMS"; then
+          if grep -Eqv '^[0-9a-f]{64} [ *]libkrkrwgpu3\.so$' "$dir/SHA256SUMS"; then
             echo "SHA256SUMS contains unexpected entries" >&2
             exit 1
           fi
@@ -342,4 +342,4 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Android arm64-v8a native single library · ${tag#native-arm64-}" \
             --notes-file runtime.md \
-            libkrkrsdl3.so SHA256SUMS runtime.md
+            libkrkrwgpu3.so SHA256SUMS runtime.md

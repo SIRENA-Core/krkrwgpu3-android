@@ -10,7 +10,7 @@
 
 int main()
 {
-    using namespace krkrsdl3;
+    using namespace krkrwgpu3;
     TVPSettings.renderer = "software";
     TVPInitializeRenderBackend();
     auto* backend = TVPGetRenderBackend();
@@ -112,8 +112,8 @@ int main()
     const float skewedVertices[] = {-1, -1, 0, 0, 1, -1, 0.7f, 0.2f,
                                     1, 1, 0.1f, 0.8f, -1, 1, 1, 0.1f};
     const int motionModes[] = {
-        krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA,
-        krkrsdl3::iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD,
+        krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA,
+        krkrwgpu3::iTVPRenderBackend::MOTION_BLEND_ALPHA_ADD,
     };
     for (int mode : motionModes)
     {

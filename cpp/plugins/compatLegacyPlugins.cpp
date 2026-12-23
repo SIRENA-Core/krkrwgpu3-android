@@ -13,6 +13,7 @@
 #include "LayerBitmap.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -39,7 +40,7 @@ void logCompatOnce(const tjs_char *module, const tjs_char *message) {
     if(emitted[key])
         return;
     emitted[key] = true;
-    TVPAddLog(ttstr(TJS_N("krkrsdl3 compat plugin ")) + module + TJS_N(": ") +
+    TVPAddLog(ttstr(TJS_N("krkrwgpu3 compat plugin ")) + module + TJS_N(": ") +
               message);
 }
 
@@ -95,6 +96,9 @@ tjs_error setGlyphOctetResult(tTJSVariant *result, tjs_int width,
     return TJS_S_OK;
 }
 
+// msdfrender.dll 的 makeGlyphSDF / makeGlyphMSDF 把预渲染的 SDF / MSDF
+// 图集字形转换为灰度覆盖率：alpha = clamp(128 + (median(R,G,B) - 128) * distanceRange)。
+// 参数为 (distanceRange, left, top, width, height)，源为图层主图像对应区域。
 tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
                                                 tjs_int numparams,
                                                 tTJSVariant **param,
@@ -116,6 +120,12 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
     const tjs_int image_height = static_cast<tjs_int>(image->GetHeight());
     if(image_width <= 0 || image_height <= 0)
         return TJS_S_OK;
+
+    double distance_range = 1.0;
+    if(param[0] && param[0]->Type() != tvtVoid)
+        distance_range = param[0]->AsReal();
+    const int64_t scale =
+        static_cast<int64_t>(distance_range * 65536.0);
 
     tjs_int left = compatVariantInt(param, numparams, 1, 0);
     tjs_int top = compatVariantInt(param, numparams, 2, 0);
@@ -142,16 +152,22 @@ tjs_error TJS_INTF_METHOD makeGlyphBitmapCompat(tTJSVariant *result,
             continue;
         row += left;
         for(tjs_int x = 0; x < width; ++x) {
-            tjs_uint8 alpha =
-                static_cast<tjs_uint8>((row[x] >> 24) & 0xff);
-            if(alpha == 0) {
-                const tjs_uint32 pixel = row[x];
-                alpha = static_cast<tjs_uint8>(
-                    std::max({pixel & 0xff, (pixel >> 8) & 0xff,
-                              (pixel >> 16) & 0xff}));
-            }
+            const tjs_uint32 pixel = row[x];
+            // 内部 32 位像素低三字节为 RGB；灰度 SDF 与 MSDF 都取三通道中值。
+            const tjs_int r = static_cast<tjs_int>(pixel & 0xff);
+            const tjs_int g = static_cast<tjs_int>((pixel >> 8) & 0xff);
+            const tjs_int b = static_cast<tjs_int>((pixel >> 16) & 0xff);
+            const tjs_int lo = std::min(r, g);
+            const tjs_int hi = std::max(r, g);
+            const tjs_int src = std::max(lo, std::min(hi, b));
+            int64_t value =
+                static_cast<int64_t>(src) * scale + (65536 - scale) * 128;
+            if(value < 0)
+                value = 0;
+            else if(value > 0xffffff)
+                value = 0xffffff;
             glyph[static_cast<size_t>(y) * static_cast<size_t>(width) +
-                  static_cast<size_t>(x)] = alpha;
+                  static_cast<size_t>(x)] = static_cast<tjs_uint8>(value >> 16);
         }
     }
 
@@ -337,6 +353,418 @@ NCB_ATTACH_CLASS(LayerMosaicCompat, Layer) {
 }
 
 // -------------------------------------------------------------------------
+// layerExAlpha.dll
+// KAGEX 系效果脚本使用的图层 alpha 合成扩展。按原插件的像素语义实现
+// MaskRect（type 0=置换/1=加算/2=减算/3=乘算）、turnAlpha* 与颜色调整方法。
+// 像素布局与本项目 Layer 主图像一致：低三字节 RGB，最高字节 alpha。
+// -------------------------------------------------------------------------
+
+#undef NCB_MODULE_NAME
+#define NCB_MODULE_NAME TJS_N("layerExAlpha.dll")
+
+namespace {
+
+tjs_int compatClampAlpha(tjs_int value) {
+    if(value < 0)
+        return 0;
+    if(value > 255)
+        return 255;
+    return value;
+}
+
+tjs_uint32 *compatLayerRowForWrite(tTVPBaseTexture *image, tjs_int y) {
+    if(!image || y < 0 || static_cast<tjs_uint>(y) >= image->GetHeight())
+        return nullptr;
+    return static_cast<tjs_uint32 *>(
+        image->GetScanLineForWrite(static_cast<tjs_uint>(y)));
+}
+
+const tjs_uint32 *compatLayerRowForRead(const tTVPBaseTexture *image,
+                                        tjs_int y) {
+    if(!image || y < 0 || static_cast<tjs_uint>(y) >= image->GetHeight())
+        return nullptr;
+    return static_cast<const tjs_uint32 *>(
+        image->GetScanLine(static_cast<tjs_uint>(y)));
+}
+
+tjs_uint32 compatPackAlpha(tjs_uint32 pixel, tjs_int alpha) {
+    return (pixel & 0x00ffffffu) |
+           (static_cast<tjs_uint32>(compatClampAlpha(alpha)) << 24);
+}
+
+void compatMarkLayerUpdated(tTJSNI_BaseLayer *layer) {
+    if(!layer)
+        return;
+    layer->SetImageModified(true);
+    layer->Update();
+}
+
+enum class LayerAlphaTransform {
+    TurnAlpha,
+    TurnAlpha2,
+    TurnAlpha3,
+    TurnOutline,
+};
+
+tjs_error compatRunAlphaTransform(iTJSDispatch2 *objthis,
+                                  LayerAlphaTransform transform) {
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tjs_int width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int height = static_cast<tjs_int>(image->GetHeight());
+    for(tjs_int y = 0; y < height; ++y) {
+        tjs_uint32 *row = compatLayerRowForWrite(image, y);
+        if(!row)
+            continue;
+        for(tjs_int x = 0; x < width; ++x) {
+            const tjs_uint32 pixel = row[x];
+            switch(transform) {
+                case LayerAlphaTransform::TurnAlpha:
+                    // RGB 清零，alpha 反相
+                    row[x] = (~pixel) & 0xff000000u;
+                    break;
+                case LayerAlphaTransform::TurnAlpha2:
+                    row[x] = pixel ^ 0xff000000u;
+                    break;
+                case LayerAlphaTransform::TurnAlpha3: {
+                    const tjs_uint32 alpha = pixel >> 24;
+                    if(alpha != 0)
+                        row[x] = (pixel & 0x00ffffffu) |
+                                 (((alpha ^ 0xffu) & 0xffu) << 24);
+                    break;
+                }
+                case LayerAlphaTransform::TurnOutline: {
+                    // 半透明像素转为黑色轮廓，完全不透明像素转透明
+                    const tjs_uint32 masked = pixel & 0xff000000u;
+                    row[x] = (masked == 0xff000000u) ? 0 : masked;
+                    break;
+                }
+            }
+        }
+    }
+    compatMarkLayerUpdated(layer);
+    return TJS_S_OK;
+}
+
+tjs_error TJS_INTF_METHOD maskRectCompat(tTJSVariant *result, tjs_int numparams,
+                                         tTJSVariant **param,
+                                         iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    if(numparams < 7 || !param)
+        return TJS_E_BADPARAMCOUNT;
+
+    tTJSNI_BaseLayer *dst_layer = compatLayerFromThis(objthis);
+    if(!dst_layer)
+        return TJS_E_NATIVECLASSCRASH;
+    if(!param[2] || param[2]->Type() != tvtObject)
+        return TJS_S_OK;
+    tTJSNI_BaseLayer *src_layer =
+        compatLayerFromThis(param[2]->AsObjectNoAddRef());
+    if(!src_layer)
+        return TJS_S_OK;
+
+    tTVPBaseTexture *dst_image = dst_layer->GetMainImage();
+    tTVPBaseTexture *src_image = src_layer->GetMainImage();
+    if(!dst_image || !src_image)
+        return TJS_S_OK;
+
+    const tjs_int dst_width = static_cast<tjs_int>(dst_image->GetWidth());
+    const tjs_int dst_height = static_cast<tjs_int>(dst_image->GetHeight());
+    const tjs_int src_width = static_cast<tjs_int>(src_image->GetWidth());
+    const tjs_int src_height = static_cast<tjs_int>(src_image->GetHeight());
+
+    const tjs_int dx = compatVariantInt(param, numparams, 0, 0);
+    const tjs_int dy = compatVariantInt(param, numparams, 1, 0);
+    const tjs_int sx = compatVariantInt(param, numparams, 3, 0);
+    const tjs_int sy = compatVariantInt(param, numparams, 4, 0);
+    const tjs_int width = compatVariantInt(param, numparams, 5, 0);
+    const tjs_int height = compatVariantInt(param, numparams, 6, 0);
+    const tjs_int mode = compatVariantInt(param, numparams, 7, 0);
+    if(width <= 0 || height <= 0 || mode < 0 || mode > 3)
+        return TJS_S_OK;
+
+    const tjs_int src_x_off = sx - dx;
+    const tjs_int src_y_off = sy - dy;
+    tjs_int x0 = std::max<tjs_int>(dx, 0);
+    tjs_int y0 = std::max<tjs_int>(dy, 0);
+    tjs_int x1 = std::min<tjs_int>(dx + width, dst_width);
+    tjs_int y1 = std::min<tjs_int>(dy + height, dst_height);
+    x0 = std::max<tjs_int>(x0, -src_x_off);
+    y0 = std::max<tjs_int>(y0, -src_y_off);
+    x1 = std::min<tjs_int>(x1, src_width - src_x_off);
+    y1 = std::min<tjs_int>(y1, src_height - src_y_off);
+    if(x0 >= x1 || y0 >= y1)
+        return TJS_S_OK;
+
+    for(tjs_int y = y0; y < y1; ++y) {
+        tjs_uint32 *dst_row = compatLayerRowForWrite(dst_image, y);
+        const tjs_uint32 *src_row =
+            compatLayerRowForRead(src_image, y + src_y_off);
+        if(!dst_row || !src_row)
+            continue;
+        for(tjs_int x = x0; x < x1; ++x) {
+            const tjs_uint32 dst_pixel = dst_row[x];
+            const tjs_uint32 src_pixel = src_row[x + src_x_off];
+            const tjs_int dst_alpha = static_cast<tjs_int>(dst_pixel >> 24);
+            const tjs_int src_alpha = static_cast<tjs_int>(src_pixel >> 24);
+            tjs_int out_alpha = dst_alpha;
+            switch(mode) {
+                case 0:
+                    out_alpha = src_alpha;
+                    break;
+                case 1:
+                    out_alpha = std::min(dst_alpha + src_alpha, 255);
+                    break;
+                case 2:
+                    out_alpha = std::max(dst_alpha - src_alpha, 0);
+                    break;
+                case 3:
+                    out_alpha = dst_alpha * src_alpha / 255;
+                    break;
+            }
+            dst_row[x] = compatPackAlpha(dst_pixel, out_alpha);
+        }
+    }
+    compatMarkLayerUpdated(dst_layer);
+    return TJS_S_OK;
+}
+
+tjs_error TJS_INTF_METHOD turnAlphaCompat(tTJSVariant *result, tjs_int,
+                                          tTJSVariant **,
+                                          iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    return compatRunAlphaTransform(objthis,
+                                   LayerAlphaTransform::TurnAlpha);
+}
+
+tjs_error TJS_INTF_METHOD turnAlpha2Compat(tTJSVariant *result, tjs_int,
+                                           tTJSVariant **,
+                                           iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    return compatRunAlphaTransform(objthis,
+                                   LayerAlphaTransform::TurnAlpha2);
+}
+
+tjs_error TJS_INTF_METHOD turnAlpha3Compat(tTJSVariant *result, tjs_int,
+                                           tTJSVariant **,
+                                           iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    return compatRunAlphaTransform(objthis,
+                                   LayerAlphaTransform::TurnAlpha3);
+}
+
+tjs_error TJS_INTF_METHOD turnOutlineCompat(tTJSVariant *result, tjs_int,
+                                            tTJSVariant **,
+                                            iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    return compatRunAlphaTransform(objthis,
+                                   LayerAlphaTransform::TurnOutline);
+}
+
+tjs_error TJS_INTF_METHOD alphaColorRectCompat(tTJSVariant *result,
+                                               tjs_int numparams,
+                                               tTJSVariant **param,
+                                               iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tjs_int red = compatVariantInt(param, numparams, 0, -1);
+    const tjs_int green = compatVariantInt(param, numparams, 1, -1);
+    const tjs_int blue = compatVariantInt(param, numparams, 2, -1);
+    if(red == -1 && green == -1 && blue == -1)
+        return TJS_S_OK;
+
+    const tjs_int width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int height = static_cast<tjs_int>(image->GetHeight());
+    for(tjs_int y = 0; y < height; ++y) {
+        tjs_uint32 *row = compatLayerRowForWrite(image, y);
+        if(!row)
+            continue;
+        for(tjs_int x = 0; x < width; ++x) {
+            tjs_uint32 pixel = row[x];
+            if(blue != -1)
+                pixel = (pixel & 0xffffff00u) |
+                        (static_cast<tjs_uint32>(blue) & 0xffu);
+            if(green != -1)
+                pixel = (pixel & 0xffff00ffu) |
+                        ((static_cast<tjs_uint32>(green) & 0xffu) << 8);
+            if(red != -1)
+                pixel = (pixel & 0xff00ffffu) |
+                        ((static_cast<tjs_uint32>(red) & 0xffu) << 16);
+            row[x] = pixel;
+        }
+    }
+    compatMarkLayerUpdated(layer);
+    return TJS_S_OK;
+}
+
+tjs_error TJS_INTF_METHOD alphaAddCompat(tTJSVariant *result, tjs_int numparams,
+                                         tTJSVariant **param,
+                                         iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tjs_int add = compatVariantInt(param, numparams, 0, 0);
+    const tjs_int keep_zero = compatVariantInt(param, numparams, 1, 0);
+
+    const tjs_int width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int height = static_cast<tjs_int>(image->GetHeight());
+    for(tjs_int y = 0; y < height; ++y) {
+        tjs_uint32 *row = compatLayerRowForWrite(image, y);
+        if(!row)
+            continue;
+        for(tjs_int x = 0; x < width; ++x) {
+            const tjs_uint32 pixel = row[x];
+            const tjs_int alpha = static_cast<tjs_int>(pixel >> 24);
+            if(keep_zero && alpha == 0)
+                continue;
+            row[x] = compatPackAlpha(pixel, alpha + add);
+        }
+    }
+    compatMarkLayerUpdated(layer);
+    return TJS_S_OK;
+}
+
+tjs_error TJS_INTF_METHOD alphaAdd2Compat(tTJSVariant *result,
+                                          tjs_int numparams,
+                                          tTJSVariant **param,
+                                          iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tjs_int add = compatVariantInt(param, numparams, 0, 0);
+    const tjs_int level = compatVariantInt(param, numparams, 1, 0);
+
+    const tjs_int width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int height = static_cast<tjs_int>(image->GetHeight());
+    for(tjs_int y = 0; y < height; ++y) {
+        tjs_uint32 *row = compatLayerRowForWrite(image, y);
+        if(!row)
+            continue;
+        for(tjs_int x = 0; x < width; ++x) {
+            const tjs_uint32 pixel = row[x];
+            const tjs_int value =
+                static_cast<tjs_int>(pixel >> 24) + add;
+            tjs_int out_alpha;
+            if(value < 0)
+                out_alpha = 0;
+            else if(value > 255)
+                out_alpha = 255;
+            else
+                out_alpha = (value >= level) ? value : 0;
+            row[x] = compatPackAlpha(pixel, out_alpha);
+        }
+    }
+    compatMarkLayerUpdated(layer);
+    return TJS_S_OK;
+}
+
+tjs_error TJS_INTF_METHOD colorAlphaAddCompat(tTJSVariant *result,
+                                              tjs_int numparams,
+                                              tTJSVariant **param,
+                                              iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tjs_int red = compatVariantInt(param, numparams, 0, 0);
+    const tjs_int green = compatVariantInt(param, numparams, 1, 0);
+    const tjs_int blue = compatVariantInt(param, numparams, 2, 0);
+    const tjs_int add = compatVariantInt(param, numparams, 3, 0);
+
+    const tjs_int width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int height = static_cast<tjs_int>(image->GetHeight());
+    for(tjs_int y = 0; y < height; ++y) {
+        tjs_uint32 *row = compatLayerRowForWrite(image, y);
+        if(!row)
+            continue;
+        for(tjs_int x = 0; x < width; ++x) {
+            const tjs_uint32 pixel = row[x];
+            const tjs_int alpha = static_cast<tjs_int>(pixel >> 24);
+            tjs_int b = static_cast<tjs_int>(pixel & 0xff) + add;
+            tjs_int g = static_cast<tjs_int>((pixel >> 8) & 0xff) + add;
+            tjs_int r = static_cast<tjs_int>((pixel >> 16) & 0xff) + add;
+            if(b > blue)
+                b = blue;
+            if(g > green)
+                g = green;
+            if(r > red)
+                r = red;
+            b = compatClampAlpha(b);
+            g = compatClampAlpha(g);
+            r = compatClampAlpha(r);
+            const tjs_int a =
+                compatClampAlpha(alpha - add);
+            row[x] = static_cast<tjs_uint32>(b) |
+                     (static_cast<tjs_uint32>(g) << 8) |
+                     (static_cast<tjs_uint32>(r) << 16) |
+                     (static_cast<tjs_uint32>(a) << 24);
+        }
+    }
+    compatMarkLayerUpdated(layer);
+    return TJS_S_OK;
+}
+
+} // namespace
+
+class LayerExAlphaCompat {};
+
+NCB_ATTACH_CLASS(LayerExAlphaCompat, Layer) {
+    RawCallback(TJS_N("MaskRect"), maskRectCompat, 0);
+    RawCallback(TJS_N("turnAlpha"), turnAlphaCompat, 0);
+    RawCallback(TJS_N("turnAlpha2"), turnAlpha2Compat, 0);
+    RawCallback(TJS_N("turnAlpha3"), turnAlpha3Compat, 0);
+    RawCallback(TJS_N("turnOutline"), turnOutlineCompat, 0);
+    RawCallback(TJS_N("BlackForAlpha"), turnOutlineCompat, 0);
+    RawCallback(TJS_N("AlphaColorRect"), alphaColorRectCompat, 0);
+    RawCallback(TJS_N("AlphaAdd"), alphaAddCompat, 0);
+    RawCallback(TJS_N("AlphaAdd2"), alphaAdd2Compat, 0);
+    RawCallback(TJS_N("ColorAlphaAdd"), colorAlphaAddCompat, 0);
+}
+
+// -------------------------------------------------------------------------
 // kropus.dll / wuflac.dll
 // 音频解码由内置解码链（ffmpeg/opus/vorbis）处理，仅保留模块名。
 // -------------------------------------------------------------------------
@@ -452,7 +880,7 @@ void registerLayeredWindowCompat() {
     }
     global->Release();
     TVPAddLog(TJS_N(
-        "krkrsdl3 compat plugin layeredwindow.dll: host Layer tree owns dialog composition"));
+        "krkrwgpu3 compat plugin layeredwindow.dll: host Layer tree owns dialog composition"));
 }
 
 void unregisterLayeredWindowCompat() {

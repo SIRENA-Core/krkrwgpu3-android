@@ -7,7 +7,7 @@ import subprocess
 import time
 
 PACKAGE = "com.tyranor.next.krprobe"
-SURFACE = f"SurfaceView[{PACKAGE}/com.core.krkrsdl3.Krkrsdl3Activity]"
+SURFACE = f"SurfaceView[{PACKAGE}/com.core.krkrwgpu3.KrkrWgpu3Activity]"
 
 
 def shell(serial, *args):

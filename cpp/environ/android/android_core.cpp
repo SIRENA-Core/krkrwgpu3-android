@@ -13,17 +13,17 @@
 #include <string>
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_KRKRActivity_setNativeAssetManager(JNIEnv* env,
+Java_org_tvp_krkrwgpu3_KRKRActivity_setNativeAssetManager(JNIEnv* env,
                                                         jobject instance,
                                                         jobject assetManager)
 {
-    if (!krkrsdl3::androidhost::AttachHost(env, instance, assetManager))
-        krkrsdl3::native::LogError("setNativeAssetManager: host UI attach failed");
+    if (!krkrwgpu3::androidhost::AttachHost(env, instance, assetManager))
+        krkrwgpu3::native::LogError("setNativeAssetManager: host UI attach failed");
 }
 
 tTVPMemoryStream* GetResourceStream(const ttstr& filename)
 {
-    AAssetManager* manager = krkrsdl3::androidhost::AssetManager();
+    AAssetManager* manager = krkrwgpu3::androidhost::AssetManager();
     if (!manager)
         return nullptr;
     const std::string name = filename.AsStdString();
@@ -112,13 +112,13 @@ ttstr TVPGetOSName()
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_KRKRActivity_nativeRequestStop(JNIEnv*, jclass)
+Java_org_tvp_krkrwgpu3_KRKRActivity_nativeRequestStop(JNIEnv*, jclass)
 {
-    krkrsdl3::RequestSessionStop();
+    krkrwgpu3::RequestSessionStop();
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_KRKRActivity_nativeReleaseHost(JNIEnv* env, jobject instance)
+Java_org_tvp_krkrwgpu3_KRKRActivity_nativeReleaseHost(JNIEnv* env, jobject instance)
 {
-    krkrsdl3::androidhost::ReleaseHost(env, instance);
+    krkrwgpu3::androidhost::ReleaseHost(env, instance);
 }

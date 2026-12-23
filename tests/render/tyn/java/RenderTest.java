@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 
 import com.core.engine.LaunchContract;
-import com.core.krkrsdl3.Krkrsdl3Activity;
+import com.core.krkrwgpu3.KrkrWgpu3Activity;
 import com.core.nativeplugin.NativeRuntimePack;
 
 import java.io.File;
@@ -28,12 +28,12 @@ public final class RenderTest extends Activity {
                 ? script.getAbsolutePath() : dir.getAbsolutePath() + "/";
         new Thread(() -> {
             if (!script.isFile() || (!save.mkdirs() && !save.isDirectory())
-                    || !NativeRuntimePack.ensure(this, NativeRuntimePack.PACK_KRKRSDL3)) {
+                    || !NativeRuntimePack.ensure(this, NativeRuntimePack.PACK_KRKRWGPU3)) {
                 android.util.Log.e("RenderTest", "Missing fixture or runtime");
                 runOnUiThread(this::finish);
                 return;
             }
-            Intent launch = new Intent(this, Krkrsdl3Activity.class);
+            Intent launch = new Intent(this, KrkrWgpu3Activity.class);
             launch.putStringArrayListExtra(LaunchContract.GAME_ARGS, new ArrayList<>(Arrays.asList(
                     entry, software ? "-render=software" : vulkan ? "-render=vulkan" : "-render=opengl",
                     "-savedir=" + save)));

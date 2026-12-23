@@ -152,7 +152,7 @@ class DrawDeviceD3D : public iTVPDrawDevice
 
     // ---- 窗口/设备 ----
     iTVPWindow* Window = nullptr;
-    krkrsdl3::iTVPRenderBackend* Backend = nullptr;
+    krkrwgpu3::iTVPRenderBackend* Backend = nullptr;
 
     tjs_int Width = 0, Height = 0;        // 画面（虚拟）尺寸
     tjs_int ScreenX = 0, ScreenY = 0;     // setScreenRect
@@ -318,7 +318,7 @@ public:
     // 脚本侧按 drawDevice.children* + 元素 absolute 属性做触摸命中判定排序；
     // 缺失该属性时 D3D 层完全不参与触摸判定
     tTJSVariant getChildren();
-    krkrsdl3::iTVPRenderBackend* GetBackend() { return Backend; }
+    krkrwgpu3::iTVPRenderBackend* GetBackend() { return Backend; }
     tjs_int GetWidth() const { return Width; }
     tjs_int GetHeight() const { return Height; }
     tjs_real GetOffsetX() const { return OffsetX; }

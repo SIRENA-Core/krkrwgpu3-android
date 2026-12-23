@@ -7,7 +7,7 @@
 #include <optional>
 #include <utility>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 // The engine owner thread owns a single outstanding request of each kind.
 // Callback threads only see a token, never a script object or a pointer to a
@@ -72,4 +72,4 @@ public:
 
 void StopMenuWait();
 void StopFileWait();
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

@@ -43,7 +43,7 @@
 | 检查 | 结果 |
 |---|---|
 | `git diff --check` | 通过 |
-| macOS 宿主 | `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S9/macos --target krkrsdl3_macos -j 8` → PASS |
-| Android C 组（arm64-v8a，wgpu） | `VCPKG_ROOT=/Users/weiss/opencode/vcpkg ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/28.0.13004108 cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/C-inject --target krkrsdl3 -j 6` → PASS（vcpkg 安装 lz4/boost-spirit/boost-phoenix） |
-| Android D 组（arm64-v8a，软件） | `VCPKG_ROOT=... ANDROID_NDK_HOME=... cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/D-api26 --target krkrsdl3 -j 6` → PASS |
-| 任务包产物 | macOS 宿主合成夹具 `/tmp/krsdl3-p1-smoke`：lzfs/PSBFile/KAGParser emb 冒烟输出见上 |
+| macOS 宿主 | `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S9/macos --target krkrwgpu3_macos -j 8` → PASS |
+| Android C 组（arm64-v8a，wgpu） | `VCPKG_ROOT=/Users/weiss/opencode/vcpkg ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/28.0.13004108 cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/C-inject --target krkrwgpu3 -j 6` → PASS（vcpkg 安装 lz4/boost-spirit/boost-phoenix） |
+| Android D 组（arm64-v8a，软件） | `VCPKG_ROOT=... ANDROID_NDK_HOME=... cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/D-api26 --target krkrwgpu3 -j 6` → PASS |
+| 任务包产物 | macOS 宿主合成夹具 `/tmp/krkrwgpu3-p1-smoke`：lzfs/PSBFile/KAGParser emb 冒烟输出见上 |

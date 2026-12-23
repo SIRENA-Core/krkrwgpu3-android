@@ -11,7 +11,7 @@ namespace
 // Native test host backend (group C): forwards request-based UI calls to the
 // attached NativeEngineActivity through native_jni.cpp and completes them from
 // Java_org_tvp_nativehost_NativeEngineActivity_nativeOnUiResult.
-class NativeHostUiBackend final : public krkrsdl3::hostui::Backend
+class NativeHostUiBackend final : public krkrwgpu3::hostui::Backend
 {
 public:
     bool ShowInput(uint64_t request,
@@ -90,7 +90,7 @@ struct BackendRegistrar
 {
     BackendRegistrar()
     {
-        krkrsdl3::hostui::SetBackend(&BackendInstance());
+        krkrwgpu3::hostui::SetBackend(&BackendInstance());
     }
 };
 
@@ -99,7 +99,7 @@ BackendRegistrar registerBackend;
 
 void krhost::CancelHostUiRequests()
 {
-    krkrsdl3::hostui::CancelAllRequests();
+    krkrwgpu3::hostui::CancelAllRequests();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -113,10 +113,10 @@ Java_org_tvp_nativehost_NativeEngineActivity_nativeOnUiResult(JNIEnv* env,
 {
     if (!env || !krhost::IsGenerationActive(static_cast<uint64_t>(gen)))
         return;
-    if (!krkrsdl3::hostui::IsValidKind(kind) || request <= 0)
+    if (!krkrwgpu3::hostui::IsValidKind(kind) || request <= 0)
         return;
     std::string value;
     if (text)
         value = krhost::JavaStringToUtf8(env, text);
-    krkrsdl3::hostui::CompleteRequest(kind, static_cast<uint64_t>(request), code, value);
+    krkrwgpu3::hostui::CompleteRequest(kind, static_cast<uint64_t>(request), code, value);
 }

@@ -31,28 +31,28 @@ int g_stateTag = 0;
 
 extern "C" void SessionWake(void*) noexcept
 {
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
 }
 
 template <typename Callback>
-krkrsdl3::EngineResult Guard(Callback callback) noexcept
+krkrwgpu3::EngineResult Guard(Callback callback) noexcept
 {
-    auto result = krkrsdl3::EngineResult::Failure;
+    auto result = krkrwgpu3::EngineResult::Failure;
     try
     {
         result = callback();
     }
     catch (const EAbort&)
     {
-        result = krkrsdl3::EngineResult::Success;
+        result = krkrwgpu3::EngineResult::Success;
     }
     catch (const TJS::eTJSSilent&)
     {
-        result = krkrsdl3::EngineResult::Success;
+        result = krkrwgpu3::EngineResult::Success;
     }
     catch (...)
     {
-        krkrsdl3::native::LogError("Unhandled exception in engine callback");
+        krkrwgpu3::native::LogError("Unhandled exception in engine callback");
     }
     return result;
 }
@@ -60,21 +60,21 @@ krkrsdl3::EngineResult Guard(Callback callback) noexcept
 extern "C" int32_t SessionStartEngine(void*, int argc, char* const* argv) noexcept
 {
     return static_cast<int32_t>(
-        Guard([&] { return krkrsdl3::StartEngine(argc, const_cast<char**>(argv)); }));
+        Guard([&] { return krkrwgpu3::StartEngine(argc, const_cast<char**>(argv)); }));
 }
 
 extern "C" int32_t SessionHandleEvent(void*, const KrEngineEvent* raw) noexcept
 {
     return static_cast<int32_t>(Guard([&] {
         if (!raw || (raw->text_len && !raw->text))
-            return krkrsdl3::EngineResult::Failure;
-        krkrsdl3::EngineEvent event;
-        event.type = static_cast<krkrsdl3::EventType>(raw->type);
+            return krkrwgpu3::EngineResult::Failure;
+        krkrwgpu3::EngineEvent event;
+        event.type = static_cast<krkrwgpu3::EventType>(raw->type);
         event.timestampNs = raw->timestamp_ns;
         event.deviceId = raw->device_id;
         event.pointerId = raw->pointer_id;
-        event.phase = static_cast<krkrsdl3::InputPhase>(raw->phase);
-        event.space = static_cast<krkrsdl3::CoordinateSpace>(raw->space);
+        event.phase = static_cast<krkrwgpu3::InputPhase>(raw->phase);
+        event.space = static_cast<krkrwgpu3::CoordinateSpace>(raw->space);
         event.x = raw->x;
         event.y = raw->y;
         event.logicalW = raw->logical_w;
@@ -86,24 +86,24 @@ extern "C" int32_t SessionHandleEvent(void*, const KrEngineEvent* raw) noexcept
         event.mod = raw->mod;
         if (raw->text && raw->text_len)
             event.text.assign(raw->text, raw->text_len);
-        return krkrsdl3::HandleEngineEvent(event);
+        return krkrwgpu3::HandleEngineEvent(event);
     }));
 }
 
 extern "C" int32_t SessionTick(void*) noexcept
 {
-    return static_cast<int32_t>(Guard([] { return krkrsdl3::TickEngine(); }));
+    return static_cast<int32_t>(Guard([] { return krkrwgpu3::TickEngine(); }));
 }
 
 extern "C" void SessionDestroy(void*) noexcept
 {
     Guard([] {
-        krkrsdl3::DestroyEngine();
-        return krkrsdl3::EngineResult::Success;
+        krkrwgpu3::DestroyEngine();
+        return krkrwgpu3::EngineResult::Success;
     });
 }
 
-KrEngineEvent ToRawEvent(const krkrsdl3::EngineEvent& event)
+KrEngineEvent ToRawEvent(const krkrwgpu3::EngineEvent& event)
 {
     KrEngineEvent raw{};
     raw.size = static_cast<uint32_t>(sizeof(KrEngineEvent));
@@ -137,7 +137,7 @@ void RunNativeEngine(uint64_t generation, std::vector<std::string> args)
     if (!IsGenerationActive(generation))
         return;
     if (args.empty())
-        args.emplace_back("krkrsdl3");
+        args.emplace_back("krkrwgpu3");
     std::vector<char*> argv;
     argv.reserve(args.size());
     for (auto& arg : args)
@@ -155,40 +155,40 @@ void RunNativeEngine(uint64_t generation, std::vector<std::string> args)
     const uint64_t id = kr_session_create(KR_SESSION_ABI_VERSION, &callbacks);
     if (!id)
     {
-        krkrsdl3::native::LogInfo("Native host failed to create Rust session");
+        krkrwgpu3::native::LogInfo("Native host failed to create Rust session");
         return;
     }
     g_session.store(id);
     if (kr_session_set_waker(id, SessionWake, nullptr) != KR_SESSION_OK)
-        krkrsdl3::native::LogInfo("Native host failed to bind session waker");
+        krkrwgpu3::native::LogInfo("Native host failed to bind session waker");
     if (!IsGenerationActive(generation))
         kr_session_request_stop(id);
-    krkrsdl3::EngineResult result =
-        static_cast<krkrsdl3::EngineResult>(kr_session_start(id, argc, argv.data()));
-    uint64_t seen = krkrsdl3::platform::WakeSequence();
-    while (result == krkrsdl3::EngineResult::Continue)
+    krkrwgpu3::EngineResult result =
+        static_cast<krkrwgpu3::EngineResult>(kr_session_start(id, argc, argv.data()));
+    uint64_t seen = krkrwgpu3::platform::WakeSequence();
+    while (result == krkrwgpu3::EngineResult::Continue)
     {
-        result = krkrsdl3::HostTick();
-        if (result != krkrsdl3::EngineResult::Continue)
+        result = krkrwgpu3::HostTick();
+        if (result != krkrwgpu3::EngineResult::Continue)
             break;
         int waitMs = kr_sched_next_wait_ms(id);
         if (waitMs < 0)
             waitMs = 0;
         if (waitMs > 16)
             waitMs = 16;
-        if (krkrsdl3::SessionStopping())
+        if (krkrwgpu3::SessionStopping())
             waitMs = 0;
-        krkrsdl3::EngineEvent ignored;
-        krkrsdl3::platform::WaitEvent(ignored, waitMs, seen);
-        seen = krkrsdl3::platform::WakeSequence();
+        krkrwgpu3::EngineEvent ignored;
+        krkrwgpu3::platform::WaitEvent(ignored, waitMs, seen);
+        seen = krkrwgpu3::platform::WakeSequence();
     }
-    krkrsdl3::RequestSessionStop();
+    krkrwgpu3::RequestSessionStop();
     // Owner-thread teardown; a non-owner quit only requests stop.
     kr_session_quit(id);
     g_session.store(0);
 }
 
-void PostEngineEvent(const krkrsdl3::EngineEvent& event)
+void PostEngineEvent(const krkrwgpu3::EngineEvent& event)
 {
     const uint64_t id = g_session.load();
     if (!id)
@@ -199,49 +199,49 @@ void PostEngineEvent(const krkrsdl3::EngineEvent& event)
         const int32_t posted = kr_session_post(id, &raw);
         if (posted == KR_SESSION_OK)
         {
-            krkrsdl3::platform::Wake();
+            krkrwgpu3::platform::Wake();
             return;
         }
         if (posted == KR_SESSION_ERR_STOPPING || posted == KR_SESSION_ERR_STALE)
             return;
-        krkrsdl3::RequestSessionStop();
+        krkrwgpu3::RequestSessionStop();
     }
     catch (...)
     {
-        krkrsdl3::RequestSessionStop();
+        krkrwgpu3::RequestSessionStop();
     }
 }
 } // namespace krhost
 
-void krkrsdl3::RequestSessionStop()
+void krkrwgpu3::RequestSessionStop()
 {
     const uint64_t id = g_session.load();
     if (id)
         kr_session_request_stop(id);
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
 #if defined(KR_ENABLE_WGPU)
-    krkrsdl3::wg::WakeStartupWait();
+    krkrwgpu3::wg::WakeStartupWait();
 #endif
-    krkrsdl3::software::WakeStartupWait();
+    krkrwgpu3::software::WakeStartupWait();
     krhost::CancelHostUiRequests();
 }
 
-bool krkrsdl3::SessionStopping()
+bool krkrwgpu3::SessionStopping()
 {
     const uint64_t id = g_session.load();
     return id != 0 && kr_session_stopping(id) != 0;
 }
 
-bool krkrsdl3::CancelDialogWait()
+bool krkrwgpu3::CancelDialogWait()
 {
     const uint64_t id = g_session.load();
     if (SessionStopping() || (id != 0 && kr_session_pending_quit(id)))
         return true;
     return SessionStopping() || (id != 0 && kr_session_pending_quit(id)) ||
-           krkrsdl3::platform::QuitPending();
+           krkrwgpu3::platform::QuitPending();
 }
 
-krkrsdl3::EngineResult krkrsdl3::HostTick()
+krkrwgpu3::EngineResult krkrwgpu3::HostTick()
 {
     const uint64_t id = g_session.load();
     if (!id)
@@ -249,7 +249,7 @@ krkrsdl3::EngineResult krkrsdl3::HostTick()
     return static_cast<EngineResult>(kr_session_tick(id));
 }
 
-krkrsdl3::EngineResult krkrsdl3::HostEvent(const EngineEvent& event)
+krkrwgpu3::EngineResult krkrwgpu3::HostEvent(const EngineEvent& event)
 {
     const uint64_t id = g_session.load();
     if (!id)
@@ -266,7 +266,7 @@ krkrsdl3::EngineResult krkrsdl3::HostEvent(const EngineEvent& event)
     }
 }
 
-uint64_t krkrsdl3::HostSessionId()
+uint64_t krkrwgpu3::HostSessionId()
 {
     return g_session.load();
 }

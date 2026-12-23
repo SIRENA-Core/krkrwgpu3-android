@@ -22,8 +22,8 @@
 
 | 命令 | 结果 |
 |---|---|
-| `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S9/macos --target krkrsdl3_macos -j 8` | PASS（重新编译 309 目标后链接成功） |
-| `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/C-inject --target krkrsdl3 -j 6` | PASS（`ninja: no work to do`，基线已同步） |
+| `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S9/macos --target krkrwgpu3_macos -j 8` | PASS（重新编译 309 目标后链接成功） |
+| `cmake --build /Volumes/HUAWEI-M2LITE/app/krsdl3-build/S12/C-inject --target krkrwgpu3 -j 6` | PASS（`ninja: no work to do`，基线已同步） |
 
 ## 计划校正（相对计划初稿的环境变化）
 

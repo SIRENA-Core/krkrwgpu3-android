@@ -12,7 +12,7 @@
 #include "tjsCommHead.h"
 #include "XP3Archive.h"
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
 #endif
 
@@ -334,8 +334,8 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
                 delete[] indexdata;
 
             tjs_uint64 index_ofs = st->ReadI64LE();
-#ifdef _KRKRSDL3_ANDROID
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-xp3",
+#ifdef _KRKRWGPU3_ANDROID
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-xp3",
                                 "%s index_ofs=%llu (0x%llx)", ArchiveName.AsStdString().c_str(),
                                 (unsigned long long)index_ofs, (unsigned long long)index_ofs);
 #endif
@@ -622,7 +622,7 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
         delete[] indexdata;
     delete st;
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
     {
         std::string log = std::string("FILES count=") + std::to_string(Count) + " |";
         for (size_t i = 0; i < ItemVector.size() && i < 40; i++)
@@ -635,7 +635,7 @@ void tTVPXP3Archive::Init(tTJSBinaryStream* st, tjs_int64 off, bool normalizeNam
             if (it.Name.AsStdString().find("override") != std::string::npos)
                 hasOverride = true;
         log += " | override=" + std::string(hasOverride ? "YES" : "NO");
-        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-xp3", "%s", log.c_str());
+        __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-xp3", "%s", log.c_str());
     }
 #endif
 

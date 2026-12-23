@@ -134,9 +134,9 @@ std::string KrStdStringFromNSString(NSString* text)
     return std::string(static_cast<const char*>(data.bytes), data.length);
 }
 
-void KrPostLifecycle(krkrsdl3::EventType type)
+void KrPostLifecycle(krkrwgpu3::EventType type)
 {
-    const bool background = type == krkrsdl3::EventType::EnterBackground;
+    const bool background = type == krkrwgpu3::EventType::EnterBackground;
     if (background)
         g_foregroundPending = false;
     if (background == g_inBackground)
@@ -144,10 +144,10 @@ void KrPostLifecycle(krkrsdl3::EventType type)
     g_inBackground = background;
     if (!background)
         g_foregroundPending = false;
-    krkrsdl3::EngineEvent event;
+    krkrwgpu3::EngineEvent event;
     event.type = type;
-    event.timestampNs = krkrsdl3::platform::NowNs();
-    krkrsdl3::mac::PostEvent(event);
+    event.timestampNs = krkrwgpu3::platform::NowNs();
+    krkrwgpu3::mac::PostEvent(event);
 }
 
 void KrScheduleForeground()
@@ -161,7 +161,7 @@ void KrScheduleForeground()
         return;
     }
     g_foregroundPending = false;
-    KrPostLifecycle(krkrsdl3::EventType::EnterForeground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterForeground);
 }
 
 void KrFlushPendingForeground()
@@ -171,7 +171,7 @@ void KrFlushPendingForeground()
     if (g_window && NowMs() - g_foregroundPendingAt < 500)
         return;
     g_foregroundPending = false;
-    KrPostLifecycle(krkrsdl3::EventType::EnterForeground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterForeground);
 }
 
 void KrPostCloseEvent()
@@ -179,17 +179,17 @@ void KrPostCloseEvent()
     if (g_quitPosted)
         return;
     g_quitPosted = true;
-    krkrsdl3::EngineEvent event;
-    event.type = krkrsdl3::EventType::Close;
-    event.timestampNs = krkrsdl3::platform::NowNs();
-    krkrsdl3::mac::PostEvent(event);
+    krkrwgpu3::EngineEvent event;
+    event.type = krkrwgpu3::EventType::Close;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
+    krkrwgpu3::mac::PostEvent(event);
 }
 
 void KrRefreshCloseGuard()
 {
     if (!g_quitPosted)
         return;
-    const uint64_t id = krkrsdl3::mac::SessionId();
+    const uint64_t id = krkrwgpu3::mac::SessionId();
     if (!id || kr_session_pending_quit(id) == 0)
         g_quitPosted = false;
 }
@@ -201,32 +201,32 @@ void KrPostTextInputString(NSString* text)
     NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
     if (!data || data.length == 0)
         return;
-    krkrsdl3::EngineEvent event;
-    event.type = krkrsdl3::EventType::TextInput;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    krkrwgpu3::EngineEvent event;
+    event.type = krkrwgpu3::EventType::TextInput;
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     event.text.assign(static_cast<const char*>(data.bytes), data.length);
-    krkrsdl3::mac::PostEvent(event);
+    krkrwgpu3::mac::PostEvent(event);
 }
 
-krkrsdl3::EngineEvent KrMakePointerEvent(krkrsdl3::EventType type, float x, float y)
+krkrwgpu3::EngineEvent KrMakePointerEvent(krkrwgpu3::EventType type, float x, float y)
 {
-    krkrsdl3::EngineEvent event;
+    krkrwgpu3::EngineEvent event;
     event.type = type;
-    event.phase = type == krkrsdl3::EventType::PointerDown
-                      ? krkrsdl3::InputPhase::Down
-                      : (type == krkrsdl3::EventType::PointerUp
-                             ? krkrsdl3::InputPhase::Up
-                             : krkrsdl3::InputPhase::Move);
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    event.phase = type == krkrwgpu3::EventType::PointerDown
+                      ? krkrwgpu3::InputPhase::Down
+                      : (type == krkrwgpu3::EventType::PointerUp
+                             ? krkrwgpu3::InputPhase::Up
+                             : krkrwgpu3::InputPhase::Move);
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     event.deviceId = 1;
     event.pointerId = 0;
-    event.space = krkrsdl3::CoordinateSpace::Normalized;
+    event.space = krkrwgpu3::CoordinateSpace::Normalized;
     event.x = std::clamp(x, 0.0f, 1.0f);
     event.y = std::clamp(y, 0.0f, 1.0f);
     return event;
 }
 
-void KrPostPointerEvent(krkrsdl3::EventType type, NSEvent* event)
+void KrPostPointerEvent(krkrwgpu3::EventType type, NSEvent* event)
 {
     if (!g_contentView || !event)
         return;
@@ -238,7 +238,7 @@ void KrPostPointerEvent(krkrsdl3::EventType type, NSEvent* event)
         static_cast<float>((point.x - bounds.origin.x) / static_cast<double>(width));
     const float ny = 1.0f - static_cast<float>(
                                 (point.y - bounds.origin.y) / static_cast<double>(height));
-    krkrsdl3::mac::PostEvent(KrMakePointerEvent(type, nx, ny));
+    krkrwgpu3::mac::PostEvent(KrMakePointerEvent(type, nx, ny));
 }
 
 // macOS hardware virtual key codes -> USB HID usage ids (the engine's
@@ -377,17 +377,17 @@ int KrModFromFlags(NSEventModifierFlags flags)
     return mod;
 }
 
-void KrPostKeyEvent(krkrsdl3::EventType type, int scancode, NSEventModifierFlags flags)
+void KrPostKeyEvent(krkrwgpu3::EventType type, int scancode, NSEventModifierFlags flags)
 {
     if (scancode == 0)
         return;
-    krkrsdl3::EngineEvent event;
+    krkrwgpu3::EngineEvent event;
     event.type = type;
-    event.timestampNs = krkrsdl3::platform::NowNs();
+    event.timestampNs = krkrwgpu3::platform::NowNs();
     event.scancode = scancode;
     event.keycode = TVPConvertKeyCodeToVKCode(scancode);
     event.mod = KrModFromFlags(flags);
-    krkrsdl3::mac::PostEvent(event);
+    krkrwgpu3::mac::PostEvent(event);
 }
 
 bool g_modifierPressed[256] = {};
@@ -420,7 +420,7 @@ void KrHandleFlagsChanged(unsigned short keyCode, NSEventModifierFlags flags)
     const size_t index = static_cast<size_t>(keyCode & 0xFFu);
     const bool pressed = !g_modifierPressed[index];
     g_modifierPressed[index] = pressed;
-    KrPostKeyEvent(pressed ? krkrsdl3::EventType::KeyDown : krkrsdl3::EventType::KeyUp,
+    KrPostKeyEvent(pressed ? krkrwgpu3::EventType::KeyDown : krkrwgpu3::EventType::KeyUp,
                    scancode, flags);
 }
 
@@ -602,18 +602,18 @@ void KrSyncWindowSize(bool force)
     g_cachedLogicalH.store(lh, std::memory_order_release);
     g_cachedPixelW.store(pw, std::memory_order_release);
     g_cachedPixelH.store(ph, std::memory_order_release);
-    TVPConsoleLog("[KRSDL3] native size logical=%dx%d pixel=%dx%d", lw, lh, pw, ph);
+    TVPConsoleLog("[KRKRWGPU3] native size logical=%dx%d pixel=%dx%d", lw, lh, pw, ph);
     if (pw > 0 && ph > 0)
     {
-        krkrsdl3::mac::ResizeOutput(pw, ph);
-        krkrsdl3::EngineEvent event;
-        event.type = krkrsdl3::EventType::Resize;
-        event.timestampNs = krkrsdl3::platform::NowNs();
+        krkrwgpu3::mac::ResizeOutput(pw, ph);
+        krkrwgpu3::EngineEvent event;
+        event.type = krkrwgpu3::EventType::Resize;
+        event.timestampNs = krkrwgpu3::platform::NowNs();
         event.logicalW = lw;
         event.logicalH = lh;
         event.pixelsW = pw;
         event.pixelsH = ph;
-        krkrsdl3::mac::PostEvent(event);
+        krkrwgpu3::mac::PostEvent(event);
     }
 }
 
@@ -761,7 +761,7 @@ void CaptureWindowToFile(const std::string& path)
 {
     std::vector<uint8_t> rgba;
     int frameW = 0, frameH = 0;
-    if (krkrsdl3::mac::CaptureOutputFrame(rgba, frameW, frameH) && !rgba.empty())
+    if (krkrwgpu3::mac::CaptureOutputFrame(rgba, frameW, frameH) && !rgba.empty())
     {
         CFDataRef data = CFDataCreate(nullptr, rgba.data(), static_cast<CFIndex>(rgba.size()));
         CGDataProviderRef provider = data ? CGDataProviderCreateWithCFData(data) : nullptr;
@@ -784,7 +784,7 @@ void CaptureWindowToFile(const std::string& path)
                 ok = CGImageDestinationFinalize(dest);
                 CFRelease(dest);
             }
-            TVPConsoleLog("[KRSDL3] screenshot %s size=%dx%d ok=%d (frame)", path.c_str(),
+            TVPConsoleLog("[KRKRWGPU3] screenshot %s size=%dx%d ok=%d (frame)", path.c_str(),
                           frameW, frameH, ok ? 1 : 0);
             CGImageRelease(image);
         }
@@ -809,7 +809,7 @@ void CaptureWindowToFile(const std::string& path)
                                : nullptr;
     if (!image)
     {
-        TVPConsoleLog("[KRSDL3] screenshot %s window=%ld failed (CGWindowListCreateImage)",
+        TVPConsoleLog("[KRKRWGPU3] screenshot %s window=%ld failed (CGWindowListCreateImage)",
                       path.c_str(), number);
         return;
     }
@@ -821,7 +821,7 @@ void CaptureWindowToFile(const std::string& path)
         CGImageDestinationAddImage(dest, image, nullptr);
         const bool ok = CGImageDestinationFinalize(dest);
         CFRelease(dest);
-        TVPConsoleLog("[KRSDL3] screenshot %s window=%ld size=%zux%zu ok=%d", path.c_str(),
+        TVPConsoleLog("[KRKRWGPU3] screenshot %s window=%ld size=%zux%zu ok=%d", path.c_str(),
                       number, CGImageGetWidth(image), CGImageGetHeight(image), ok ? 1 : 0);
     }
     CGImageRelease(image);
@@ -946,7 +946,7 @@ void RunAutomation()
         switch (action.kind)
         {
             case AutoKind::Shot:
-                TVPConsoleLog("[KRSDL3] automation shot %s", action.shotPath.c_str());
+                TVPConsoleLog("[KRKRWGPU3] automation shot %s", action.shotPath.c_str());
                 CaptureWindowToFile(action.shotPath);
                 break;
             case AutoKind::Click:
@@ -959,41 +959,41 @@ void RunAutomation()
                     h = 720;
                 const float x = action.nx * w;
                 const float y = action.ny * h;
-                TVPConsoleLog("[KRSDL3] automation click %.3f,%.3f logical=%.1f,%.1f t=%.2f",
+                TVPConsoleLog("[KRKRWGPU3] automation click %.3f,%.3f logical=%.1f,%.1f t=%.2f",
                               action.nx, action.ny, x, y, action.atSec);
-                krkrsdl3::mac::PostEvent(
-                    KrMakePointerEvent(krkrsdl3::EventType::PointerMove, action.nx, action.ny));
-                krkrsdl3::mac::PostEvent(
-                    KrMakePointerEvent(krkrsdl3::EventType::PointerDown, action.nx, action.ny));
-                krkrsdl3::mac::PostEvent(
-                    KrMakePointerEvent(krkrsdl3::EventType::PointerUp, action.nx, action.ny));
+                krkrwgpu3::mac::PostEvent(
+                    KrMakePointerEvent(krkrwgpu3::EventType::PointerMove, action.nx, action.ny));
+                krkrwgpu3::mac::PostEvent(
+                    KrMakePointerEvent(krkrwgpu3::EventType::PointerDown, action.nx, action.ny));
+                krkrwgpu3::mac::PostEvent(
+                    KrMakePointerEvent(krkrwgpu3::EventType::PointerUp, action.nx, action.ny));
                 break;
             }
             case AutoKind::Key:
             {
-                TVPConsoleLog("[KRSDL3] automation key %d t=%.2f", action.scancode, action.atSec);
-                krkrsdl3::EngineEvent down;
-                down.type = krkrsdl3::EventType::KeyDown;
-                down.timestampNs = krkrsdl3::platform::NowNs();
+                TVPConsoleLog("[KRKRWGPU3] automation key %d t=%.2f", action.scancode, action.atSec);
+                krkrwgpu3::EngineEvent down;
+                down.type = krkrwgpu3::EventType::KeyDown;
+                down.timestampNs = krkrwgpu3::platform::NowNs();
                 down.scancode = action.scancode;
                 down.keycode = TVPConvertKeyCodeToVKCode(action.scancode);
                 down.mod = 0;
-                krkrsdl3::mac::PostEvent(down);
-                krkrsdl3::EngineEvent up = down;
-                up.type = krkrsdl3::EventType::KeyUp;
-                up.timestampNs = krkrsdl3::platform::NowNs();
-                krkrsdl3::mac::PostEvent(up);
+                krkrwgpu3::mac::PostEvent(down);
+                krkrwgpu3::EngineEvent up = down;
+                up.type = krkrwgpu3::EventType::KeyUp;
+                up.timestampNs = krkrwgpu3::platform::NowNs();
+                krkrwgpu3::mac::PostEvent(up);
                 break;
             }
             case AutoKind::Quit:
             {
-                TVPConsoleLog("[KRSDL3] automation quit t=%.2f", action.atSec);
+                TVPConsoleLog("[KRKRWGPU3] automation quit t=%.2f", action.atSec);
                 KrPostCloseEvent();
                 break;
             }
             case AutoKind::Resize:
             {
-                TVPConsoleLog("[KRSDL3] automation resize %dx%d t=%.2f", action.width,
+                TVPConsoleLog("[KRKRWGPU3] automation resize %dx%d t=%.2f", action.width,
                               action.height, action.atSec);
                 if (g_window && action.width > 0 && action.height > 0 &&
                     [NSThread isMainThread])
@@ -1008,7 +1008,7 @@ void RunAutomation()
             }
             case AutoKind::Minimize:
             {
-                TVPConsoleLog("[KRSDL3] automation minimize t=%.2f", action.atSec);
+                TVPConsoleLog("[KRKRWGPU3] automation minimize t=%.2f", action.atSec);
                 if (g_window && [NSThread isMainThread])
                 {
                     @autoreleasepool
@@ -1016,12 +1016,12 @@ void RunAutomation()
                         [g_window miniaturize:nil];
                     }
                 }
-                KrPostLifecycle(krkrsdl3::EventType::EnterBackground);
+                KrPostLifecycle(krkrwgpu3::EventType::EnterBackground);
                 break;
             }
             case AutoKind::Restore:
             {
-                TVPConsoleLog("[KRSDL3] automation restore t=%.2f", action.atSec);
+                TVPConsoleLog("[KRKRWGPU3] automation restore t=%.2f", action.atSec);
                 if (g_window && [NSThread isMainThread])
                 {
                     const bool wasMiniaturized = [g_window isMiniaturized];
@@ -1172,59 +1172,59 @@ void RunAutomation()
 {
     if (self.window)
         [self.window makeFirstResponder:self];
-    KrPostPointerEvent(krkrsdl3::EventType::PointerDown, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerDown, event);
 }
 
 - (void)mouseUp:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerUp, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerUp, event);
 }
 
 - (void)mouseDragged:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerMove, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerMove, event);
 }
 
 - (void)mouseMoved:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerMove, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerMove, event);
 }
 
 - (void)rightMouseDown:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerDown, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerDown, event);
 }
 
 - (void)rightMouseUp:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerUp, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerUp, event);
 }
 
 - (void)rightMouseDragged:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerMove, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerMove, event);
 }
 
 - (void)otherMouseDown:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerDown, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerDown, event);
 }
 
 - (void)otherMouseUp:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerUp, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerUp, event);
 }
 
 - (void)otherMouseDragged:(NSEvent*)event
 {
-    KrPostPointerEvent(krkrsdl3::EventType::PointerMove, event);
+    KrPostPointerEvent(krkrwgpu3::EventType::PointerMove, event);
 }
 
 - (void)keyDown:(NSEvent*)event
 {
     const int scancode = KrScancodeFromMacKey(event.keyCode);
     if (!event.isARepeat && scancode != 0)
-        KrPostKeyEvent(krkrsdl3::EventType::KeyDown, scancode, event.modifierFlags);
+        KrPostKeyEvent(krkrwgpu3::EventType::KeyDown, scancode, event.modifierFlags);
     [self interpretKeyEvents:@[event]];
 }
 
@@ -1232,7 +1232,7 @@ void RunAutomation()
 {
     const int scancode = KrScancodeFromMacKey(event.keyCode);
     if (scancode != 0)
-        KrPostKeyEvent(krkrsdl3::EventType::KeyUp, scancode, event.modifierFlags);
+        KrPostKeyEvent(krkrwgpu3::EventType::KeyUp, scancode, event.modifierFlags);
 }
 
 - (void)flagsChanged:(NSEvent*)event
@@ -1398,7 +1398,7 @@ void RunAutomation()
     (void)notification;
     if (g_window && ([g_window occlusionState] & NSWindowOcclusionStateVisible))
     {
-        krkrsdl3::TVPRequestPresent();
+        krkrwgpu3::TVPRequestPresent();
         KrPostWakeEvent();
     }
 }
@@ -1412,20 +1412,20 @@ void RunAutomation()
 - (void)windowWillMiniaturize:(NSNotification*)notification
 {
     (void)notification;
-    KrPostLifecycle(krkrsdl3::EventType::EnterBackground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterBackground);
 }
 
 - (void)windowDidMiniaturize:(NSNotification*)notification
 {
     (void)notification;
-    KrPostLifecycle(krkrsdl3::EventType::EnterBackground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterBackground);
 }
 
 - (void)windowDidDeminiaturize:(NSNotification*)notification
 {
     (void)notification;
     g_foregroundPending = false;
-    KrPostLifecycle(krkrsdl3::EventType::EnterForeground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterForeground);
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
@@ -1438,19 +1438,19 @@ void RunAutomation()
 - (void)applicationWillHide:(NSNotification*)notification
 {
     (void)notification;
-    KrPostLifecycle(krkrsdl3::EventType::EnterBackground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterBackground);
 }
 
 - (void)applicationDidHide:(NSNotification*)notification
 {
     (void)notification;
-    KrPostLifecycle(krkrsdl3::EventType::EnterBackground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterBackground);
 }
 
 - (void)applicationDidUnhide:(NSNotification*)notification
 {
     (void)notification;
-    KrPostLifecycle(krkrsdl3::EventType::EnterForeground);
+    KrPostLifecycle(krkrwgpu3::EventType::EnterForeground);
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender
@@ -1461,7 +1461,7 @@ void RunAutomation()
 
 @end
 
-namespace krkrsdl3::mac
+namespace krkrwgpu3::mac
 {
 void SetSession(uint64_t session)
 {
@@ -1473,7 +1473,7 @@ void RestartAutomation()
     g_autoIndex = 0;
     g_autoStart = static_cast<double>(NowMs()) / 1000.0;
     if (!g_autoActions.empty())
-        TVPConsoleLog("[KRSDL3] automation start actions=%zu", g_autoActions.size());
+        TVPConsoleLog("[KRKRWGPU3] automation start actions=%zu", g_autoActions.size());
 }
 
 uint64_t SessionId()
@@ -1679,15 +1679,15 @@ void ShutdownHost()
     g_cachedPixelW.store(0, std::memory_order_release);
     g_cachedPixelH.store(0, std::memory_order_release);
 }
-} // namespace krkrsdl3::mac
+} // namespace krkrwgpu3::mac
 
-namespace krkrsdl3::software
+namespace krkrwgpu3::software
 {
 bool PresentFrame(const uint8_t*, int, int, int) { return false; }
 bool LastPresentOK() { return false; }
-} // namespace krkrsdl3::software
+} // namespace krkrwgpu3::software
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -1751,7 +1751,7 @@ uint64_t NowNs()
         std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
 }
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 // --- PlatformView.h ---
 void TVPSetWindowTitle(const char* title)
@@ -1796,14 +1796,14 @@ void TVPSetWindowFullscreen(bool isFullscreen)
             // layer exists can recreate the layer-backed content view and make
             // the next wgpu acquire fail.
             [g_window setFrame:frame display:YES];
-            TVPConsoleLog("[KRSDL3] native fullscreen on frame=%.0fx%.0f",
+            TVPConsoleLog("[KRKRWGPU3] native fullscreen on frame=%.0fx%.0f",
                           frame.size.width, frame.size.height);
         }
         else
         {
             g_fullscreenApplied = false;
             [g_window setFrame:g_savedFrame display:YES];
-            TVPConsoleLog("[KRSDL3] native fullscreen off");
+            TVPConsoleLog("[KRKRWGPU3] native fullscreen off");
         }
         KrSyncWindowSize(false);
     }
@@ -2021,7 +2021,7 @@ tTVPMemoryStream* GetResourceStream(const ttstr& filename)
 // --- Host UI backend (synchronous; main/engine thread) ---
 namespace
 {
-class MacUiBackend final : public krkrsdl3::hostui::Backend
+class MacUiBackend final : public krkrwgpu3::hostui::Backend
 {
 public:
     bool ShowInput(uint64_t request,
@@ -2065,7 +2065,7 @@ public:
                 code = -1;
             }
         }
-        krkrsdl3::hostui::CompleteRequest(0, request, code, value);
+        krkrwgpu3::hostui::CompleteRequest(0, request, code, value);
         return true;
     }
 
@@ -2096,7 +2096,7 @@ public:
             else
                 code = -1;
         }
-        krkrsdl3::hostui::CompleteRequest(1, request, code, "");
+        krkrwgpu3::hostui::CompleteRequest(1, request, code, "");
         return true;
     }
 
@@ -2143,7 +2143,7 @@ public:
                 }
             }
         }
-        krkrsdl3::hostui::CompleteRequest(2, request, selected, "");
+        krkrwgpu3::hostui::CompleteRequest(2, request, selected, "");
         return true;
     }
 
@@ -2240,7 +2240,7 @@ public:
                 }
             }
         }
-        krkrsdl3::hostui::CompleteRequest(3, request, code, selected);
+        krkrwgpu3::hostui::CompleteRequest(3, request, code, selected);
         return true;
     }
 
@@ -2318,7 +2318,7 @@ public:
             _channels > 2 || _bytesPerSample == 0)
         {
             TVPConsoleLog(
-                "[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: invalid format",
+                "[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: invalid format",
                 static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                 static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0);
             return false;
@@ -2349,7 +2349,7 @@ public:
         AudioComponent component = AudioComponentFindNext(nullptr, &desc);
         if (!component)
         {
-            TVPConsoleLog("[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: "
+            TVPConsoleLog("[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: "
                           "AudioComponentFindNext failed",
                           static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                           static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0);
@@ -2359,7 +2359,7 @@ public:
         if (status != noErr || !_unit)
         {
             _unit = nullptr;
-            TVPConsoleLog("[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: "
+            TVPConsoleLog("[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: "
                           "AudioComponentInstanceNew status=%d",
                           static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                           static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0,
@@ -2381,7 +2381,7 @@ public:
                                       kAudioUnitScope_Input, 0, &asbd, sizeof(asbd));
         if (status != noErr)
         {
-            TVPConsoleLog("[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: "
+            TVPConsoleLog("[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: "
                           "StreamFormat status=%d",
                           static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                           static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0,
@@ -2397,7 +2397,7 @@ public:
                                       kAudioUnitScope_Input, 0, &callback, sizeof(callback));
         if (status != noErr)
         {
-            TVPConsoleLog("[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: "
+            TVPConsoleLog("[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: "
                           "SetRenderCallback status=%d",
                           static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                           static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0,
@@ -2409,7 +2409,7 @@ public:
         status = AudioUnitInitialize(_unit);
         if (status != noErr)
         {
-            TVPConsoleLog("[KRSDL3] audio open failed rate=%u channels=%u bits=%u float=%d: "
+            TVPConsoleLog("[KRKRWGPU3] audio open failed rate=%u channels=%u bits=%u float=%d: "
                           "AudioUnitInitialize status=%d",
                           static_cast<unsigned>(_sourceRate), static_cast<unsigned>(_channels),
                           static_cast<unsigned>(_format.BitsPerSample), _format.IsFloat ? 1 : 0,
@@ -2451,7 +2451,7 @@ public:
             if (status != noErr)
             {
                 _playing.store(false, std::memory_order_release);
-                TVPConsoleLog("[KRSDL3] audio start failed: %d", static_cast<int>(status));
+                TVPConsoleLog("[KRKRWGPU3] audio start failed: %d", static_cast<int>(status));
                 return;
             }
             _started = true;
@@ -2883,10 +2883,10 @@ iTVPSoundBuffer* TVPCreateSoundBuffer(tTVPWaveFormat& fmt, int bufcount)
 
 // Register the host UI backend before the engine starts. Implemented as a
 // constructor-priority-free hook called from macos_entry StartEngine.
-namespace krkrsdl3::mac
+namespace krkrwgpu3::mac
 {
 void RegisterUiBackend()
 {
     hostui::SetBackend(&g_uiBackend);
 }
-} // namespace krkrsdl3::mac
+} // namespace krkrwgpu3::mac

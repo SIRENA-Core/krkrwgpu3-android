@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include "sqlite3/sqlite3.h"
 
-#ifdef _KRKRSDL3_WINDOWS
+#ifdef _KRKRWGPU3_WINDOWS
 #include <Windows.h>
 #else
 #include <sys/time.h>

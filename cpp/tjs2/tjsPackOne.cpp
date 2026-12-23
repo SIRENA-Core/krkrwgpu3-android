@@ -349,7 +349,9 @@ static size_t Lz4DecompressBlock(const tjs_uint8* block,
             TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
         size_t offset = (size_t)block[src] | ((size_t)block[src + 1] << 8);
         src += 2;
-        if (offset == 0 || offset > out.size() - start)
+        // LZ4 blocks in PackinOne v1 frames can reference history from
+        // previously decompressed blocks in the same frame.
+        if (offset == 0 || offset > out.size())
             TVPThrowExceptionMessage(TJS_N("datapack lz4 malformed"));
         length = (size_t)(token & MatchLengthMask);
         if (length == MatchLengthMask)

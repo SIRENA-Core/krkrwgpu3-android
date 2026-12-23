@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 #include "DataPackImage.h"
+#include "tjsPackOne.h"
 
 namespace {
 using Bytes = std::vector<std::uint8_t>;
@@ -58,6 +60,106 @@ void Append(Bytes& out, const Bytes& tail)
 {
     out.insert(out.end(), tail.begin(), tail.end());
 }
+
+void AppendU16(Bytes& out, std::uint16_t value)
+{
+    out.push_back(static_cast<std::uint8_t>(value));
+    out.push_back(static_cast<std::uint8_t>(value >> 8));
+}
+
+void AppendU32(Bytes& out, std::uint32_t value)
+{
+    for(int i = 0; i < 4; ++i)
+        out.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
+}
+
+struct PackOneGuard
+{
+    std::uint8_t b0, b1, b2;
+
+    explicit PackOneGuard(std::uint32_t marker)
+    {
+        b0 = static_cast<std::uint8_t>(((marker >> 24) ^ marker) & 0xFF);
+        b1 = static_cast<std::uint8_t>((marker >> 8) & 0xFF);
+        b2 = static_cast<std::uint8_t>((marker >> 16) & 0xFF);
+    }
+
+    std::uint8_t Next()
+    {
+        std::uint8_t t = static_cast<std::uint8_t>(((unsigned)b0 << 1) ^ b0);
+        std::uint8_t nb =
+            static_cast<std::uint8_t>(((((t >> 2) ^ b2) >> 3) ^ b2) ^ t);
+        std::uint8_t result = nb;
+        b0 = b1;
+        b1 = b2;
+        b2 = nb;
+        return result;
+    }
+
+    std::uint32_t Trailer() const
+    {
+        std::uint8_t c = static_cast<std::uint8_t>((b0 << 1) ^ b0);
+        std::uint8_t d = static_cast<std::uint8_t>((b1 << 1) ^ b1);
+        std::uint8_t e = static_cast<std::uint8_t>((b2 << 1) ^ b2);
+        std::uint8_t ah = static_cast<std::uint8_t>((c >> 2) ^ b2);
+        ah = static_cast<std::uint8_t>((ah >> 3) ^ b2);
+        ah ^= c;
+        std::uint8_t dl = static_cast<std::uint8_t>(d >> 2);
+        dl ^= ah;
+        dl = static_cast<std::uint8_t>((dl >> 3) ^ ah);
+        dl ^= d;
+        std::uint8_t bl = static_cast<std::uint8_t>(e >> 2);
+        bl ^= dl;
+        bl = static_cast<std::uint8_t>((bl >> 3) ^ dl);
+        bl ^= e;
+        return (static_cast<std::uint32_t>(ah) << 16) |
+               (static_cast<std::uint32_t>(dl) << 8) | bl;
+    }
+};
+
+constexpr std::uint32_t PackOneMarker = 0x00534A54u;
+
+Bytes BuildOctetValueStream(std::size_t count, std::uint8_t fill)
+{
+    Bytes pack;
+    PackOneGuard guard(PackOneMarker);
+    pack.push_back(0x03);
+    pack.push_back(guard.Next());
+    AppendU32(pack, static_cast<std::uint32_t>(count));
+    pack.insert(pack.end(), count, fill);
+    AppendU32(pack, guard.Trailer());
+    return pack;
+}
+
+Bytes LiteralOnlyLz4Block(const Bytes& source, std::size_t begin,
+                          std::size_t end)
+{
+    Bytes block;
+    const std::size_t count = end - begin;
+    if(count < 15)
+    {
+        block.push_back(static_cast<std::uint8_t>(count << 4));
+    }
+    else
+    {
+        block.push_back(0xF0);
+        std::size_t rest = count - 15;
+        while(rest >= 255)
+        {
+            block.push_back(255);
+            rest -= 255;
+        }
+        block.push_back(static_cast<std::uint8_t>(rest));
+    }
+    block.insert(block.end(), source.begin() + begin, source.begin() + end);
+    return block;
+}
+
+void AppendLz4Block(Bytes& frame, const Bytes& block)
+{
+    AppendU16(frame, static_cast<std::uint16_t>(block.size()));
+    Append(frame, block);
+}
 } // namespace
 
 TEST_CASE("DataPackImage detects JPEG PNG and BMP boundaries", "[datapack]")
@@ -109,4 +211,44 @@ TEST_CASE("DataPackImage locates packs after leading thumbnails", "[datapack]")
     const Bytes jpeg = SampleJpeg();
     REQUIRE(tvp_datapack_image::LeadingImageEnd(jpeg.data(), jpeg.size()) ==
             jpeg.size());
+}
+
+TEST_CASE("PackinOne v1 LZ4 blocks can reference earlier blocks", "[datapack]")
+{
+    const Bytes pack = BuildOctetValueStream(4200, 'A');
+    REQUIRE(pack.size() == 4210);
+    REQUIRE(std::all_of(pack.begin() + 4096, pack.begin() + 4206,
+                        [](std::uint8_t b) { return b == 'A'; }));
+
+    Bytes frame;
+    AppendLz4Block(frame, LiteralOnlyLz4Block(pack, 0, 4096));
+
+    // Match the remaining octet bytes from offset 1 (crossing into the
+    // previous block's history), then finish with the pack trailer.
+    const std::size_t matchLength = 4206 - 4096;
+    const std::size_t encodedMatch = matchLength - 4;
+    REQUIRE(encodedMatch >= 15);
+    Bytes tail;
+    tail.push_back(0x0F);
+    tail.push_back(0x01);
+    tail.push_back(0x00);
+    tail.push_back(static_cast<std::uint8_t>(encodedMatch - 15));
+    tail.push_back(0x40);
+    tail.insert(tail.end(), pack.end() - 4, pack.end());
+    AppendLz4Block(frame, tail);
+
+    Bytes v1 = {'T', 'J', 'S', '/', '4', 's', '0', 0};
+    AppendU32(v1, PackOneMarker);
+    AppendU16(v1, 0);
+    AppendU16(v1, 0);
+    Append(v1, frame);
+
+    tTJSVariant root = TJS::packone::ParsePack(v1.data(), v1.size());
+    REQUIRE(root.Type() == tvtOctet);
+    const tTJSVariantOctet* octet = root.AsOctetNoAddRef();
+    REQUIRE(octet != nullptr);
+    REQUIRE(octet->GetLength() == 4200);
+    const tjs_uint8* data = octet->GetData();
+    REQUIRE(std::all_of(data, data + 4200,
+                        [](tjs_uint8 b) { return b == 'A'; }));
 }

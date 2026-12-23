@@ -12,7 +12,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.os.Handler;
 import android.os.Looper;
-import org.tvp.krkrsdl3.KRKRActivity;
+import org.tvp.krkrwgpu3.KRKRActivity;
 
 import java.io.File;
 import java.util.ArrayList;

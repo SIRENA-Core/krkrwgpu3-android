@@ -2,9 +2,9 @@
 #include <set>
 #include <vector>
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
-#define NCBIND_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-ncbind", __VA_ARGS__)
+#define NCBIND_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-ncbind", __VA_ARGS__)
 #else
 #define NCBIND_LOGI(...)
 #endif

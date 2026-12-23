@@ -166,8 +166,8 @@ public:
 
         if (pSprite != NULL)
         {
-            krkrsdl3::TVPDepartTexture(pSprite);
-            krkrsdl3::TVPDestroyTexture(pSprite);
+            krkrwgpu3::TVPDepartTexture(pSprite);
+            krkrwgpu3::TVPDestroyTexture(pSprite);
             delete pSprite;
         }
     }
@@ -186,8 +186,8 @@ public:
                 pSprite = new TVPSprite;
                 pSprite->width = w;
                 pSprite->height = h;
-                krkrsdl3::TVPCreateTexture(*pSprite);
-                krkrsdl3::TVPJoinTexture(pSprite);
+                krkrwgpu3::TVPCreateTexture(*pSprite);
+                krkrwgpu3::TVPJoinTexture(pSprite);
             }
         }
 
@@ -435,10 +435,10 @@ public:
     {
         if (pSprite->width != LayerWidth || pSprite->height != LayerHeight)
         {
-            krkrsdl3::TVPDestroyTexture(pSprite);
+            krkrwgpu3::TVPDestroyTexture(pSprite);
             pSprite->width = LayerWidth;
             pSprite->height = LayerHeight;
-            krkrsdl3::TVPCreateTexture(*pSprite);
+            krkrwgpu3::TVPCreateTexture(*pSprite);
         }
         pSprite->width = LayerWidth;
         pSprite->height = LayerHeight;
@@ -532,7 +532,7 @@ public:
             {
                 const uintptr_t nativeTexture = tex->GetNativeHandle();
                 const bool copiedOnGPU = nativeTexture &&
-                    krkrsdl3::TVPCopyTexture(pSprite, nativeTexture, pSprite->width,
+                    krkrwgpu3::TVPCopyTexture(pSprite, nativeTexture, pSprite->width,
                                              pSprite->height, clipped.left, clipped.top,
                                              clipped.get_width(), clipped.get_height());
                 if (!copiedOnGPU)
@@ -540,7 +540,7 @@ public:
                     tjs_uint8* picData = nullptr;
                     tjs_int pic_pitch;
                     bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
-                    krkrsdl3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
+                    krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
                                                pic_pitch, clipped.left, clipped.top,
                                                clipped.get_width(), clipped.get_height());
                     if (isNeedFree)
@@ -888,7 +888,7 @@ public:
 };
 
 // events
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 TVPSprite* KRKR_Get_Current_Sprite()
 {

@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <vector>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace native
 {
@@ -18,7 +18,7 @@ void LogRaw(int priority, const char* message)
     __android_log_write(priority, kLogTag, message);
 #else
     (void)priority;
-    std::fprintf(stderr, "[KRSDL3] %s\n", message);
+    std::fprintf(stderr, "[KRKRWGPU3] %s\n", message);
     std::fflush(stderr);
 #endif
 }
@@ -31,7 +31,7 @@ void LogV(int priority, const char* format, va_list args)
     __android_log_vprint(priority, kLogTag, format, args);
 #else
     (void)priority;
-    std::fprintf(stderr, "[KRSDL3] ");
+    std::fprintf(stderr, "[KRKRWGPU3] ");
     std::vfprintf(stderr, format, args);
     std::fputc('\n', stderr);
     std::fflush(stderr);
@@ -62,7 +62,7 @@ void LogError(const char* format, ...)
     va_end(args);
 }
 } // namespace native
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 // Weak default: without a host adapter there is no Activity to receive the
 // URL. A/B builds keep this fallback; the standalone native host overrides it
@@ -96,7 +96,7 @@ void TVPConsoleLog(const tjs_char* format, ...)
 
     if (static_cast<size_t>(written) < sizeof(stackBuffer))
     {
-        krkrsdl3::native::LogRaw(ANDROID_LOG_INFO, stackBuffer);
+        krkrwgpu3::native::LogRaw(ANDROID_LOG_INFO, stackBuffer);
         return;
     }
 
@@ -104,5 +104,5 @@ void TVPConsoleLog(const tjs_char* format, ...)
     va_start(args, format);
     vsnprintf(buffer.data(), buffer.size(), format, args);
     va_end(args);
-    krkrsdl3::native::LogRaw(ANDROID_LOG_INFO, buffer.data());
+    krkrwgpu3::native::LogRaw(ANDROID_LOG_INFO, buffer.data());
 }

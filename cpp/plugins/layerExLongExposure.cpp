@@ -4,7 +4,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "typedefine.h" 移除; "ncbind.hpp" ->
+ *   - include 适配 krkrwgpu3: "typedefine.h" 移除; "ncbind.hpp" ->
  *     "ncbind/ncbind.hpp"; 新增 "TVPScript.h"(TVPExecuteExpression) +
  *     "TVPMsg.h"(TVPThrowExceptionMessage)
  *   - TJS_W(...) 全部替换为 TJS_N(...)（本项目窄字符构建, tjs_char=char, 内部 UTF-8）

@@ -15,7 +15,7 @@ static bool TVPDecodeThreadCountExplicit = false;
 static int TVPNormalizeDecodeThreadCount(int count, bool explicitOption)
 {
     int maxCount = TVPMaxThreadNum;
-#if defined(_KRKRSDL3_ANDROID)
+#if defined(_KRKRWGPU3_ANDROID)
     // Audio decode workers compete with software blending, script and SDL
     // audio threads on mobile SoCs. Keep auto conservative; still allow a
     // bounded explicit override for heavier audio workloads.

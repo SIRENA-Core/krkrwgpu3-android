@@ -24,7 +24,7 @@
 #include <mutex>
 #include <vector>
 
-namespace krkrsdl3::software
+namespace krkrwgpu3::software
 {
 namespace
 {
@@ -504,7 +504,7 @@ Java_org_tvp_wgpu_SoftwareOutput_offer(JNIEnv* env, jclass, jlong id, jobject su
         return JNI_FALSE;
     }
     ready.notify_all();
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
     native::LogInfo("Software output offered generation=%llu %dx%d",
                     static_cast<unsigned long long>(id), (int)w, (int)h);
     return JNI_TRUE;
@@ -520,7 +520,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_SoftwareOutput_withdraw(JNIE
             old.swap(pending);
     }
     ready.notify_all();
-    krkrsdl3::platform::Wake();
+    krkrwgpu3::platform::Wake();
     old.reset();
 }
-} // namespace krkrsdl3::software
+} // namespace krkrwgpu3::software

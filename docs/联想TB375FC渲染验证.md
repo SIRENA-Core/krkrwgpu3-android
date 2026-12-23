@@ -72,7 +72,7 @@
 
 | 运行库 | Build ID | SHA-256 |
 | --- | --- | --- |
-| libkrkrsdl3.so | 181c6e370723a28c65366bc9b0ca8cc0d23f8b1e | 365e947af554f6f50a4888730bb3bacb64d89cc97e540137496308fe0d463902 |
+| libkrkrwgpu3.so | 181c6e370723a28c65366bc9b0ca8cc0d23f8b1e | 365e947af554f6f50a4888730bb3bacb64d89cc97e540137496308fe0d463902 |
 | libSDL3.so | 1b525627ea55f2b0603dfcb9e96ec1680ca0ae6b | 8998ea8d18173d2ea2a4376766d3dfe5f62db392c645515d8cbbf916460668a4 |
 
 - 游戏用例 G2 使用独立副本。原 GLES 会话打开存档相关界面后持续提交帧，但中央区域采样全黑，场景贴图采样 Alpha 接近零且 RGB 有内容。初版 Vulkan 在进入剧情后同样黑屏，采样点中仅约 23% 含颜色。修订后仅针对使用过 Emote 普通图层、主场景采样平均 Alpha 为零且含有效颜色的情况恢复 RGB，保留普通叠加层的透明度。该启发式尚需额外游戏验证。

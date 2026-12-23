@@ -11,7 +11,7 @@
 #include "tjsCommHead.h"
 #include "TVPStorage.h"
 
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
 #include <android/log.h>
 #endif
 
@@ -1397,11 +1397,11 @@ ttstr TVPGetPlacedPath(const ttstr& name)
         ttstr found = *result + storagename;
         if (!TVPAutoPathEntryAllowed(name, found))
             return ttstr();
-#ifdef _KRKRSDL3_ANDROID
+#ifdef _KRKRWGPU3_ANDROID
         // 场景文本命中来源诊断：区分 scn.xp3（日文原文）与 patch2.xp3（汉化版）
         if (TJS_strstr(storagename.c_str(), TJS_N(".scn")) != nullptr)
         {
-            __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-scn",
+            __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-scn",
                                 "scenario hit: name=%s -> %s", storagename.AsStdString().c_str(),
                                 found.AsStdString().c_str());
         }

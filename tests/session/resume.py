@@ -49,7 +49,7 @@ def resume(mode, static=False):
         time.sleep(1.7 if static else 1)
         if shell("pidof", PACKAGE) != pid:
             raise SystemExit("test process changed")
-        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", "SDL", "SDL/APP")
+        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", "SDL", "SDL/APP")
         if (logs.count("surfaceDestroyed()") != i + 1 or
                 logs.count("surfaceCreated()") != i + 2 or
                 "Vulkan filter unavailable" in logs or

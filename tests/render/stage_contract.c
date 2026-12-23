@@ -1,5 +1,5 @@
 // Link directly against the arm64 candidate. No Android UI or GL context required.
-#include "../../cpp/core/render/krkrsdl3_stage.h"
+#include "../../cpp/core/render/krkrwgpu3_stage.h"
 #include <assert.h>
 #include <stddef.h>
 
@@ -18,23 +18,23 @@ int main(void)
                               begin, map, finish, invalidate};
     KrStageHost bad = host;
     bad.version++;
-    assert(!krkrsdl3_register_stage(&bad));
+    assert(!krkrwgpu3_register_stage(&bad));
     bad = host;
     bad.size--;
-    assert(!krkrsdl3_register_stage(&bad));
+    assert(!krkrwgpu3_register_stage(&bad));
     bad = host;
     bad.backend++;
-    assert(!krkrsdl3_register_stage(&bad));
+    assert(!krkrwgpu3_register_stage(&bad));
     bad = host;
     bad.capabilities = 0;
-    assert(!krkrsdl3_register_stage(&bad));
+    assert(!krkrwgpu3_register_stage(&bad));
     bad = host;
     bad.finish = NULL;
-    assert(!krkrsdl3_register_stage(&bad));
-    assert(krkrsdl3_register_stage(&host));
-    assert(!krkrsdl3_register_stage(&host));
-    assert(krkrsdl3_register_stage(NULL));
-    assert(krkrsdl3_register_stage(&host));
-    assert(krkrsdl3_register_stage(NULL));
+    assert(!krkrwgpu3_register_stage(&bad));
+    assert(krkrwgpu3_register_stage(&host));
+    assert(!krkrwgpu3_register_stage(&host));
+    assert(krkrwgpu3_register_stage(NULL));
+    assert(krkrwgpu3_register_stage(&host));
+    assert(krkrwgpu3_register_stage(NULL));
     return 0;
 }

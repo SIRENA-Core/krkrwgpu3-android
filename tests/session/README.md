@@ -135,7 +135,7 @@ KRFirst 是测试内核输出代际改变后首次成功呈现所在 tick 的耗
 
 ```sh
 cmake -S . -B "$TEST_BUILD" -DKR_ENABLE_WGPU=ON -DKR_ENABLE_RUST=OFF -DKR_ENABLE_VULKAN=OFF
-cmake --build "$TEST_BUILD" --target krkrsdl3 session_contract
+cmake --build "$TEST_BUILD" --target krkrwgpu3 session_contract
 bash script/package-tyn.sh "$TEST_BUILD" "$TEST_BUILD/dist"
 ```
 
@@ -179,7 +179,7 @@ python3 -B tests/session/renderer_args.py --isolated
 dup-wgpu-opengl、dup-wgpu-software、sep-bare、stop-software）已由 S1 统一判定修复：
 Java `KRKRActivity` 改用 `RendererArgs`，与原生 `TVPInitProgramArguments`、
 `TVPGetCommandLine` 按相同的归一、折叠、`--` 终止和首匹配规则得到请求值与有效值。
-从 S1 起 30 例全部预期通过。脚本读取 `KRSDL3`、`SDL/APP`、`KRKRActivity`、`KRWgpu` 日志并逐例
+从 S1 起 30 例全部预期通过。脚本读取 `KRKRWGPU3`、`SDL/APP`、`KRKRActivity`、`KRWgpu` 日志并逐例
 断言原生 `Render selection: requested=... effective=...`、`Selected Render`、
 `Render backend initialized`，Java `renderer requested=... effective=... bind=...`，
 `EngineOutput attach ... accepted=...`/`revoke`，`KR wgpu ready: Vulkan`，
@@ -189,7 +189,7 @@ Java `KRKRActivity` 改用 `RendererArgs`，与原生 `TVPInitProgramArguments`�
 主机 JVM 单测直接校验 `RendererArgs` 的解析矩阵（复用 DialogResultTest 的目录约定）：
 
 ```sh
-javac -d "$TEST_BUILD/java-test" android/native/java/org/tvp/krkrsdl3/RendererArgs.java tests/session/RendererArgsTest.java
+javac -d "$TEST_BUILD/java-test" android/native/java/org/tvp/krkrwgpu3/RendererArgs.java tests/session/RendererArgsTest.java
 java -cp "$TEST_BUILD/java-test" RendererArgsTest
 ```
 
@@ -223,7 +223,7 @@ startup.tjs，不接触游戏资源或存档，不保存原始日志，结束时
   first/firstLit 未测（PixelCopy 读父 SurfaceView），原值照常输出，恢复以
   restore_ms/present_ms 与上述日志为准。
 - 退出：动画场景加 `--ez destroy true`，每轮核对各标记恰好一次，记录
-  onPause→KRKRSDL3 quit successfully!→Finished main function 及 onPause→onDestroy
+  onPause→KRKRWGPU3 quit successfully!→Finished main function 及 onPause→onDestroy
   的日志差值并取中位数；Android 16 会缓存 finish 的进程，不等 pid 消失，结束后
   force-stop 清理。
 
@@ -272,9 +272,9 @@ Rust 会话仍存在，但 `TickEngine` 使用原 C++ 计数与延迟逻辑。
 `kr_sched_next_wait_ms` 决定有界等待（停止时为 0）。`TVPDrawSceneOnce`、
 `CancelDialogWait` 和 `StartEngine` 首次迭代走同一 `HostTick`/`HostEvent` 与平台
 泵路径；`contracts.cmake` 在该变体不生成依赖 `SDL_App*` 的 `session_contract`，
-其余目标（`krkrsdl3`、`renderer_contract`、`rust_contract`、`stage_contract`）
+其余目标（`krkrwgpu3`、`renderer_contract`、`rust_contract`、`stage_contract`）
 保持。打包与宿主装配步骤与 S2 相同，但在独立构建目录重新打包两库并重装测试宿主，
-不得在回调包与 loop 包之间混装 `libkrkrsdl3.so`/`libSDL3.so`。之后可在该包上执行
+不得在回调包与 loop 包之间混装 `libkrkrwgpu3.so`/`libSDL3.so`。之后可在该包上执行
 `wgpu.py`、`renderer_args.py`、`dialogs.py`、`startup.py`、`scheduler.py` 与
 `baseline_metrics.py` 回归，日志标记保持一致。
 
@@ -290,7 +290,7 @@ python3 -B tests/session/scheduler.py --isolated
 wait_ms= next_deadline_ms=` 字段；按 Home 1.2 s 后 `--activity-single-top` 恢复，
 要求同一 pid、`Startup script ended.` 仅一次、出现 generation 2 且 `KRSched` 继续；
 以 `--ez destroy true` 启动后在约 0.3–0.5 s 按 Home，约 4 s 后核对 `onPause()`、
-`onDestroy()` 与 `KRKRSDL3 quit successfully!` 各一次（后台停止，Android 16 可缓存
+`onDestroy()` 与 `KRKRWGPU3 quit successfully!` 各一次（后台停止，Android 16 可缓存
 进程，不要求 pid 消失）；最后启动启动期 `showModal()` 且 `destroy=true` 的场景，
 核对嵌套期间退出正常并完成清理。`KRSched` 的 `advance_us` 为窗口内最近一次推进
 耗时，`queue_us` 为累计最大事件排队延迟，`wait_ms` 为当前有界等待上限，
@@ -305,7 +305,7 @@ S5a 将 `TVPConsoleLog`、`TVP_stat`、`tTVPScreen`、`TVPGetPlatformName`、
 `TVPGetTickCount`、CPU 检测与 `TVPExitApplication` 迁入 `cpp/environ/common/`
 （`PlatformServices.h`、`PlatformLog.cpp`、`PlatformInfo.cpp`、`PlatformTime.cpp`、
 `CpuInfo.cpp`），A/B/C 三组共用无 SDL 实现；原 `Platform.cpp` 与
-`sdl3/sdl3_utils.cpp` 已从源清单删除。日志统一写入 logcat 标签 `KRSDL3`；
+`sdl3/sdl3_utils.cpp` 已从源清单删除。日志统一写入 logcat 标签 `KRKRWGPU3`；
 A/B 中仍由 SDL 自身输出的 Java/`SDL_Log` 行保留 `SDL`、`SDL/APP` 标签，
 回归脚本同时读取两类标签。`tTVPScreen` 通过 `TVPGetWindowSize` 取窗口逻辑
 尺寸并在无效时回退 1280×720。`TVPOpenPatchLibUrl` 无宿主时记录
@@ -321,11 +321,11 @@ python3 -B tests/session/platform.py --isolated
 
 脚本只写测试包私有 `files/fixture/startup.tjs`，结束后 force-stop 清理，不访问
 游戏资产。默认连续两次冷启动 Probe；每次核对 `S5-TICK start end delta` 单调且
-`delta` 在 150–800 ms、连续 `S5-RAPID` 不倒退、`S5-LOG 中文テスト` 在 `KRSDL3`
+`delta` 在 150–800 ms、连续 `S5-RAPID` 不倒退、`S5-LOG 中文テスト` 在 `KRKRWGPU3`
 标签下恰好一次、超过 2048 字节的 `S5-LONG ... 終` 完整输出、启动日志含
 `CPU Vendor:`/`CPU cores:`/`CPU RAM:`/`CPU features:` 各一次，
 `System.platformName` 为 `Android` 且 `processorNum>=1`、`screenWidth/Height>0`，
-并以 `destroy=true` 安全退出且 `KRKRSDL3 quit successfully!` 恰好一次。C 组原生
+并以 `destroy=true` 安全退出且 `KRKRWGPU3 quit successfully!` 恰好一次。C 组原生
 宿主同脚本加 `--native-host` 运行（包名 `org.tvp.nativehost`），检查项一致。
 `System.language` 未在 TJS 暴露，语言与 `TVPOpenPatchLibUrl` 无 Activity 路径以
 静态代码检查为准；`TVPGetCurrentLanguage` 读取
@@ -396,7 +396,7 @@ S5c 将无 SDL 文件/目录/路径实现迁入 `cpp/environ/common/FileStream.c
   注册 AssetManager）提供，不经过本地文件实现。
 
 设备契约 `tests/session/file_contract.cpp`（`contracts.cmake` 新增
-`file_contract` 目标，`EXCLUDE_FROM_ALL`、`-UNDEBUG`、链接 `krkrsdl3`，不含 SDL
+`file_contract` 目标，`EXCLUDE_FROM_ALL`、`-UNDEBUG`、链接 `krkrwgpu3`，不含 SDL
 头/库）在 `/data/local/tmp/file_contract_<pid>` 临时目录运行，结束递归删除，成功
 输出 `FileContract passed`，失败输出 `FileContract failed: ...` 并退出非 0。覆盖：
 递归建目录、空文件/二进制读写与 EOF、Seek 各 whence 与负偏移/边界、GetSize、
@@ -425,14 +425,14 @@ cmake --build "$TEST_BUILD" --target file_contract
 DEV_DIR="/data/local/tmp/kr_file_contract_$$"
 adb shell "mkdir -p $DEV_DIR"
 adb push "$TEST_BUILD/file_contract" "$DEV_DIR/"
-adb push "$TEST_BUILD"/dist/libkrkrsdl3.so "$TEST_BUILD"/dist/libSDL3.so "$DEV_DIR/"
+adb push "$TEST_BUILD"/dist/libkrkrwgpu3.so "$TEST_BUILD"/dist/libSDL3.so "$DEV_DIR/"
 adb shell "cd $DEV_DIR && chmod 755 file_contract && LD_LIBRARY_PATH=. ./file_contract"
 adb shell "rm -rf $DEV_DIR"
 ```
 
-C 组从原生宿主构建目录取 `file_contract` 与 `libkrkrsdl3.so`（无 SDL 库）同样推送
-执行：`cmake --build "$BUILD_C" --target krkrsdl3 file_contract`，将
-`$BUILD_C/file_contract` 与 `$BUILD_C/libkrkrsdl3.so` 推入上述临时目录后运行。
+C 组从原生宿主构建目录取 `file_contract` 与 `libkrkrwgpu3.so`（无 SDL 库）同样推送
+执行：`cmake --build "$BUILD_C" --target krkrwgpu3 file_contract`，将
+`$BUILD_C/file_contract` 与 `$BUILD_C/libkrkrwgpu3.so` 推入上述临时目录后运行。
 以 root 运行导致权限位不生效时，只读回退用例打印 skip 并继续；以 shell 用户运行
 时完整覆盖。XP3/游戏存读档与 APK 资源流另由宿主与脚本回归验证。
 
@@ -445,7 +445,7 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   `Kind` 固定为 0 输入/1 消息/2 菜单/3 文件，`Begin(kind)` 分配全局单调
   `requestId>0`；`Complete(kind, request, code, text)` 只接受首个匹配且未完成的
   回调（重复、迟到、未知或 kind 不匹配回调忽略）；`Wait(request)` 以 20 ms 周期
-  等待并在 `krkrsdl3::CancelDialogWait()` 为真、`CancelAll()` 或完成时移除条目；
+  等待并在 `krkrwgpu3::CancelDialogWait()` 为真、`CancelAll()` 或完成时移除条目；
   `CancelAll` 清空并唤醒等待。`HostUi` 定义可替换的静态 `Backend`（ShowInput/
   ShowMessage/ShowMenu/ShowFile/CancelAll/Dismiss，线程安全注册/清理）以及公共
   `TVPShowSimpleMessageBox` 三个重载、`TVPShowSimpleInputBox`、`TVPInvokeMenu`
@@ -459,7 +459,7 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   完成公共请求表；`CancelHostUiRequests` 调公共取消，`RequestSessionStop` 仍立即
   唤醒等待。C 组仍无 SDL 源码、头、链接或 `SDL_*` 符号。
 - A/B 组：新增 `android/android_host_ui.{h,cpp}`，在 UI 线程 `setNativeAssetManager`
-  调用上下文缓存 `JavaVM*`、Activity 全局引用、`org.tvp.krkrsdl3.HostUiBridge`
+  调用上下文缓存 `JavaVM*`、Activity 全局引用、`org.tvp.krkrwgpu3.HostUiBridge`
   类与静态方法 ID（避免跨线程类加载器问题），自管每线程 `ScopedEnv`（仅自附加
   线程脱离），不依赖 `SDL_GetAndroidJNIEnv`；`AttachHost`/`ReleaseHost` 按代际
   替换/释放 Activity 引用，旧代际或已释放宿主回调被忽略或找不到请求条目；
@@ -469,7 +469,7 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   `TVPGetPackageVersionString`/`TVPGetOSName` 与新增 `nativeReleaseHost`。
   `sdl3_dialog.cpp` 已删除；`EngineSession.cpp` A 路径 `CancelDialogWait` 使用
   `platform::QuitPending()`，不再直接调用 SDL 事件泵函数。
-- Java SDK：新增 `org.tvp.krkrsdl3.HostUiBridge`，静态方法接收 Activity，任意线程
+- Java SDK：新增 `org.tvp.krkrwgpu3.HostUiBridge`，静态方法接收 Activity，任意线程
   可调用，内部经 `runOnUiThread` 显示 AlertDialog/SAF；Activity 为 null/正在结束/
   已销毁时立即完成取消一次；每个请求使用 `ConcurrentHashMap` + `AtomicBoolean`
   单次完成并回调 C++ `nativeOnUiResult(request, kind, code, text)`。输入框正/负
@@ -483,7 +483,7 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   `onActivityResult` 先转发 `HostUiBridge.onActivityResult`；`KRKRCall.java` 已删除。
   `tests/session/host/.../Probe.java` 仅让点击
   文本匹配兼容子菜单 `" ▸"` 后缀；`consumer-rules.pro` 的
-  `org.tvp.krkrsdl3.**` 已覆盖新类。
+  `org.tvp.krkrwgpu3.**` 已覆盖新类。
 - 残留与兼容：A/B 仍保留 `SDLActivity`、SDL 窗口/输入与 SDL 事件泵（B 组
   Rust 循环除外；音频已由 S6 AAudio 后端替代），但 `android_core.cpp` 已无 `SDL_GetAndroidJNIEnv`、
   `SDL_ShowMessageBox`、`SDL_ShowOpenFolderDialog`、`SDL_ShowSaveFileDialog`
@@ -491,7 +491,7 @@ S5d 将 UI 请求生命周期与 TVP 弹框/菜单/文件选择实现迁入
   需单独同步宿主与混淆规则后再接入；C 组无 SDL 依赖。`DialogResult`
   仍保留供旧宿主/引用与既有单测使用。
 
-主机请求表契约（仅编译纯请求表部分，桩 `krkrsdl3::CancelDialogWait`）：
+主机请求表契约（仅编译纯请求表部分，桩 `krkrwgpu3::CancelDialogWait`）：
 
 ```sh
 clang++ -std=c++17 -pthread -fsanitize=address,undefined \
@@ -528,7 +528,7 @@ S6 将 A/B/C 三组共用的音频输出迁移到 `cpp/environ/android/audio_aau
 
 - 动态加载：首次使用经 `dlopen("libaaudio.so", RTLD_NOW | RTLD_LOCAL)` 与
   `dlsym` 解析 `AAudio_*` 函数表（进程内单例，不 `dlclose`），失败只记录一次
-  `AAudio unavailable: ... (requires Android 8.0 / API 26)`；`libkrkrsdl3.so` 不新增
+  `AAudio unavailable: ... (requires Android 8.0 / API 26)`；`libkrkrwgpu3.so` 不新增
   `DT_NEEDED libaaudio.so`。`TVPInitDirectSound` 只预热该函数表并记录
   `AAudio init: libaaudio.so loaded`，`TVPUninitDirectSound` 安全无操作；缺少库时
   `TVPCreateSoundBuffer` 记录 `AAudio open failed: AAudio unavailable: ...` 并返回
@@ -573,7 +573,7 @@ S6 将 A/B/C 三组共用的音频输出迁移到 `cpp/environ/android/audio_aau
   `AAudioStream_close`（不调用 `requestStop`，避免本机 STOPPING 停滞），迟到回调
   不会访问已释放内存。错误回调只记录 `AAudio error=<code>` 并标记失败（不调用
   AAudio 控制 API），数据回调随后返回 STOP 让流停止。
-- 稳定日志（标签 `KRSDL3`）：
+- 稳定日志（标签 `KRKRWGPU3`）：
   - `AAudio init: libaaudio.so loaded`
   - `AAudio open rate=<n> channels=<n> bursts=<n> bufferFrames=<n> mode=<low_latency|none|power_saving|unknown>`
   - `AAudio open failed: ...` / `AAudio open retry: ...` / `AAudio rate fallback: ...`
@@ -617,7 +617,7 @@ C 组走 `NativeEngineActivity --ez destroy true --ei destroyDelayMs 6500`。脚
 `submitted`/`played`/`underruns`/`underrunFrames`/`latencyMs`，要求
 `submitted>0`、`played>0`、`played<=submitted`，单流欠载帧不超过
 `max(4800, submitted*20%)`、总量不超过 `max(9600, totalSubmitted*20%)`）、
-`KRKRSDL3 quit successfully!` 与 `Startup script ended.` 各一次，无
+`KRKRWGPU3 quit successfully!` 与 `Startup script ended.` 各一次，无
 `AAudio open failed`/`AAudio unavailable`/`AAudio error=` 及 FATAL/脚本错误。
 脚本打印每条流的提交/播放帧、欠载次数与帧数、延迟 min/avg/max、reset 代际与
 pos/sample 摘要供记录；AAudio 打开失败时打印 AAudio 日志摘录并以非零退出。

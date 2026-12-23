@@ -5229,7 +5229,7 @@ class tTVPOpenGLRenderManager : public tTVPSoftwareRenderManager
     {
         if (Program)
             return true;
-#ifdef _KRKRSDL3_GL
+#ifdef _KRKRWGPU3_GL
         const char* vertexSource = R"(#version 330 core
 out vec2 uv;
 void main() {

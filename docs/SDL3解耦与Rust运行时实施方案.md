@@ -20,7 +20,7 @@
 | [EngineSession](../cpp/environ/sdl3/EngineSession.cpp)、[Rust 调度入口](../rust/src/lib.rs) | SDLThread 驱动。C++ 管线程归属、事件队列、停止与销毁。R3 校验 ABI 并依次调用 drain 和 run | 将会话状态和下一步决策移入 Rust。保留可独立运行的 C++ 对照组 |
 | [逐帧入口](../cpp/environ/sdl3/sdl3_entry.cpp)、[模态窗口](../cpp/core/render/MainWindowLayer.cpp) | 启动末尾立即迭代。模态期间再次迭代和轮询。另有输入映射、窗口尺寸、保活、失败重试 | 拆开平台事件、引擎推进、绘制和提交结果。保留同步重入 |
 | [TVPApplication](../cpp/core/main/TVPApplication.cpp)、[TVPEvent](../cpp/core/main/TVPEvent.cpp) | 交换用户消息批次，推进定时器、脚本事件和窗口更新 | 保留 C++ 批次、优先级、连续事件与 TVPBreathe。Rust 负责唤醒，不复制第二份脚本队列 |
-| [Android JNI](../cpp/environ/android/android_core.cpp)、[SDK Activity](../android/sdk/java/org/tvp/krkrsdl3/KRKRActivity.java) | 依赖 SDLActivity、SDL 提供的 JNIEnv 和宿主静态方法 | 原生宿主独立加载，显式注册 JavaVM、资源、UI 请求与取消回调 |
+| [Android JNI](../cpp/environ/android/android_core.cpp)、[SDK Activity](../android/sdk/java/org/tvp/krkrwgpu3/KRKRActivity.java) | 依赖 SDLActivity、SDL 提供的 JNIEnv 和宿主静态方法 | 原生宿主独立加载，显式注册 JavaVM、资源、UI 请求与取消回调 |
 | [输出桥](../cpp/core/render/wgpu/Output.cpp)、[呈现器](../rust/presenter/src/surface.rs) | v2 设备与 Surface 分离，旧代撤销，窗口保留 CPU 副本 | 复用已验证的呈现器。调度器只消费输出状态，GPU 资源仍由呈现器管理 |
 
 SDK Gradle 已为 arm64 打开 wgpu，Rust 调度开关仍默认关闭。根 CMake 单独配置的默认值与 SDK 不同。v7a 当前保留软件路径。旧 SDL_GPU 对照构建单列。独立无 SDL 探针和 Metal 离屏读回均不能替代完整游戏验收。
@@ -116,7 +116,7 @@ C++ 在边界捕获 EAbort、eTJSSilent 并保持静默结束。其他异常在 
 ### 4.2 启动契约
 
 - 兼容 gameargs 的 ArrayList 和 String 数组。argv[0] 是程序名，argv[1] 是游戏入口。目录、XP3、启动脚本、-savedir 和 -- 终止选项分别测试。
-- S0 先复现 Java 与 C++ 选择分歧。[KRKRActivity](../android/sdk/java/org/tvp/krkrsdl3/KRKRActivity.java) 当前按最后一个选项决定绑定，原生 [TVPSettings](../cpp/core/utils/TVPSettings.cpp) 取首个匹配。旧 GL 参数和未知值还可能使 Java 跳过绑定，内核选择 wgpu 后因无窗口回退。S1 统一判定并记录请求、有效值、是否绑定、实际后端及回退原因。
+- S0 先复现 Java 与 C++ 选择分歧。[KRKRActivity](../android/sdk/java/org/tvp/krkrwgpu3/KRKRActivity.java) 当前按最后一个选项决定绑定，原生 [TVPSettings](../cpp/core/utils/TVPSettings.cpp) 取首个匹配。旧 GL 参数和未知值还可能使 Java 跳过绑定，内核选择 wgpu 后因无窗口回退。S1 统一判定并记录请求、有效值、是否绑定、实际后端及回退原因。
 - 以当前 SDK 的 wgpu/software 契约为基线。无参数、wgpu、software、sw、旧 GL 别名、未知值、重复、分离式参数、-- 后参数均要覆盖。保留 SDL_GPU 实验包自己的解析与测试。不得将软件回退计作 wgpu 成功。
 - 启动脚本前允许撤销失败的 GPU 输出再创建软件输出。脚本运行后禁止通过自动重启脚本恢复。设备丢失且资源不可重建时报告错误并安全退出。
 - 兼容宿主仍按 SDL3、内核顺序加载。原生变体单独维护 Java 源集、Manifest、JNI 和混淆规则。不要把不同变体的宿主和库混装。
@@ -205,15 +205,15 @@ TYN 后续单独授权后再改其宿主、版本锁、打包、图形桥校验�
 使用 JDK 17、仓库 Gradle Wrapper、NDK 28.0.13004108、CMake 3.31.1 和仓库锁定的 Rust 工具链。设置 ANDROID_NDK_HOME、VCPKG_ROOT、ANDROID_SERIAL。以下命令从仓库根目录执行。BUILD_A 与 BUILD_B 指向两个已按[渲染契约说明](../tests/render/README.md)配置的独立 arm64 Android Ninja 目录，使用相同构建类型。不能指向 SDK 缓存或正式发布目录。
 
 ```sh
-cmake -S . -B "$BUILD_A" -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake" \
+cmake -S . -B "$BUILD_A" -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$PWD/tests/render/contracts.cmake" \
   -DKR_ENABLE_VULKAN=OFF -DKR_ENABLE_WGPU=ON -DKR_WGPU_GPU_MESH=ON \
   -DKR_ENABLE_RUST=OFF -DKR_TEST_WGPU_RETRY=OFF
-cmake --build "$BUILD_A" --target krkrsdl3 renderer_contract session_contract
+cmake --build "$BUILD_A" --target krkrwgpu3 renderer_contract session_contract
 
-cmake -S . -B "$BUILD_B" -DCMAKE_PROJECT_krkrsdl3_INCLUDE="$PWD/tests/render/contracts.cmake" \
+cmake -S . -B "$BUILD_B" -DCMAKE_PROJECT_krkrwgpu3_INCLUDE="$PWD/tests/render/contracts.cmake" \
   -DKR_ENABLE_VULKAN=OFF -DKR_ENABLE_WGPU=ON -DKR_WGPU_GPU_MESH=ON \
   -DKR_ENABLE_RUST=ON -DKR_TEST_WGPU_RETRY=OFF
-cmake --build "$BUILD_B" --target krkrsdl3 renderer_contract session_contract rust_contract
+cmake --build "$BUILD_B" --target krkrwgpu3 renderer_contract session_contract rust_contract
 ```
 
 分别按[会话宿主说明](../tests/session/README.md)打包并核对设备端契约程序退出码。仅使用新装的独立测试包，先跑自建脚本，真实游戏另用隔离目录。wgpu.py 会覆盖 fixture，不要对已放入游戏的目录运行。旧 check.py 中要求 GLES、SDL_GPU 的用例须使用匹配的旧实验构建。C/D 独立宿主、无 SDL 检查及重入压力脚本均为待新增项。
@@ -244,7 +244,7 @@ git diff --check
 | 画面与游戏 | 自建纯黑、透明、脏区、方向及遮罩场景。G1 动态页，当前 G2《猫娘乐园1》标题与游戏内实际存读档、缩略图、Emote 表情、Live2D 底层和触摸。只用合法隔离副本和新建测试存档 |
 | 性能 | 连续场景至少三轮，每轮 60 秒，记录实际呈现数、P50/P95/P99、超过 100 ms 的次数。静态单列 CPU、唤醒次数，动态单列脚本、GPU 回读、提交耗时。恢复用窗口可用至首个有效帧及逐帧画面核对，不能仅靠最终截图 |
 | 音视频与长稳 | 至少 20 分钟混合负载，穿插切后台、跳转、菜单、音频焦点及退出。记录内存、线程、句柄、欠载、音画偏差和回调晚到。跨设备和混淆包分别列结果 |
-| 无 SDL 证明 | S8 检查 vcpkg 安装树、compile_commands.json、链接映射和静态库来源。用 NDK llvm-readelf -h -l -d -n 与 llvm-nm -D 检查每个打包库。解包核对 DEX、JNI、资源和运行期 maps，排除间接加载。保留库名 libkrkrsdl3.so 不构成 SDL 依赖 |
+| 无 SDL 证明 | S8 检查 vcpkg 安装树、compile_commands.json、链接映射和静态库来源。用 NDK llvm-readelf -h -l -d -n 与 llvm-nm -D 检查每个打包库。解包核对 DEX、JNI、资源和运行期 maps，排除间接加载。保留库名 libkrkrwgpu3.so 不构成 SDL 依赖 |
 
 出现脚本重复启动、存档损坏、已销毁对象被访问、触摸错位、死锁或崩溃时停止该组切换。回到上一组复现同一用例，保留最小触发条件和修复前后证据。真实性能差异需同负载配对。Live2D 同步读回作为独立渲染课题，不把其收益计入 Rust 调度。
 

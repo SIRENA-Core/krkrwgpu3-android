@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'krkrsdl3-android-sdk'
+rootProject.name = 'krkrwgpu3-android-sdk'
 include ':sdk'

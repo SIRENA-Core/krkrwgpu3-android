@@ -40,7 +40,7 @@
 | 检查 | 结果 |
 |---|---|
 | `git diff --check` | 通过 |
-| macOS 宿主构建（`S9/macos`，`krkrsdl3_macos` + `plugin_tests`） | PASS |
+| macOS 宿主构建（`S9/macos`，`krkrwgpu3_macos` + `plugin_tests`） | PASS |
 | `tests/plugin-tests/run.sh` 全量 | **399 cases：360 passed / 0 failed / 39 skipped** |
 | Android C 组（`S12/C-inject`，wgpu） | PASS |
 | Android D 组（`S12/D-api26`，软件） | PASS |

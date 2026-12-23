@@ -37,7 +37,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-import org.tvp.krkrsdl3.RendererArgs;
+import org.tvp.krkrwgpu3.RendererArgs;
 import org.tvp.wgpu.EngineOutput;
 import org.tvp.wgpu.OutputLayer;
 import org.tvp.wgpu.SoftwareOutput;
@@ -64,7 +64,7 @@ public final class NativeEngineActivity extends Activity {
 
     static {
         // The group C host is SDL-free and loads only the engine library.
-        System.loadLibrary("krkrsdl3");
+        System.loadLibrary("krkrwgpu3");
     }
 
     private static final class RequestState {
@@ -178,7 +178,7 @@ public final class NativeEngineActivity extends Activity {
             defaultRenderer = "software";
         rendererSelection = RendererArgs.select(gameargs, defaultRenderer);
         final ArrayList<String> argvList = new ArrayList<>();
-        argvList.add("krkrsdl3");
+        argvList.add("krkrwgpu3");
         argvList.addAll(gameargs);
         final String[] argv = argvList.toArray(new String[0]);
         final boolean wgpuOutput = "wgpu".equals(rendererSelection.effective);

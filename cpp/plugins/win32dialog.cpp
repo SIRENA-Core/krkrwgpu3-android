@@ -2,7 +2,7 @@
 //---------------------------------------------------------------------------
 // win32dialog.dll - ncbind 移植版
 //
-// 官方 Kirikiri2 的 win32dialog ncbind 参考实现被移植到 krkrsdl3 引擎。
+// 官方 Kirikiri2 的 win32dialog ncbind 参考实现被移植到 krkrwgpu3 引擎。
 // 目标平台为 Android（不是 Windows），因此所有 Win32 API 调用都被替换为
 // 功能桩（stub）或引擎等价物，绝不引入 <windows.h>。
 //
@@ -27,7 +27,7 @@
 #define NCB_MODULE_NAME TJS_N("win32dialog.dll")
 #ifdef __ANDROID__
 #define WIN32DIALOG_LOGI(...) \
-    __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-win32dialog", __VA_ARGS__)
+    __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-win32dialog", __VA_ARGS__)
 #else
 #include "Platform.h"
 #define WIN32DIALOG_LOGI(...) TVPConsoleLog(__VA_ARGS__)

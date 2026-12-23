@@ -4,8 +4,8 @@ plugins {
 
 def runtime = System.getenv('NATIVE_HOST_LIBS')
 def root = file('../../..')
-if (!runtime || !new File(runtime, 'arm64-v8a/libkrkrsdl3.so').isFile()) {
-    throw new GradleException('Set NATIVE_HOST_LIBS to the isolated native host JNI library directory (arm64-v8a/libkrkrsdl3.so)')
+if (!runtime || !new File(runtime, 'arm64-v8a/libkrkrwgpu3.so').isFile()) {
+    throw new GradleException('Set NATIVE_HOST_LIBS to the isolated native host JNI library directory (arm64-v8a/libkrkrwgpu3.so)')
 }
 
 def minSdkVersion = 29

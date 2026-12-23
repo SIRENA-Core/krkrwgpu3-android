@@ -55,13 +55,13 @@ def main():
         for backend in ("opengl", "software", "vulkan"):
             run(backend, ANIMATION, backend, True, ("Render backend initialized: " + backend,
                                                     "Startup script ended.", "onDestroy()",
-                                                    "KRKRSDL3 quit successfully!"))
+                                                    "KRKRWGPU3 quit successfully!"))
         run("timeout", ANIMATION + """
 var deadline = System.getTickCount() + 5500;
 while (System.getTickCount() < deadline) {}
 Debug.message("R2-AFTER-TIMEOUT");
 """, renderer="vulkan", destroy=True, expected=("Deferring nativeQuit", "R2-AFTER-TIMEOUT",
-                            "KRKRSDL3 quit successfully!"))
+                            "KRKRWGPU3 quit successfully!"))
         run("modal", ANIMATION + """
 var modal = new Window();
 modal.setInnerSize(640, 360);
@@ -76,7 +76,7 @@ closeTimer.enabled = true;
 modal.showModal();
 Debug.message("R2-UNWOUND");
 """, destroy=True, expected=("R2-NESTED", "R2-UNWOUND", "Startup script ended.",
-                            "KRKRSDL3 quit successfully!"))
+                            "KRKRWGPU3 quit successfully!"))
         for method in ("exit", "terminate"):
             script = ANIMATION + '''
 System.exit(12);
@@ -102,7 +102,7 @@ stopTimer.enabled = true;
                            ("message", 'System.inform("R2")')):
             run(name, ANIMATION + '\nDebug.message("R2-WAIT");\n' + call + ';\n'
                 'Debug.message("R2-RETURN");', destroy=True,
-                expected=("R2-WAIT", "R2-RETURN", "onDestroy()", "KRKRSDL3 quit successfully!"))
+                expected=("R2-WAIT", "R2-RETURN", "onDestroy()", "KRKRWGPU3 quit successfully!"))
     finally:
         shell("am", "force-stop", PACKAGE)
 

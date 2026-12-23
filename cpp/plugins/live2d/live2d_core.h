@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 class Live2DModelCore
 {
@@ -89,4 +89,4 @@ private:
     float canvasOriginX_ = 0;
     float canvasOriginY_ = 0;
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

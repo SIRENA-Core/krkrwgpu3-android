@@ -600,7 +600,7 @@ tTJSNativeClass* TVPCreateNativeClass_System()
         // 的 SaveSnapshotLayer.registerHotKey）抛出 "HOTKEYの登録ができません"。
         // 签名兼容 KAG 惯例：registerHotKey(id/name, key, mod1, mod2, ...)
 #ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_INFO, "krkrsdl3-tjs",
+        __android_log_print(ANDROID_LOG_INFO, "krkrwgpu3-tjs",
                             "[diag] System.registerHotKey called (numparams=%d)",
                             (int)numparams);
 #endif

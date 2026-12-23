@@ -1,6 +1,6 @@
 #pragma once
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 enum class EngineResult
 {
@@ -8,4 +8,4 @@ enum class EngineResult
     Success,
     Failure
 };
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

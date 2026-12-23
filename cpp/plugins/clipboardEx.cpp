@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "tp_stub.h" 移除; "ClipboardIntf.h" ->
+ *   - include 适配 krkrwgpu3: "tp_stub.h" 移除; "ClipboardIntf.h" ->
  *     "tjsNativeClipboard.h"(cbfText/TVP*Clipboard* API); 新增 "TVPScript.h"
  *     (TVPGetScriptDispatch) + "TVPMsg.h"(TVPThrowExceptionMessage)
  *   - TJS_W(...) 全部替换为 TJS_N(...)（本项目窄字符构建, tjs_char=char, 内部 UTF-8）

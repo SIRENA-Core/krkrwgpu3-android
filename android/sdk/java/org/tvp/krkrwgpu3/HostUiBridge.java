@@ -1,4 +1,4 @@
-package org.tvp.krkrsdl3;
+package org.tvp.krkrwgpu3;
 
 import android.app.Activity;
 import android.app.AlertDialog;

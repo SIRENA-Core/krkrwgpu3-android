@@ -40,7 +40,7 @@ static int MapLayerTypeToBlendMode(int type)
 // Layer 合成方法 → 2D 网格混合模式（仿射四边形走 DrawMesh 时使用）
 static int LayerToMeshBlendMode(int lbm)
 {
-    using namespace krkrsdl3;
+    using namespace krkrwgpu3;
     switch (lbm)
     {
         case iTVPRenderBackend::LBM_COPY:
@@ -104,7 +104,7 @@ void DrawDeviceD3D::Destruct()
 void DrawDeviceD3D::EnsureBackend()
 {
     if (!Backend)
-        Backend = krkrsdl3::TVPGetRenderBackend();
+        Backend = krkrwgpu3::TVPGetRenderBackend();
 }
 
 bool DrawDeviceD3D::NeedsWindowUpload() const
@@ -359,20 +359,20 @@ void DrawDeviceD3D::DrawQuadTo(void* target,
     // 混合模式 → Layer 合成方法（软件 RenderManager 语义）：
     //   2（覆盖）→ LBM_COPY；0（alpha）→ LBM_ALPHA；1（乘）→ LBM_MUL；
     //   3（加）→ LBM_ADD
-    int lbm = krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
+    int lbm = krkrwgpu3::iTVPRenderBackend::LBM_ALPHA;
     switch (blendMode)
     {
         case 2:
-            lbm = krkrsdl3::iTVPRenderBackend::LBM_COPY;
+            lbm = krkrwgpu3::iTVPRenderBackend::LBM_COPY;
             break;
         case 1:
-            lbm = krkrsdl3::iTVPRenderBackend::LBM_MUL;
+            lbm = krkrwgpu3::iTVPRenderBackend::LBM_MUL;
             break;
         case 3:
-            lbm = krkrsdl3::iTVPRenderBackend::LBM_ADD;
+            lbm = krkrwgpu3::iTVPRenderBackend::LBM_ADD;
             break;
         default:
-            lbm = krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
+            lbm = krkrwgpu3::iTVPRenderBackend::LBM_ALPHA;
             break;
     }
     Backend->SetTarget(target);
@@ -463,7 +463,7 @@ static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* lay
 {
     if (!dev || !layer)
         return;
-    krkrsdl3::iTVPRenderBackend* backend = dev->GetBackend();
+    krkrwgpu3::iTVPRenderBackend* backend = dev->GetBackend();
     if (!backend)
         return;
     for (auto* pic : layer->Pictures)
@@ -471,20 +471,20 @@ static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* lay
         if (!pic || !pic->Image || !pic->Image->Texture)
             continue;
         int mode = MapLayerTypeToBlendMode(pic->blendMode);
-        int lbm = krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
+        int lbm = krkrwgpu3::iTVPRenderBackend::LBM_ALPHA;
         switch (mode)
         {
             case 2:
-                lbm = krkrsdl3::iTVPRenderBackend::LBM_COPY;
+                lbm = krkrwgpu3::iTVPRenderBackend::LBM_COPY;
                 break;
             case 3:
-                lbm = krkrsdl3::iTVPRenderBackend::LBM_ADD;
+                lbm = krkrwgpu3::iTVPRenderBackend::LBM_ADD;
                 break;
             case 1:
-                lbm = krkrsdl3::iTVPRenderBackend::LBM_MUL;
+                lbm = krkrwgpu3::iTVPRenderBackend::LBM_MUL;
                 break;
             default:
-                lbm = krkrsdl3::iTVPRenderBackend::LBM_ALPHA;
+                lbm = krkrwgpu3::iTVPRenderBackend::LBM_ALPHA;
                 break;
         }
         float opa = (float)pic->opacity / 255.0f;
@@ -681,7 +681,7 @@ void DrawDeviceD3D::PresentToWindow()
     EnsureBackend();
     if (!Backend || !CompositeTarget)
         return;
-    TVPSprite* spr = krkrsdl3::KRKR_Get_Current_Sprite();
+    TVPSprite* spr = krkrwgpu3::KRKR_Get_Current_Sprite();
     if (!spr)
         return;
 
@@ -856,7 +856,7 @@ void DrawDeviceD3D::setOffset(tjs_real x, tjs_real y)
 void DrawDeviceD3D::recreate()
 {
     // 设备重建（窗口重建时）：重取后端
-    Backend = krkrsdl3::TVPGetRenderBackend();
+    Backend = krkrwgpu3::TVPGetRenderBackend();
     if (CompositeTarget)
     {
         Backend->DestroyTarget(CompositeTarget);
@@ -1224,7 +1224,7 @@ void D3DLayer::RenderEmoteListeners()
 {
     if (!Device || !Device->GetBackend())
         return;
-    krkrsdl3::iTVPRenderBackend* backend = Device->GetBackend();
+    krkrwgpu3::iTVPRenderBackend* backend = Device->GetBackend();
     if (Listeners.empty())
     {
         // No listener left: clear any existing target so DrawEmoteTarget does
@@ -1279,7 +1279,7 @@ void D3DLayer::DrawEmoteTarget(void* target)
     if (!tex)
         return;
     Device->GetBackend()->SetTarget(target);
-    Device->GetBackend()->LayerSetBlend(krkrsdl3::iTVPRenderBackend::LBM_ALPHA, 1.0f, nullptr);
+    Device->GetBackend()->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, 1.0f, nullptr);
     Device->GetBackend()->LayerDrawRect(tex, 0, 0, (float)Device->GetWidth(), (float)Device->GetHeight());
 }
 

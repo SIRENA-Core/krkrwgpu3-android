@@ -1,4 +1,4 @@
-# krkrsdl3 Android 渲染兼容性与 Vulkan 后端实施方案
+# krkrwgpu3 Android 渲染兼容性与 Vulkan 后端实施方案
 
 **状态**　2026-12-15，已在联想 TB375FC 建立单机基线，第二阶段已开始。见[验证记录](联想TB375FC渲染验证.md)与[回归方法](../tests/render/README.md)。目前没有可稳定复现的设备故障，保留 GLES 默认值。已提前接入[第四阶段的 GLES 舞台接口 V1](../tests/render/README.md#gles-舞台接口-v1)，用于独立验证滤镜。2026-12-16 已加入可选 C++ SDL_GPU Vulkan 路径，窗口与交换链交给 SDL3，图层和插件仍使用 CPU 合成。完整 GPU 图层迁移、上下文丢失后的全部资源重建和跨设备验收尚未完成。
 
@@ -10,7 +10,7 @@
 
 ## 1. 现状与边界
 
-基线为本仓库 `5a245b2` 及 TYN 锁定的 [tyn-arm64-7ad3642-1](https://github.com/SIRENA-Core/krsdl3-android/releases/tag/tyn-arm64-7ad3642-1)。该 Release 沿用历史二进制。先记录实测库身份，再用相同用例验证源码重编版，避免把构建差异归因于驱动。
+基线为本仓库 `5a245b2` 及 TYN 锁定的 [tyn-arm64-7ad3642-1](https://github.com/SIRENA-Core/krkrwgpu3-android/releases/tag/tyn-arm64-7ad3642-1)。该 Release 沿用历史二进制。先记录实测库身份，再用相同用例验证源码重编版，避免把构建差异归因于驱动。
 
 | 位置 | 当前行为 | 本次要验证的风险 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 | [sdl3_entry.cpp](../cpp/environ/sdl3/sdl3_entry.cpp) | 创建 GLES 3 上下文，初始化失败可重建软件窗口。按呈现请求和 500 ms 保活决定是否交换 | 检查上下文绑定及交换结果、尺寸变化和恢复后的首帧。保活不能替代动态内容的刷新请求 |
 | [TVPCompositor.h](../cpp/core/render/TVPCompositor.h) 与 [实现](../cpp/core/render/TVPCompositor.cpp) | 已有 `iTVPRenderBackend`，工厂只创建软件和 OpenGL 后端 | 接口中的 Vulkan 注释不代表实现。核对纹理句柄、读回、混合和上下方向的假设 |
 | [RenderManager.cpp](../cpp/core/render/RenderManager.cpp) 与 [Live2D](../cpp/plugins/krkrlive2d.cpp) | 仍有直接 GL 操作和按 `IsHardware()` 选择方向的分支 | 新硬件后端需逐项核对，不能把硬件加速等同于 GL 坐标约定 |
-| [TYN 图形桥](https://github.com/SIRENA-Core/Tyranor-Next/blob/main/engine/src/main/cpp/krkrsdl3_graphics.cpp) | 依赖双库 Build ID、C++ 符号、虚表和 GL 状态 | 换库后桥可能拒绝安装。确认滤镜实际生效，区分滤镜失效与内核显示失败 |
+| [TYN 图形桥](https://github.com/SIRENA-Core/Tyranor-Next/blob/main/engine/src/main/cpp/krkrwgpu3_graphics.cpp) | 依赖双库 Build ID、C++ 符号、虚表和 GL 状态 | 换库后桥可能拒绝安装。确认滤镜实际生效，区分滤镜失效与内核显示失败 |
 
 尚缺问题设备型号、系统构建号、GPU、现象及复现步骤。黑屏、错位、卡顿、闪退分别建用例。若在原生库加载或脚本启动期间已失败，先处理对应故障。当前两库的原生 API 28 依赖问题另行跟进。
 
@@ -119,7 +119,7 @@ adb shell settings get global angle_gl_driver_selection_values
 | `vulkan` | 仅实验版本提供。启动前依次尝试 Vulkan、GLES、软件，每条路径最多一次。验证报告中回退记为 Vulkan 未通过 |
 | `auto` | 验收完成后再开放。结合已验证的能力、已知问题和滤镜要求选择，显式单游戏设置优先 |
 
-新增参数需同时修改 TYN 的 `EngineLauncher.normalizeKrkrsdl3Renderer`、全局及单游戏设置和内核 `TVPSelectRenderer`。旧内核不能接收新值。系统 ANGLE 是 GLES 驱动选择，只有能可靠控制并验证时才考虑提供独立入口。
+新增参数需同时修改 TYN 的 `EngineLauncher.normalizeKrkrWgpu3Renderer`、全局及单游戏设置和内核 `TVPSelectRenderer`。旧内核不能接收新值。系统 ANGLE 是 GLES 驱动选择，只有能可靠控制并验证时才考虑提供独立入口。
 
 ## 5. 第四阶段 · TYN 图形桥与滤镜
 
@@ -166,9 +166,9 @@ git diff --check
 - [ ] 在 TYN 仓库按其构建说明准备其他运行库，再执行下列检查。Release APK 同样执行最终字节检查，并在启用混淆的宿主中验证 JNI 与滤镜。
 
 ```sh
-./gradlew fetchKrkrsdl3Runtime
+./gradlew fetchKrkrWgpu3Runtime
 ./gradlew testDebugUnitTest assembleDebug --no-daemon
-python3 tools/check-krkrsdl3-runtime.py app/build/outputs/apk/debug/*.apk
+python3 tools/check-krkrwgpu3-runtime.py app/build/outputs/apk/debug/*.apk
 ```
 
 - [ ] 先开放实验选项，再按设备证据评估自动选择。未经独立验收不改变全局默认值。发生新增崩溃、黑屏、数据异常或无法恢复时停止推广。

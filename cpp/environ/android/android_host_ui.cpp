@@ -464,11 +464,11 @@ bool OpenUrlWithActivity(const char* url)
         env->DeleteLocalRef(uriClass);
     env->DeleteLocalRef(activity);
     if (!ok)
-        krkrsdl3::native::LogError("kr_platform_open_url: failed to launch %s", url);
+        krkrwgpu3::native::LogError("kr_platform_open_url: failed to launch %s", url);
     return ok;
 }
 
-class AndroidHostUiBackend final : public krkrsdl3::hostui::Backend
+class AndroidHostUiBackend final : public krkrwgpu3::hostui::Backend
 {
 public:
     bool ShowInput(uint64_t request,
@@ -678,14 +678,14 @@ struct BackendRegistrar
 {
     BackendRegistrar()
     {
-        krkrsdl3::hostui::SetBackend(&BackendInstance());
+        krkrwgpu3::hostui::SetBackend(&BackendInstance());
     }
 };
 
 BackendRegistrar registerBackend;
 } // namespace
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace androidhost
 {
@@ -698,11 +698,11 @@ bool AttachHost(JNIEnv* env, jobject activity, jobject assetManagerObj)
         return false;
     AAssetManager* manager =
         assetManagerObj ? AAssetManager_fromJava(env, assetManagerObj) : nullptr;
-    jclass cls = env->FindClass("org/tvp/krkrsdl3/HostUiBridge");
+    jclass cls = env->FindClass("org/tvp/krkrwgpu3/HostUiBridge");
     if (!cls)
     {
         env->ExceptionClear();
-        krkrsdl3::native::LogError("AttachHost: HostUiBridge class not found");
+        krkrwgpu3::native::LogError("AttachHost: HostUiBridge class not found");
         return false;
     }
     HostMethods methods;
@@ -730,7 +730,7 @@ bool AttachHost(JNIEnv* env, jobject activity, jobject assetManagerObj)
         !methods.showFileDialog || !methods.cancelAll)
     {
         env->DeleteLocalRef(cls);
-        krkrsdl3::native::LogError("AttachHost: HostUiBridge method cache failed");
+        krkrwgpu3::native::LogError("AttachHost: HostUiBridge method cache failed");
         return false;
     }
     jobject newActivity = env->NewGlobalRef(activity);
@@ -746,7 +746,7 @@ bool AttachHost(JNIEnv* env, jobject activity, jobject assetManagerObj)
         return false;
     }
     // Release the previous host's pending waits before replacing its reference.
-    krkrsdl3::hostui::CancelAllRequests();
+    krkrwgpu3::hostui::CancelAllRequests();
     jobject oldActivity = nullptr;
     jclass oldClass = nullptr;
     {
@@ -785,7 +785,7 @@ void ReleaseHost(JNIEnv* env, jobject activity)
     // Clear local waits and ask the still-active host to dismiss its dialogs
     // before invalidating the generation; late Java callbacks then find no
     // pending request or an inactive host.
-    krkrsdl3::hostui::CancelAllRequests();
+    krkrwgpu3::hostui::CancelAllRequests();
     jobject oldActivity = nullptr;
     jclass oldClass = nullptr;
     {
@@ -831,7 +831,7 @@ AAssetManager* AssetManager()
     return assetManager.load(std::memory_order_acquire);
 }
 } // namespace androidhost
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
 
 extern "C" bool kr_platform_open_url(const char* url)
 {
@@ -839,7 +839,7 @@ extern "C" bool kr_platform_open_url(const char* url)
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_tvp_krkrsdl3_HostUiBridge_nativeOnUiResult(JNIEnv* env,
+Java_org_tvp_krkrwgpu3_HostUiBridge_nativeOnUiResult(JNIEnv* env,
                                                     jclass,
                                                     jlong request,
                                                     jint kind,
@@ -850,11 +850,11 @@ Java_org_tvp_krkrsdl3_HostUiBridge_nativeOnUiResult(JNIEnv* env,
         return;
     if (activeGeneration.load(std::memory_order_acquire) == 0)
         return;
-    if (!krkrsdl3::hostui::IsValidKind(static_cast<int>(kind)))
+    if (!krkrwgpu3::hostui::IsValidKind(static_cast<int>(kind)))
         return;
     std::string value;
     if (text)
         value = JavaStringToUtf8(env, text);
-    krkrsdl3::hostui::CompleteRequest(static_cast<int>(kind), static_cast<uint64_t>(request),
+    krkrwgpu3::hostui::CompleteRequest(static_cast<int>(kind), static_cast<uint64_t>(request),
                                       static_cast<int>(code), value);
 }

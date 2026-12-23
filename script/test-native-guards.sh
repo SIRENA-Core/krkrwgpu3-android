@@ -25,7 +25,7 @@ extra=("$@")
 
 [[ -d "$build" ]] || die "build directory not found: $build"
 [[ -d "$dist" ]] || die "dist directory not found: $dist"
-for required in libkrkrsdl3.so SHA256SUMS runtime.md; do
+for required in libkrkrwgpu3.so SHA256SUMS runtime.md; do
   [[ -f "$dist/$required" ]] || die "dist is missing $required; run script/package-native.sh first"
 done
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
@@ -81,8 +81,8 @@ sha256_file() {
 
 write_sums() {
   local dir=$1 digest
-  digest=$(sha256_file "$dir/libkrkrsdl3.so")
-  printf '%s  libkrkrsdl3.so\n' "$digest" > "$dir/SHA256SUMS"
+  digest=$(sha256_file "$dir/libkrkrwgpu3.so")
+  printf '%s  libkrkrwgpu3.so\n' "$digest" > "$dir/SHA256SUMS"
 }
 
 positive_full() {
@@ -132,7 +132,7 @@ reject_case extra-file "$dir"
 # 2. Old SDL library mixed into the single-library directory.
 dir="$tmp/old-sdl-library"
 cp -R "$dist" "$dir"
-cp "$dist/libkrkrsdl3.so" "$dir/libSDL3.so"
+cp "$dist/libkrkrwgpu3.so" "$dir/libSDL3.so"
 reject_case old-sdl-library "$dir"
 
 # 3. Wrong hash in SHA256SUMS while the library stays unchanged.
@@ -158,9 +158,9 @@ reject_case checksum-extra-entry "$dir"
 dir="$tmp/wrong-abi"
 cp -R "$dist" "$dir"
 if [[ -f /bin/true ]]; then
-  cp /bin/true "$dir/libkrkrsdl3.so"
+  cp /bin/true "$dir/libkrkrwgpu3.so"
 else
-  printf 'not an AArch64 ELF\n' > "$dir/libkrkrsdl3.so"
+  printf 'not an AArch64 ELF\n' > "$dir/libkrkrwgpu3.so"
 fi
 write_sums "$dir"
 reject_case wrong-abi "$dir"
@@ -183,8 +183,8 @@ reject_case missing-runtime-marker "$dir"
 # 7. Symlink instead of a regular library file.
 dir="$tmp/symlink"
 cp -R "$dist" "$dir"
-rm -f "$dir/libkrkrsdl3.so"
-ln -s "$(cd "$dist" && pwd)/libkrkrsdl3.so" "$dir/libkrkrsdl3.so"
+rm -f "$dir/libkrkrwgpu3.so"
+ln -s "$(cd "$dist" && pwd)/libkrkrwgpu3.so" "$dir/libkrkrwgpu3.so"
 reject_case symlink "$dir"
 
 # 8. Stale EGL/GLES NEEDED entries must be rejected.
@@ -216,9 +216,9 @@ else
 #include <GLES3/gl3.h>
 void kr_gl_guard_probe(void) { (void)eglGetDisplay(EGL_DEFAULT_DISPLAY); glClear(0); }
 C
-  "$compiler" -shared -fPIC -O2 -Wl,-soname,libkrkrsdl3.so \
+  "$compiler" -shared -fPIC -O2 -Wl,-soname,libkrkrwgpu3.so \
     -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 \
-    "$tmp/gl_probe.c" -lEGL -lGLESv3 -o "$dir/libkrkrsdl3.so"
+    "$tmp/gl_probe.c" -lEGL -lGLESv3 -o "$dir/libkrkrwgpu3.so"
   write_sums "$dir"
   reject_case gl-needed "$dir"
 fi

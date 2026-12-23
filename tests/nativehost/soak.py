@@ -302,7 +302,7 @@ def finalize_generations(pid, logs):
 def log_excerpt(logs, context, limit=30):
     lines = [line for line in logs.splitlines()
              if any(token in line for token in (
-                 "KRSDL3", "VID-", "AAudio", "krkrsdl3-emote", "Live2D", "FATAL",
+                 "KRKRWGPU3", "VID-", "AAudio", "krkrwgpu3-emote", "Live2D", "FATAL",
                  "ShowException", "TJS", "Exception", "AndroidRuntime", "Fatal signal"))]
     if not lines:
         return
@@ -343,7 +343,7 @@ def check_startup_log(pid, logs, context):
 
 
 def assert_no_duplicate_quit(logs, context):
-    count = logs.count("KRKRSDL3 quit successfully!")
+    count = logs.count("KRKRWGPU3 quit successfully!")
     if count > 1:
         STATS["errors"] += count - 1
         raise SoakFailure(f"{context}: duplicate quit logs ({count})")
@@ -1268,7 +1268,7 @@ def cold_restart_graceful(phase):
         logs = logs_for(pid)
         check_errors(logs, f"graceful/{phase}")
         alive = pid_alive(pid)
-        quit_count = logs.count("KRKRSDL3 quit successfully!")
+        quit_count = logs.count("KRKRWGPU3 quit successfully!")
         if quit_count >= 1:
             if not alive:
                 break
@@ -1288,7 +1288,7 @@ def cold_restart_graceful(phase):
     logs = logs_for(pid)
     check_errors(logs, f"graceful/{phase}")
     check_startup_log(pid, logs, f"graceful/{phase}")
-    quit_count = logs.count("KRKRSDL3 quit successfully!")
+    quit_count = logs.count("KRKRWGPU3 quit successfully!")
     if quit_count != 1:
         raise SoakFailure(f"graceful/{phase}: expected one quit log, got {quit_count}")
     finalize_audio(pid, logs)
@@ -1398,7 +1398,7 @@ def enter_g2_emote(phase, pid):
     screenshot_nonblack(f"{phase}/loadlist")
     load_click = time.monotonic()
     tap_coord("slot01_load", 0.0)
-    logs = wait_for_log(pid, lambda text: "krkrsdl3-emote:" in text, timeout=25,
+    logs = wait_for_log(pid, lambda text: "krkrwgpu3-emote:" in text, timeout=25,
                         context=f"{phase}/load")
     remaining = 8.0 - (time.monotonic() - load_click)
     if remaining > 0:
@@ -1406,10 +1406,10 @@ def enter_g2_emote(phase, pid):
     time.sleep(0.8)
     screenshot_nonblack(f"{phase}/scene")
     logs = refresh_logs(pid, f"{phase}/scene")
-    if "krkrsdl3-emote:" not in logs:
+    if "krkrwgpu3-emote:" not in logs:
         log_excerpt(logs, f"{phase}/scene")
-        raise SoakFailure(f"{phase}: missing krkrsdl3-emote log after load")
-    emote_lines = sum(1 for line in logs.splitlines() if "krkrsdl3-emote:" in line)
+        raise SoakFailure(f"{phase}: missing krkrwgpu3-emote log after load")
+    emote_lines = sum(1 for line in logs.splitlines() if "krkrwgpu3-emote:" in line)
     g2_menu_check(phase, pid)
     print(f"enter phase={phase} pid={pid} emote_logs={emote_lines} startup=1 "
           f"menu=ok shot=ok", flush=True)

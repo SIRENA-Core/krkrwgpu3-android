@@ -12,7 +12,7 @@ same time, logs A6-STATUS/A6-POS/A6-PAUSE/A6-PAUSED-POS/A6-RESUME-POS/A6-END/
 A6-SEEK/A6-SEEK-POS/A6-PARAM/A6-STOP markers, stops and releases every buffer
 before exiting. Checks expect three "AAudio open" lines, three "AAudio close"
 summaries with submitted>0 and played>0, bounded underruns, increasing reset
-generations, one "KRKRSDL3 quit successfully!" and no fatal/script errors.
+generations, one "KRKRWGPU3 quit successfully!" and no fatal/script errors.
 """
 import argparse
 import io
@@ -318,7 +318,7 @@ def validate_logs(all_logs, krlogs):
     for marker in FATAL:
         if marker in all_logs:
             fail_run(f"test process reported {marker}", krlogs)
-    if all_logs.count("KRKRSDL3 quit successfully!") != 1:
+    if all_logs.count("KRKRWGPU3 quit successfully!") != 1:
         raise SystemExit("expected exactly one quit log")
     if all_logs.count("Startup script ended.") != 1:
         raise SystemExit("startup script did not end exactly once")
@@ -500,14 +500,14 @@ def run_once(index):
         for marker in FATAL:
             if marker in all_logs:
                 fail_run(f"run {index}: test process reported {marker}", all_logs)
-        if "KRKRSDL3 quit successfully!" in all_logs:
+        if "KRKRWGPU3 quit successfully!" in all_logs:
             break
         if time.monotonic() >= deadline:
             fail_run(f"run {index}: timeout waiting for quit log", all_logs)
         time.sleep(0.15)
     time.sleep(0.2)
     all_logs = shell("logcat", "-d", "--pid=" + pid, timeout=20)
-    krlogs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", timeout=20)
+    krlogs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", timeout=20)
     for marker in FATAL:
         if marker in all_logs:
             fail_run(f"run {index}: test process reported {marker}", krlogs)

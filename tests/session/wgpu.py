@@ -22,7 +22,7 @@ def check_restore(inject=False):
         shell("am", "start", "-W", "--activity-single-top", "-n", PACKAGE + "/.Probe")
         time.sleep(1)
         sample()
-        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRSDL3", "SDL/APP")
+        logs = shell("logcat", "-d", "--pid=" + pid, "-s", "KRKRWGPU3", "SDL/APP")
         if (shell("pidof", PACKAGE) != pid or logs.count("Startup script ended.") != 1
                 or logs.count(f"KR wgpu submitted generation {generation}") != 1):
             raise SystemExit("expected a new surface in the same game")
@@ -46,7 +46,7 @@ function probeDown(x,y,button,shift) {
     Debug.message("R4-hit " + x + "," + y);
 }
 probeWindow.onMouseDown = probeDown;
-""", "wgpu", True, READY + ("KRKRSDL3 quit successfully!",), touch=True)
+""", "wgpu", True, READY + ("KRKRWGPU3 quit successfully!",), touch=True)
         check_restore()
         run("wgpu-black", STATIC + "probeLayer.fillRect(0,0,640,360,0);", "wgpu", expected=READY)
         sample(black=True)

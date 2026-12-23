@@ -6,12 +6,13 @@ set(PLUGIN_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/alphamovie-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/psbfile-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/textrender-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/layerExAlpha-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-ttstr-hash-test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/wgpu_presenter_test.cpp)
 
 add_executable(plugin_tests
-    $<TARGET_OBJECTS:krkrsdl3_macos_core>
+    $<TARGET_OBJECTS:krkrwgpu3_macos_core>
     ${PLUGIN_TEST_SOURCES})
 
 target_include_directories(plugin_tests PRIVATE

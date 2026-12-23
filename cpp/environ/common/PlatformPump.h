@@ -4,7 +4,7 @@
 
 #include "EngineEvent.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 namespace platform
 {
@@ -47,4 +47,4 @@ uint64_t NowNs();
 void InitializePump();
 void ShutdownPump();
 } // namespace platform
-} // namespace krkrsdl3
+} // namespace krkrwgpu3

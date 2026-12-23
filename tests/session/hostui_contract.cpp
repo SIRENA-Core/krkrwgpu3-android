@@ -10,14 +10,14 @@
 #include <type_traits>
 #include <vector>
 
-// The request table calls krkrsdl3::CancelDialogWait from Wait(); the host
+// The request table calls krkrwgpu3::CancelDialogWait from Wait(); the host
 // contract supplies this controllable stub instead of linking the engine.
 namespace
 {
 std::atomic<bool> g_cancel{false};
 }
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 bool CancelDialogWait()
 {
@@ -25,19 +25,19 @@ bool CancelDialogWait()
 }
 }
 
-using krkrsdl3::hostui::Kind;
-using krkrsdl3::hostui::RequestTable;
-using krkrsdl3::hostui::Result;
+using krkrwgpu3::hostui::Kind;
+using krkrwgpu3::hostui::RequestTable;
+using krkrwgpu3::hostui::Result;
 
 static_assert(static_cast<int>(Kind::Input) == 0, "Input kind value");
 static_assert(static_cast<int>(Kind::Message) == 1, "Message kind value");
 static_assert(static_cast<int>(Kind::Menu) == 2, "Menu kind value");
 static_assert(static_cast<int>(Kind::File) == 3, "File kind value");
-static_assert(krkrsdl3::hostui::kKindInput == 0, "kKindInput value");
-static_assert(krkrsdl3::hostui::kKindMessage == 1, "kKindMessage value");
-static_assert(krkrsdl3::hostui::kKindMenu == 2, "kKindMenu value");
-static_assert(krkrsdl3::hostui::kKindFile == 3, "kKindFile value");
-static_assert(std::is_same<decltype(RequestTable().Begin(krkrsdl3::hostui::kKindInput)),
+static_assert(krkrwgpu3::hostui::kKindInput == 0, "kKindInput value");
+static_assert(krkrwgpu3::hostui::kKindMessage == 1, "kKindMessage value");
+static_assert(krkrwgpu3::hostui::kKindMenu == 2, "kKindMenu value");
+static_assert(krkrwgpu3::hostui::kKindFile == 3, "kKindFile value");
+static_assert(std::is_same<decltype(RequestTable().Begin(krkrwgpu3::hostui::kKindInput)),
                            uint64_t>::value,
               "request id type");
 
@@ -57,18 +57,18 @@ static void Fail(const char* expr, const char* file, int line)
 static void TestKindsAndIds()
 {
     RequestTable table;
-    CHECK(!krkrsdl3::hostui::IsValidKind(-1));
-    CHECK(!krkrsdl3::hostui::IsValidKind(4));
-    CHECK(krkrsdl3::hostui::IsValidKind(0));
-    CHECK(krkrsdl3::hostui::IsValidKind(3));
+    CHECK(!krkrwgpu3::hostui::IsValidKind(-1));
+    CHECK(!krkrwgpu3::hostui::IsValidKind(4));
+    CHECK(krkrwgpu3::hostui::IsValidKind(0));
+    CHECK(krkrwgpu3::hostui::IsValidKind(3));
     CHECK(table.Begin(-1) == 0);
     CHECK(table.Begin(4) == 0);
     CHECK(table.PendingCount() == 0);
 
-    const uint64_t a = table.Begin(krkrsdl3::hostui::kKindInput);
-    const uint64_t b = table.Begin(krkrsdl3::hostui::kKindMessage);
-    const uint64_t c = table.Begin(krkrsdl3::hostui::kKindMenu);
-    const uint64_t d = table.Begin(krkrsdl3::hostui::kKindFile);
+    const uint64_t a = table.Begin(krkrwgpu3::hostui::kKindInput);
+    const uint64_t b = table.Begin(krkrwgpu3::hostui::kKindMessage);
+    const uint64_t c = table.Begin(krkrwgpu3::hostui::kKindMenu);
+    const uint64_t d = table.Begin(krkrwgpu3::hostui::kKindFile);
     CHECK(a > 0 && b > a && c > b && d > c);
     CHECK(table.PendingCount() == 4);
     CHECK(table.IsPending(a) && table.IsPending(d));
@@ -76,39 +76,39 @@ static void TestKindsAndIds()
 
     // The request id counter is shared by every table instance.
     RequestTable other;
-    const uint64_t e = other.Begin(krkrsdl3::hostui::kKindInput);
+    const uint64_t e = other.Begin(krkrwgpu3::hostui::kKindInput);
     CHECK(e > d);
 
     // Requests() is a stable process-wide singleton.
-    CHECK(&krkrsdl3::hostui::Requests() == &krkrsdl3::hostui::Requests());
-    const uint64_t f = krkrsdl3::hostui::Requests().Begin(krkrsdl3::hostui::kKindFile);
+    CHECK(&krkrwgpu3::hostui::Requests() == &krkrwgpu3::hostui::Requests());
+    const uint64_t f = krkrwgpu3::hostui::Requests().Begin(krkrwgpu3::hostui::kKindFile);
     CHECK(f > e);
-    CHECK(krkrsdl3::hostui::Requests().Complete(krkrsdl3::hostui::kKindFile, f, 0, "ok"));
-    const auto result = krkrsdl3::hostui::Requests().Wait(f);
+    CHECK(krkrwgpu3::hostui::Requests().Complete(krkrwgpu3::hostui::kKindFile, f, 0, "ok"));
+    const auto result = krkrwgpu3::hostui::Requests().Wait(f);
     CHECK(result && result->code == 0 && result->text == "ok");
-    CHECK(krkrsdl3::hostui::Requests().PendingCount() == 0);
+    CHECK(krkrwgpu3::hostui::Requests().PendingCount() == 0);
 }
 
 static void TestSingleCompletion()
 {
     RequestTable table;
-    const uint64_t request = table.Begin(krkrsdl3::hostui::kKindInput);
+    const uint64_t request = table.Begin(krkrwgpu3::hostui::kKindInput);
     CHECK(request > 0);
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindInput, 0, 0, "x"));
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindInput, request + 1000, 0, "x"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindInput, 0, 0, "x"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindInput, request + 1000, 0, "x"));
     CHECK(!table.Complete(-1, request, 0, "x"));
     CHECK(!table.Complete(4, request, 0, "x"));
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindMessage, request, 0, "x"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindMessage, request, 0, "x"));
     CHECK(table.IsPending(request));
-    CHECK(table.Complete(krkrsdl3::hostui::kKindInput, request, 7, "hello"));
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindInput, request, 8, "duplicate"));
+    CHECK(table.Complete(krkrwgpu3::hostui::kKindInput, request, 7, "hello"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindInput, request, 8, "duplicate"));
     CHECK(!table.IsPending(request));
 
     const auto result = table.Wait(request);
     CHECK(result && result->code == 7 && result->text == "hello");
     CHECK(table.PendingCount() == 0);
     // Late callback after Wait removed the entry is ignored.
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindInput, request, 9, "late"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindInput, request, 9, "late"));
     CHECK(!table.Wait(request).has_value());
 }
 
@@ -138,15 +138,15 @@ static void TestCancelDialogWait()
 {
     RequestTable table;
     g_cancel.store(true, std::memory_order_release);
-    const uint64_t request = table.Begin(krkrsdl3::hostui::kKindFile);
+    const uint64_t request = table.Begin(krkrwgpu3::hostui::kKindFile);
     CHECK(request > 0);
     // Already-completed entries are also dropped when cancellation is pending.
-    CHECK(table.Complete(krkrsdl3::hostui::kKindFile, request, 0, "done"));
+    CHECK(table.Complete(krkrwgpu3::hostui::kKindFile, request, 0, "done"));
     CHECK(!table.Wait(request).has_value());
     CHECK(table.PendingCount() == 0);
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindFile, request, 0, "late"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindFile, request, 0, "late"));
 
-    const uint64_t waitingRequest = table.Begin(krkrsdl3::hostui::kKindMenu);
+    const uint64_t waitingRequest = table.Begin(krkrwgpu3::hostui::kKindMenu);
     CHECK(!table.Wait(waitingRequest).has_value());
     CHECK(table.PendingCount() == 0);
     g_cancel.store(false, std::memory_order_release);
@@ -156,9 +156,9 @@ static void TestCancelAllWakesWaiter()
 {
     g_cancel.store(false, std::memory_order_release);
     RequestTable table;
-    const uint64_t first = table.Begin(krkrsdl3::hostui::kKindMenu);
-    const uint64_t second = table.Begin(krkrsdl3::hostui::kKindMessage);
-    const uint64_t third = table.Begin(krkrsdl3::hostui::kKindFile);
+    const uint64_t first = table.Begin(krkrwgpu3::hostui::kKindMenu);
+    const uint64_t second = table.Begin(krkrwgpu3::hostui::kKindMessage);
+    const uint64_t third = table.Begin(krkrwgpu3::hostui::kKindFile);
     std::optional<Result> result;
     std::atomic<bool> started{false};
     std::thread waiter([&] {
@@ -172,9 +172,9 @@ static void TestCancelAllWakesWaiter()
     waiter.join();
     CHECK(!result.has_value());
     CHECK(table.PendingCount() == 0);
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindMenu, first, 0, "late"));
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindMessage, second, 0, "late"));
-    CHECK(!table.Complete(krkrsdl3::hostui::kKindFile, third, 0, "late"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindMenu, first, 0, "late"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindMessage, second, 0, "late"));
+    CHECK(!table.Complete(krkrwgpu3::hostui::kKindFile, third, 0, "late"));
     CHECK(!table.Wait(second).has_value());
 
     // CancelAll on an empty table is a no-op.
@@ -233,13 +233,13 @@ static void TestConcurrentRequests()
 static void TestConcurrentDuplicateCompletion()
 {
     RequestTable table;
-    const uint64_t request = table.Begin(krkrsdl3::hostui::kKindMessage);
+    const uint64_t request = table.Begin(krkrwgpu3::hostui::kKindMessage);
     std::atomic<int> accepted{0};
     std::vector<std::thread> racers;
     for (int i = 0; i < 8; ++i)
     {
         racers.emplace_back([&, i] {
-            if (table.Complete(krkrsdl3::hostui::kKindMessage, request, i, "r" + std::to_string(i)))
+            if (table.Complete(krkrwgpu3::hostui::kKindMessage, request, i, "r" + std::to_string(i)))
                 accepted.fetch_add(1, std::memory_order_relaxed);
         });
     }
@@ -258,11 +258,11 @@ static void TestWaitAndCompleteRace()
     for (int iteration = 0; iteration < 50; ++iteration)
     {
         RequestTable table;
-        const uint64_t request = table.Begin(krkrsdl3::hostui::kKindInput);
+        const uint64_t request = table.Begin(krkrwgpu3::hostui::kKindInput);
         std::optional<Result> result;
         std::thread waiter([&] { result = table.Wait(request); });
         std::thread completer([&] {
-            table.Complete(krkrsdl3::hostui::kKindInput, request, 42, "value");
+            table.Complete(krkrwgpu3::hostui::kKindInput, request, 42, "value");
         });
         waiter.join();
         completer.join();
@@ -279,13 +279,13 @@ static void TestCancelWhileWaiting()
     {
         g_cancel.store(false, std::memory_order_release);
         RequestTable table;
-        const uint64_t request = table.Begin(krkrsdl3::hostui::kKindMenu);
+        const uint64_t request = table.Begin(krkrwgpu3::hostui::kKindMenu);
         std::optional<Result> result;
         std::thread waiter([&] { result = table.Wait(request); });
         std::thread completer([&] {
             for (;;)
             {
-                if (table.Complete(krkrsdl3::hostui::kKindMenu, request, 5, "ok"))
+                if (table.Complete(krkrwgpu3::hostui::kKindMenu, request, 5, "ok"))
                     break;
                 // Entry was dropped by CancelAll; stop trying.
                 if (table.PendingCount() == 0 && !table.IsPending(request))

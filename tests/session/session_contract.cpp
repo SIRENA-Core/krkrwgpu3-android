@@ -16,7 +16,7 @@
 
 int main()
 {
-    krkrsdl3::SessionWait<std::string> request;
+    krkrwgpu3::SessionWait<std::string> request;
     const auto first = request.Begin();
     assert(first && !request.Begin());
     assert(!request.Wait([] { return true; }));
@@ -55,7 +55,7 @@ int main()
     // No video subsystem, script engine or plugin should be touched on this path.
     void* state = nullptr;
     assert(SDL_AppInit(&state, 0, nullptr) == SDL_APP_FAILURE);
-    assert(state && krkrsdl3::SessionStopping());
+    assert(state && krkrwgpu3::SessionStopping());
     void* duplicate = nullptr;
     assert(SDL_AppInit(&duplicate, 0, nullptr) == SDL_APP_FAILURE && !duplicate);
     SDL_AppQuit(duplicate, SDL_APP_FAILURE);

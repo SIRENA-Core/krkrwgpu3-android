@@ -23,7 +23,7 @@ extern tjs_char TVPArchiveDelimiter; //  = '>';
 //---------------------------------------------------------------------------
 // base archive
 //---------------------------------------------------------------------------
-extern ttstr TVPNativeExeName; // */TVP/krkrsdl3.exe  
+extern ttstr TVPNativeExeName; // */TVP/krkrwgpu3.exe
 extern ttstr TVPNativeExeDir;  // */TVP/
 extern ttstr TVPNativeProjectData; // */Game/data.xp3 or */Game/data/
 extern ttstr TVPNativeProjectDir;  // */Game/

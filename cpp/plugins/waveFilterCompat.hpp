@@ -3,7 +3,7 @@
  * 移植日期: 2026-09-02
  *
  * 与原版差异:
- *   - include 适配 krkrsdl3: "WaveIntf.h" 拆分为 "TVPWaveManager.h"
+ *   - include 适配 krkrwgpu3: "WaveIntf.h" 拆分为 "TVPWaveManager.h"
  *     (iTVPBasicWaveFilter) + "WaveLoopManager.h" (tTVPSampleAndLabelSource);
  *     本项目同名接口签名完全一致（Recreate/Clear/Update/Reset +
  *     Decode/GetFormat），零逻辑改动

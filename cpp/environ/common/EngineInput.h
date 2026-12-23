@@ -3,7 +3,7 @@
 #include "EngineEvent.h"
 #include "EngineResult.h"
 
-namespace krkrsdl3
+namespace krkrwgpu3
 {
 struct EngineEventHost
 {
@@ -21,4 +21,4 @@ struct EngineEventHost
 // Input state belongs to the engine owner thread. Lifecycle events forwarded
 // from other threads only reach the host callbacks, never the input state.
 EngineResult DispatchEngineEvent(const EngineEvent& event, const EngineEventHost& host);
-} // namespace krkrsdl3
+} // namespace krkrwgpu3
