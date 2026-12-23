@@ -213,9 +213,9 @@ public:
     RenderCapabilities Capabilities() const override
     {
 #if defined(KR_WGPU_GPU_MESH)
-        return {false, false, true, false};
+        return {false, false, true, false, true};
 #else
-        return {false, false, false, true};
+        return {false, false, false, true, false};
 #endif
     }
 

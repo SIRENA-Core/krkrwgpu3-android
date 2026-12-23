@@ -29,6 +29,9 @@ struct RenderCapabilities
     bool bottomUpReadback = false;
     bool sampleTargetAsWindow = false;
     bool cpuTarget = true;
+    // DrawMesh vertices use NDC with y=+1 at the top row (wgpu); the software
+    // and OpenGL mesh paths use y=-1 at the top row.
+    bool meshNDCYUp = false;
 };
 
 class iTVPRenderBackend

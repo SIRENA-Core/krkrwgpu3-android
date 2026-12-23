@@ -682,8 +682,13 @@ void CompatRenderManager::OperateRect(iTVPRenderMethod* method,
     }
     const float x0 = static_cast<float>(rctar.left) / tw * 2.0f - 1.0f;
     const float x1 = static_cast<float>(rctar.right) / tw * 2.0f - 1.0f;
-    const float y0 = static_cast<float>(rctar.top) / th * 2.0f - 1.0f;
-    const float y1 = static_cast<float>(rctar.bottom) / th * 2.0f - 1.0f;
+    const bool yUp = backend->Capabilities().meshNDCYUp;
+    const float y0 = yUp
+        ? 1.0f - static_cast<float>(rctar.top) / th * 2.0f
+        : static_cast<float>(rctar.top) / th * 2.0f - 1.0f;
+    const float y1 = yUp
+        ? 1.0f - static_cast<float>(rctar.bottom) / th * 2.0f
+        : static_cast<float>(rctar.bottom) / th * 2.0f - 1.0f;
     const float vertices[16] = {
         x0, y0, u0, v0,
         x1, y0, u1, v0,
@@ -823,12 +828,15 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
         indices.clear();
     };
 
+    const bool yUp = backend->Capabilities().meshNDCYUp;
     auto pushVertex = [&](const ClipVertex& v) {
         if (vertices.size() / 4u >= 60000u) {
             flushBatch();
         }
         const float nx = static_cast<float>(v.x) / static_cast<float>(targetW) * 2.0f - 1.0f;
-        const float ny = static_cast<float>(v.y) / static_cast<float>(targetH) * 2.0f - 1.0f;
+        const float ny = yUp
+            ? 1.0f - static_cast<float>(v.y) / static_cast<float>(targetH) * 2.0f
+            : static_cast<float>(v.y) / static_cast<float>(targetH) * 2.0f - 1.0f;
         vertices.push_back(nx);
         vertices.push_back(ny);
         vertices.push_back(static_cast<float>(v.u));
