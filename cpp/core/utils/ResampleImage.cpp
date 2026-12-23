@@ -12,6 +12,8 @@
 #define _USE_MATH_DEFINES
 #include "tjsCommHead.h"
 
+#include <atomic>
+
 #include <float.h>
 #include <math.h>
 #include <cmath>
@@ -331,12 +333,8 @@ static void AxisParamCalculateAxis(TParam& param,
         std::vector<float> work(maxrange, 0.0f);
         float* weight = &work[0];
         int length = (dstlength * maxrange + dstlength);
-#ifdef _DEBUG
         param.weight_.resize(length);
-#else
-        param.weight_.reserve(length);
-#endif
-        typename TParam::weight_t* output = &param.weight_[0];
+        typename TParam::weight_t* output = param.weight_.data();
         for (int x = 0; x < dstlength; x++)
         {
             float cx = (x + 0.5f) * (float)srclength / (float)dstlength + srcstart;
@@ -375,12 +373,8 @@ static void AxisParamCalculateAxis(TParam& param,
         std::vector<float> work(maxrange, 0.0f);
         float* weight = &work[0];
         int length = (srclength * maxrange + srclength);
-#ifdef _DEBUG
         param.weight_.resize(length);
-#else
-        param.weight_.reserve(length);
-#endif
-        typename TParam::weight_t* output = &param.weight_[0];
+        typename TParam::weight_t* output = param.weight_.data();
         const float delta = (float)dstlength / (float)srclength; // 転送先座標での位置増分
         for (int x = 0; x < dstlength; x++)
         {
@@ -455,6 +449,7 @@ public:
 
         const tTVPResampleClipping* clip_;
         const tTVPImageCopyFuncBase* blendfunc_;
+        std::atomic<bool>* failed_;
     };
 
     /** 縦方向の拡大縮小処理 */
@@ -632,6 +627,7 @@ public:
         const int height = clip.getDestHeight();
 
         //		TVPBeginThreadTask(threadNum);
+        std::atomic<bool> failed{false};
         std::vector<ThreadParameter> params(threadNum);
         for (int i = 0; i < threadNum; i++)
         {
@@ -647,6 +643,7 @@ public:
             param->destrect_ = &destrect;
             param->clip_ = &clip;
             param->blendfunc_ = blendfunc;
+            param->failed_ = &failed;
             int top = param->start_;
             int bottom = param->end_;
             if (i < (threadNum - 1))
@@ -660,6 +657,8 @@ public:
         }
         //		TVPEndThreadTask();
         TVPExecThreadTask(threadNum, [&](int i) { ResamplerFunc(&params[i]); });
+        if (failed.load(std::memory_order_relaxed))
+            TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
     }
 
 public:
@@ -783,7 +782,10 @@ void ResamplerFunc(void* p)
     tjs_int dststride = dest->GetPitchBytes() / (int)sizeof(tjs_uint32);
     const void* dstline = dest->GetScanLineForWrite(param->start_ + destrect.top);
     if (!dstline)
+    {
+        param->failed_->store(true, std::memory_order_relaxed);
         return;
+    }
     tjs_uint32* dstbits = (tjs_uint32*)dstline + param->clip_->dst_left_;
     if (param->blendfunc_ == NULL)
     {
@@ -791,7 +793,10 @@ void ResamplerFunc(void* p)
         {
             if (!param->sampler_->samplingVertical(y, workbits, dstheight, srcwidth, src,
                                                    srcrect, wstarty))
+            {
+                param->failed_->store(true, std::memory_order_relaxed);
                 return;
+            }
             param->sampler_->samplingHorizontal(dstbits, param->clip_->offsetx_,
                                                 param->clip_->width_, workbits);
             dstbits += dststride;
@@ -805,7 +810,10 @@ void ResamplerFunc(void* p)
         {
             if (!param->sampler_->samplingVertical(y, workbits, dstheight, srcwidth, src, srcrect,
                                                    wstarty))
+            {
+                param->failed_->store(true, std::memory_order_relaxed);
                 return;
+            }
             param->sampler_->samplingHorizontal(
                 midbits, param->clip_->offsetx_, param->clip_->width_,
                 workbits); // 一時バッファにまずコピー, 範囲外は処理しない

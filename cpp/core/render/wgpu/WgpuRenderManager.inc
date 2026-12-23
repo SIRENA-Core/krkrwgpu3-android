@@ -84,14 +84,19 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
 
     int PixelSize() const { return Format == TVPTextureFormat::Gray ? 1 : 4; }
 
-    void MarkFullDirty()
+    void MarkFullDirtyLocked()
     {
-        std::lock_guard<std::mutex> lock(DirtyMutex);
         DirtyX0 = 0;
         DirtyY0 = 0;
         DirtyX1 = Width;
         DirtyY1 = Height;
         ++DirtyVersion;
+    }
+
+    void MarkFullDirty()
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        MarkFullDirtyLocked();
     }
 
     void ClearDirty()
@@ -104,28 +109,25 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         ++DirtyVersion;
     }
 
-    bool ClearDirtyIfUnchanged(uint64_t version)
+    void MarkCPUFullDirty()
     {
         std::lock_guard<std::mutex> lock(DirtyMutex);
-        if (DirtyVersion != version)
-            return false;
-        DirtyX0 = Width;
-        DirtyY0 = Height;
-        DirtyX1 = 0;
-        DirtyY1 = 0;
-        ++DirtyVersion;
-        return true;
+        CPUChanged.store(true, std::memory_order_relaxed);
+        GPUChanged.store(false, std::memory_order_relaxed);
+        MarkFullDirtyLocked();
     }
 
-    void ExpandDirty(int x0, int y0, int x1, int y1)
+    void MarkCPUDirtyRect(int x0, int y0, int x1, int y1)
     {
         x0 = std::max(0, std::min(x0, (int)Width));
         y0 = std::max(0, std::min(y0, (int)Height));
         x1 = std::max(0, std::min(x1, (int)Width));
         y1 = std::max(0, std::min(y1, (int)Height));
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        CPUChanged.store(true, std::memory_order_relaxed);
+        GPUChanged.store(false, std::memory_order_relaxed);
         if (x0 >= x1 || y0 >= y1)
             return;
-        std::lock_guard<std::mutex> lock(DirtyMutex);
         if (DirtyX0 >= DirtyX1 || DirtyY0 >= DirtyY1)
         {
             DirtyX0 = x0;
@@ -152,6 +154,62 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         y1 = DirtyY1;
         version = DirtyVersion;
         return x0 < x1 && y0 < y1;
+    }
+
+    bool GetUploadSnapshot(int& x0, int& y0, int& x1, int& y1, uint64_t& version,
+                           bool& cpuPending, bool& gpuDirty) const
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        x0 = DirtyX0;
+        y0 = DirtyY0;
+        x1 = DirtyX1;
+        y1 = DirtyY1;
+        version = DirtyVersion;
+        cpuPending = CPUChanged.load(std::memory_order_relaxed);
+        gpuDirty = GPUChanged.load(std::memory_order_relaxed);
+        return x0 < x1 && y0 < y1;
+    }
+
+    void FinishGpuUpload(uint64_t version)
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        if (DirtyVersion == version)
+        {
+            DirtyX0 = Width;
+            DirtyY0 = Height;
+            DirtyX1 = 0;
+            DirtyY1 = 0;
+            ++DirtyVersion;
+            CPUChanged.store(false, std::memory_order_relaxed);
+        }
+        else
+        {
+            // A concurrent CPU writer updated the rect/version while the upload
+            // was in flight; keep the pending upload flag and dirty rect.
+            CPUChanged.store(true, std::memory_order_relaxed);
+        }
+        GPUChanged.store(false, std::memory_order_relaxed);
+    }
+
+    void FinishSyncCPU(uint64_t version)
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        GPUChanged.store(false, std::memory_order_relaxed);
+        if (DirtyVersion == version)
+        {
+            DirtyX0 = Width;
+            DirtyY0 = Height;
+            DirtyX1 = 0;
+            DirtyY1 = 0;
+            ++DirtyVersion;
+        }
+        else
+        {
+            // New CPU writes arrived after the dirty snapshot; make sure a
+            // subsequent GPU target allocation re-uploads the shadow.
+            CPUChanged.store(true, std::memory_order_relaxed);
+            MarkFullDirtyLocked();
+        }
     }
 
     bool GetDirtyRect(int& x0, int& y0, int& x1, int& y1) const
@@ -228,9 +286,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
                 return false;
         }
         ReleaseGpuTarget();
-        CPUChanged = true;
-        GPUChanged = false;
-        MarkFullDirty();
+        MarkCPUFullDirty();
         return true;
     }
 
@@ -302,9 +358,7 @@ public:
             GpuTarget = 0;
             GpuEpoch = 0;
             GpuBytes = 0;
-            GPUChanged = false;
-            CPUChanged = true;
-            MarkFullDirty();
+            MarkCPUFullDirty();
         }
         if (GpuTarget == 0)
         {
@@ -342,9 +396,7 @@ public:
             GpuTarget = 0;
             GpuEpoch = 0;
             GpuBytes = 0;
-            CPUChanged = true;
-            GPUChanged = false;
-            MarkFullDirty();
+            MarkCPUFullDirty();
         }
         bool freshlyCreated = false;
         if (GpuTarget == 0)
@@ -360,19 +412,20 @@ public:
             GpuEpoch = epoch;
             freshlyCreated = true;
             cache.LinkFront(this, needed);
-            CPUChanged = true;
-            GPUChanged = false;
-            MarkFullDirty();
+            MarkCPUFullDirty();
         }
         else
         {
             TVPGetWgpuGpuCache().Touch(this);
         }
-        if (CPUChanged && !GPUChanged)
+        int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+        uint64_t dirtyVersion = 0;
+        bool cpuPending = false;
+        bool gpuDirty = false;
+        const bool hasDirty =
+            GetUploadSnapshot(dx0, dy0, dx1, dy1, dirtyVersion, cpuPending, gpuDirty);
+        if (cpuPending && !gpuDirty)
         {
-            int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
-            uint64_t dirtyVersion = 0;
-            const bool hasDirty = GetDirtySnapshot(dx0, dy0, dx1, dy1, dirtyVersion);
             const int x0 = std::max(0, std::min(dx0, (int)Width));
             const int y0 = std::max(0, std::min(dy0, (int)Height));
             const int x1 = std::max(0, std::min(dx1, (int)Width));
@@ -393,23 +446,49 @@ public:
             }
             // A concurrent CPU writer may have expanded the dirty rect while
             // the snapshot was being uploaded; keep the flag set in that case.
-            CPUChanged = !ClearDirtyIfUnchanged(dirtyVersion);
-            GPUChanged = false;
+            FinishGpuUpload(dirtyVersion);
         }
         return GpuTarget;
     }
 
     void MarkGPUChanged(int x0 = -1, int y0 = -1, int x1 = -1, int y1 = -1)
     {
-        const bool fullDirty = x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || (CPUChanged && !GPUChanged);
-        CPUChanged = false;
-        GPUChanged = true;
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        const bool fullDirty =
+            x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 ||
+            (CPUChanged.load(std::memory_order_relaxed) &&
+             !GPUChanged.load(std::memory_order_relaxed));
+        CPUChanged.store(false, std::memory_order_relaxed);
+        GPUChanged.store(true, std::memory_order_relaxed);
         if (fullDirty)
         {
-            MarkFullDirty();
+            MarkFullDirtyLocked();
             return;
         }
-        ExpandDirty(x0, y0, x1, y1);
+        x0 = std::max(0, std::min(x0, (int)Width));
+        y0 = std::max(0, std::min(y0, (int)Height));
+        x1 = std::max(0, std::min(x1, (int)Width));
+        y1 = std::max(0, std::min(y1, (int)Height));
+        if (x0 >= x1 || y0 >= y1)
+        {
+            ++DirtyVersion;
+            return;
+        }
+        if (DirtyX0 >= DirtyX1 || DirtyY0 >= DirtyY1)
+        {
+            DirtyX0 = x0;
+            DirtyY0 = y0;
+            DirtyX1 = x1;
+            DirtyY1 = y1;
+        }
+        else
+        {
+            DirtyX0 = std::min(DirtyX0, x0);
+            DirtyY0 = std::min(DirtyY0, y0);
+            DirtyX1 = std::max(DirtyX1, x1);
+            DirtyY1 = std::max(DirtyY1, y1);
+        }
+        ++DirtyVersion;
     }
 
     bool SyncCPU()
@@ -435,19 +514,23 @@ public:
                 GpuEpoch = 0;
                 GpuBytes = 0;
             }
-            GPUChanged = false;
             if (staleEpoch)
             {
                 // The presenter was reset and the GPU shadow is gone; ensure
                 // the CPU shadow is re-uploaded if a new target is created.
-                CPUChanged = true;
-                MarkFullDirty();
+                MarkCPUFullDirty();
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lock(DirtyMutex);
+                GPUChanged.store(false, std::memory_order_relaxed);
             }
             return true;
         }
         if (Pixels.empty())
         {
-            GPUChanged = false;
+            std::lock_guard<std::mutex> lock(DirtyMutex);
+            GPUChanged.store(false, std::memory_order_relaxed);
             return true;
         }
         int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
@@ -492,14 +575,7 @@ public:
         }
         if (!readbackOk)
             return false;
-        GPUChanged = false;
-        if (!ClearDirtyIfUnchanged(dirtyVersion))
-        {
-            // New CPU writes arrived after the dirty snapshot; make sure a
-            // subsequent GPU target allocation re-uploads the shadow.
-            CPUChanged = true;
-            MarkFullDirty();
-        }
+        FinishSyncCPU(dirtyVersion);
         return true;
     }
 
@@ -515,9 +591,7 @@ public:
     }
     void MarkCPUModified() override
     {
-        CPUChanged = true;
-        GPUChanged = false;
-        MarkFullDirty();
+        MarkCPUFullDirty();
     }
     void InvalidateCPUCache() override
     {
@@ -527,9 +601,7 @@ public:
         }
         else
         {
-            CPUChanged = true;
-            GPUChanged = false;
-            MarkFullDirty();
+            MarkCPUFullDirty();
         }
     }
 
@@ -547,10 +619,9 @@ public:
             return nullptr;
         if (Pixels.empty() || line >= (tjs_uint)Height)
             return nullptr;
-        CPUChanged = true;
         // Callers routinely obtain GetScanLineForWrite(0) or (top) once and
         // advance across subsequent rows via Pitch; dirty through Height.
-        ExpandDirty(0, (int)line, (int)Width, (int)Height);
+        MarkCPUDirtyRect(0, (int)line, (int)Width, (int)Height);
         return Pixels.data() + (size_t)Pitch * line;
     }
     uint32_t GetPoint(int x, int y) override
@@ -587,8 +658,7 @@ public:
             Pixels[(size_t)y * (size_t)Pitch + (size_t)x] = (tjs_uint8)color;
         else
             reinterpret_cast<uint32_t*>(Pixels.data() + (size_t)y * (size_t)Pitch)[x] = color;
-        CPUChanged = true;
-        ExpandDirty(x, y, x + 1, y + 1);
+        MarkCPUDirtyRect(x, y, x + 1, y + 1);
     }
     void Update(const void* pixel,
                 TVPTextureFormat::e format,
@@ -617,10 +687,6 @@ public:
             if (!SyncCPU())
                 return;
         }
-        else
-        {
-            GPUChanged = false;
-        }
         const int srcBpp = (format == TVPTextureFormat::RGB)
                                ? 3
                                : (format == TVPTextureFormat::Gray ? 1 : 4);
@@ -644,8 +710,10 @@ public:
                                 (size_t)dstLeft * (size_t)PixelSize(),
                             srcBase + static_cast<std::ptrdiff_t>(y) * pitch, rowBytes);
         }
-        CPUChanged = true;
-        ExpandDirty(dstLeft, dstTop, dstRight, dstBottom);
+        if (fullOverwrite)
+            MarkCPUFullDirty();
+        else
+            MarkCPUDirtyRect(dstLeft, dstTop, dstRight, dstBottom);
     }
     void SetSize(unsigned int w, unsigned int h) override
     {
@@ -655,8 +723,7 @@ public:
         Height = h;
         AllocateCPU();
         _totalVMemSize += Pixels.size();
-        CPUChanged = true;
-        GPUChanged = false;
+        MarkCPUFullDirty();
     }
     bool GetTextureData(void* picData, tjs_int& pic_pitch) override
     {

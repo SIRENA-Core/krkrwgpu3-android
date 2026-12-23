@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
+#include "PlatformThread.h"
 #include "PlatformView.h"
 #include "common/EngineEvent.h"
 #include "common/EngineInput.h"
@@ -534,6 +535,7 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         {
             // Surface was outdated and reconfigured; re-present on next tick
             // without counting a failed present.
+            TVPSleepFor(16);
             krkrwgpu3::TVPRequestPresent();
             return krkrwgpu3::EngineResult::Continue;
         }

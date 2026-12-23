@@ -1908,7 +1908,7 @@ impl Renderer {
                 self.layer_snapshot = snap;
                 grow?;
             }
-            if self.bind_cache.len() > MAX_BIND_CACHE {
+            if self.bind_cache.len() >= MAX_BIND_CACHE {
                 self.bind_cache.clear();
             }
             bind_groups.reserve(frame.draws.len());
@@ -2048,7 +2048,7 @@ impl Renderer {
                 );
             }
             self.queue.write_buffer(&lub, 0, &uniforms);
-            if self.layer_op_bind_cache.len() > MAX_BIND_CACHE {
+            if self.layer_op_bind_cache.len() >= MAX_BIND_CACHE {
                 self.layer_op_bind_cache.clear();
             }
             layer_op_bind_groups.reserve(frame.layer_ops.len());

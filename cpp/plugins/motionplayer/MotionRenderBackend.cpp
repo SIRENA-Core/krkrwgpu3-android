@@ -78,6 +78,10 @@ namespace motion::render_backend_guess {
                 sourceTexture->GetScanLineForRead(0));
             auto *destinationPixels = static_cast<std::uint8_t *>(
                 repeatedBitmap->GetScanLine(0));
+            if(!sourcePixels || !destinationPixels) {
+                delete repeatedBitmap;
+                return nullptr;
+            }
             const int sourcePitch = sourceTexture->GetPitch();
             const int destinationPitch = repeatedBitmap->GetPitch();
             const std::size_t rowBytes =

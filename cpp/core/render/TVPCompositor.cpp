@@ -1302,7 +1302,7 @@ public:
             return false;
         const int copyWidth = std::min(width, target->width);
         const int copyHeight = std::min(height, target->height);
-        if (copyWidth <= 0 || copyHeight <= 0)
+        if (copyWidth <= 0 || copyHeight <= 0 || pitch / 4 < copyWidth)
             return false;
         for (int y = 0; y < copyHeight; y++)
         {
@@ -1329,7 +1329,7 @@ public:
             return false;
         const int copyWidth = std::min(width, texture->width);
         const int copyHeight = std::min(height, texture->height);
-        if (copyWidth <= 0 || copyHeight <= 0)
+        if (copyWidth <= 0 || copyHeight <= 0 || pitch / 4 < copyWidth)
             return false;
         for (int y = 0; y < copyHeight; y++)
         {
@@ -2631,10 +2631,15 @@ public:
         Target* target = FindTarget(handle);
         if (!target || !pixels || width <= 0 || height <= 0 || pitch <= 0)
             return false;
+        const int copyWidth = std::min(width, target->width);
+        const int copyHeight = std::min(height, target->height);
+        if (copyWidth <= 0 || copyHeight <= 0 || pitch / 4 < copyWidth)
+            return false;
         glBindTexture(GL_TEXTURE_2D, target->colorTex);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, copyWidth, copyHeight, GL_RGBA,
+                        GL_UNSIGNED_BYTE, pixels);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         return true;
@@ -2692,10 +2697,15 @@ public:
         Texture* texture = FindTexture(handle);
         if (!texture || !pixels || width <= 0 || height <= 0 || pitch <= 0)
             return false;
+        const int copyWidth = std::min(width, texture->width);
+        const int copyHeight = std::min(height, texture->height);
+        if (copyWidth <= 0 || copyHeight <= 0 || pitch / 4 < copyWidth)
+            return false;
         glBindTexture(GL_TEXTURE_2D, texture->id);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, copyWidth, copyHeight, GL_RGBA,
+                        GL_UNSIGNED_BYTE, pixels);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glGenerateMipmap(GL_TEXTURE_2D);

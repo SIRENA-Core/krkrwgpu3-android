@@ -157,6 +157,12 @@ bool BackendTexture2D::EnsureShadowValid() {
     if (!TargetMode || ShadowValid) {
         return true;
     }
+    if (TextureDirty) {
+        // CPU-side writes have not been uploaded yet; the shadow is
+        // authoritative and must not be overwritten by a GPU readback.
+        ShadowValid = true;
+        return true;
+    }
     if (!ResolveBackend() || !TargetHandle) {
         return false;
     }
@@ -173,7 +179,6 @@ bool BackendTexture2D::EnsureShadowValid() {
     }
     Backend->UnlockTarget(TargetHandle);
     ShadowValid = true;
-    TextureDirty = false;
     return true;
 }
 
@@ -377,7 +382,6 @@ bool BackendTexture2D::PrepareTargetForDraw() {
     if (TextureDirty) {
         if (!EnsureShadowValid())
             return false;
-        EnsureShadowStorage();
         if (!Backend->UpdateTargetTexture(TargetHandle, Shadow.data(), Width, Height,
                                          Width * 4))
             return false;

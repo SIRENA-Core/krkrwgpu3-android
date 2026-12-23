@@ -1344,9 +1344,10 @@ void D3DImage::load(iTJSDispatch2* layerObj)
         tjs_uint8* data = nullptr;
         tjs_int pitch = 0;
         tex->GetTextureData(&data, pitch); // 返回值=是否需要释放，非失败标志
-        if (data)
+        if (data && !Device->GetBackend()->UpdateTexture(Texture, data, w, h, pitch))
         {
-            Device->GetBackend()->UpdateTexture(Texture, data, w, h, pitch);
+            Device->GetBackend()->DestroyTexture(Texture);
+            Texture = nullptr;
         }
     }
 }

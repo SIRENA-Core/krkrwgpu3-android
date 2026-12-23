@@ -196,9 +196,50 @@ void tTVPAsyncImageLoader::HandleLoadedImage()
             }
             else
             {
-                iTJSDispatch2* metainfo = TVPMetaInfoPairsToDictionary(cmd->dest_->MetaInfo);
-
-                cmd->bmp_->SetSizeAndImageBuffer(cmd->dest_->bmp);
+                iTJSDispatch2* metainfo = nullptr;
+                bool sized = true;
+                try
+                {
+                    metainfo = TVPMetaInfoPairsToDictionary(cmd->dest_->MetaInfo);
+                    cmd->bmp_->SetSizeAndImageBuffer(cmd->dest_->bmp);
+                }
+                catch (...)
+                {
+                    sized = false;
+                }
+                if (!sized)
+                {
+                    if (metainfo)
+                    {
+                        metainfo->Release();
+                        metainfo = nullptr;
+                    }
+                    if (cmd->dest_->MetaInfo)
+                    {
+                        delete cmd->dest_->MetaInfo;
+                        cmd->dest_->MetaInfo = NULL;
+                    }
+                    if (cmd->dest_->bmp)
+                    {
+                        cmd->dest_->bmp->Release();
+                        cmd->dest_->bmp = NULL;
+                    }
+                    cmd->result_ = TJS_N("Failed to resize bitmap");
+                    tTJSVariant param[4];
+                    param[0] = tTJSVariant((iTJSDispatch2*)NULL, (iTJSDispatch2*)NULL);
+                    param[1] = 1;            // true async
+                    param[2] = 1;            // true error
+                    param[3] = cmd->result_; // error_mes
+                    static ttstr eventname(TJS_N("onLoaded"));
+                    if (cmd->owner_ &&
+                        cmd->owner_->IsValid(0, NULL, NULL, cmd->owner_) == TJS_S_TRUE)
+                    {
+                        TVPPostEvent(cmd->owner_, cmd->owner_, eventname, 0, TVP_EPT_IMMEDIATE,
+                                     4, param);
+                    }
+                    delete cmd;
+                    continue;
+                }
                 // 読込み完了時にもキャッシュチェック(非同期なので完了前に読み込まれている可能性あり)
                 if (TVPHasImageCache(cmd->path_, glmNormal, 0, 0, TVP_clNone) == false)
                 {

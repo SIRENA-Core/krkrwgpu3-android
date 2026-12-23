@@ -187,6 +187,12 @@ public:
 
     void ReleaseCompactCaches() override
     {
+        for (auto& kv : overlays)
+        {
+            if (kv.second.texture)
+                wg::TextureDestroy(kv.second.texture);
+        }
+        overlays.clear();
         std::vector<uint8_t>().swap(probeReadback);
         for (auto& kv : windows)
         {
@@ -196,6 +202,10 @@ public:
             m.probeFrame = 0;
             m.probeFallbackCooldown = 0;
         }
+#if defined(KR_WGPU_GPU_MESH)
+        for (auto& kv : gpuTargets)
+            std::vector<uint8_t>().swap(kv.second.readback);
+#endif
     }
 
     const char* GetName() const override { return "wgpu"; }
@@ -682,6 +692,13 @@ public:
 
     void DestroyTexture(void* handle) override
     {
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
         auto it = gpuTextures.find(handle);
         if (it == gpuTextures.end())
         {
@@ -720,6 +737,13 @@ public:
         }
         if (maskTarget == handle)
             maskTarget = nullptr;
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
         InvalidateWindowAlias(it->second.id);
         ClearWindowAlias(it->second.id);
         wg::TargetDestroy(it->second.id);
@@ -1025,6 +1049,19 @@ public:
         std::memcpy(cmd.uniform_color, uniformColor, sizeof(cmd.uniform_color));
         if (!wg::DrawMesh(cmd, vertices, (uint32_t)vertexCount, indices, (uint32_t)indexCount))
             wg::Failed();
+    }
+#endif
+#if !defined(KR_WGPU_GPU_MESH)
+    void DestroyTexture(void* handle) override
+    {
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
+        TVPSoftwareRenderBackend::DestroyTexture(handle);
     }
 #endif
 };
