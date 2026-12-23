@@ -313,6 +313,7 @@ fn mesh_mask_target_contract() {
         uniform_color: [0.0; 4],
         vertices: &QUAD_VERTS,
         indices: &QUAD_INDICES,
+        scissor: None,
     }));
     let mut out = [0u8; 16];
     assert!(r.read_target(dst, &mut out, 8));
@@ -377,6 +378,7 @@ fn mesh_mask_target_contract() {
             ],
             vertices: &QUAD_VERTS,
             indices: &QUAD_INDICES,
+            scissor: None,
         }));
         let mut out = [0u8; 16];
         assert!(r.read_target(dst, &mut out, 8));
@@ -430,6 +432,7 @@ fn mesh_mask_target_contract() {
         uniform_color: [0.0; 4],
         vertices: &QUAD_VERTS,
         indices: &QUAD_INDICES,
+        scissor: None,
     };
     assert!(!r.draw_mesh(&MeshDraw { texture: dst, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { target: 9999, ..good }));
@@ -485,6 +488,7 @@ fn layers_reference_targets() {
         uniform_color: [0.0; 4],
         vertices: &QUAD_VERTS,
         indices: &QUAD_INDICES,
+        scissor: None,
     }));
     let mut target_bytes = [0u8; 16];
     assert!(r.read_target(target, &mut target_bytes, 8));
@@ -574,6 +578,7 @@ fn layer_rect_matches_software() {
                     uniform_color: fill.map(|v| v as f32 / 255.0),
                     vertices: &QUAD_VERTS,
                     indices: &QUAD_INDICES,
+                    scissor: None,
                 }));
                 for ch in 0..4 {
                     let d = expected[ch] as i32;
@@ -623,6 +628,7 @@ fn readback_retires_in_flight_sources_without_present() {
             uniform_color: [0.0; 4],
             vertices: &QUAD_VERTS,
             indices: &QUAD_INDICES,
+            scissor: None,
         }));
         r.destroy_resource(texture);
         assert!(!r.read_target(target, &mut [], 4));
@@ -677,10 +683,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [1, 1, 2, 2],
         src_rect: [2, 1, 2, 2],
+        src2_rect: [0; 4],
         mode: 0, // Copy
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(r.read_target_top_down(dst, &mut readback, 16));
     // Border untouched
@@ -699,10 +710,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [0, 0, 2, 2],
         src_rect: [1, 1, 2, 2],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(r.read_target_top_down(dst, &mut readback, 16));
     assert_eq!(&readback[0..4], &saved_inner[..]);
@@ -717,10 +733,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [0, 0, 1, 1],
         src_rect: [0, 0, 1, 1],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     // Immediately overwrite src before dst is read — must auto-flush pending frame first!
     assert!(r.upload_target_rect(src, 0, 0, 1, 1, 4, &px_b));
@@ -856,10 +877,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
                 src2: if needs_src2 { src2 } else { 0 },
                 dst_rect: [0, 0, 1, 1],
                 src_rect: [0, 0, 1, 1],
+                src2_rect: [0, 0, 1, 1],
                 mode,
                 flags: 0,
                 opacity: opa,
                 fill_color: f,
+                src3: 0,
+                src3_rect: [0; 4],
+                param0: 0,
+                param1: 0,
             }),
             "layer_op failed for {name}"
         );
@@ -876,10 +902,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
             src2: 0,
             dst_rect: [0, 0, 4, 4],
             src_rect: [0, 0, 4, 4],
+            src2_rect: [0; 4],
             mode: 8,
             flags: 0,
             opacity: 0.25,
             fill_color: [0.0; 4],
+            src3: 0,
+            src3_rect: [0; 4],
+            param0: 0,
+            param1: 0,
         }));
     }
     assert!(r.read_target_top_down(dst, &mut readback, 16));
@@ -898,10 +929,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [0, 0, 4, 4],
         src_rect: [0, 0, 2, 2],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 0, // nearest
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(r.read_target_top_down(dst, &mut readback, 16));
     assert_eq!(&readback[0..4], &[255, 0, 0, 255]);
@@ -916,10 +952,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [0, 0, 4, 4],
         src_rect: [0, 0, 2, 2],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 1, // linear
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(r.read_target_top_down(dst, &mut readback, 16));
     assert!(readback[4] > 0 && readback[4] < 255 && readback[5] > 0 && readback[5] < 255);
@@ -931,10 +972,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [2, 2, 3, 3],
         src_rect: [0, 0, 2, 2],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(!r.layer_op(&LayerOp {
         dst,
@@ -942,10 +988,15 @@ fn layer_op_top_down_all_modes_and_subrects() {
         src2: 0,
         dst_rect: [0, 0, 2, 2],
         src_rect: [0, 0, 2, 2],
+        src2_rect: [0; 4],
         mode: 999,
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
 }
 
@@ -978,10 +1029,15 @@ fn validation_failure_preserves_retired_resources_for_pending_frame() {
         src2: 0,
         dst_rect: [0, 0, 4, 4],
         src_rect: [0, 0, 4, 4],
+        src2_rect: [0; 4],
         mode: 0,
         flags: 0,
         opacity: 1.0,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     // Queue references src; destroy moves it to the retired set until flushed.
     r.destroy_resource(src);
@@ -1006,10 +1062,15 @@ fn snapshot_retention_is_bounded_and_releaseable() {
         src2: 0,
         dst_rect: [0, 0, 2048, 2120],
         src_rect: [0, 0, 1, 1],
+        src2_rect: [0; 4],
         mode: 20,
         flags: 0,
         opacity: 0.5,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     assert!(r.flush_and_poll().is_ok());
     assert_eq!(r.cached_snapshot_bytes(), 0);
@@ -1025,10 +1086,15 @@ fn snapshot_retention_is_bounded_and_releaseable() {
         src2: 0,
         dst_rect: [0, 0, 64, 64],
         src_rect: [0, 0, 4, 4],
+        src2_rect: [0; 4],
         mode: 20,
         flags: 0,
         opacity: 0.5,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
     let mut small_out = vec![0u8; 64 * 64 * 4];
     assert!(r.read_target_top_down(small, &mut small_out, 64 * 4));
@@ -1049,9 +1115,89 @@ fn oversized_snapshot_layer_op_is_rejected_for_cpu_fallback() {
         src2: 0,
         dst_rect: [0, 0, 4096, 3200],
         src_rect: [0, 0, 1, 1],
+        src2_rect: [0; 4],
         mode: 20,
         flags: 0,
         opacity: 0.5,
         fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
     }));
+}
+
+#[test]
+fn copy_target_to_texture_preserves_orientation() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let src = r.create_target(4, 4);
+    let tex = r.create_texture(4, 4);
+    let dst = r.create_target(4, 4);
+    assert!(src != 0 && tex != 0 && dst != 0);
+    let mut pattern = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let p = &mut pattern[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+            p[0] = (y * 60 + x) as u8;
+            p[1] = (x * 50 + y * 10) as u8;
+            p[2] = (y * 30 + x * 7) as u8;
+            p[3] = 255;
+        }
+    }
+    assert!(r.upload_target_rect(src, 0, 0, 4, 4, 16, &pattern));
+    assert!(r.copy_target_to_texture(src, tex));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src: tex,
+        src2: 0,
+        dst_rect: [0, 0, 4, 4],
+        src_rect: [0, 0, 4, 4],
+        src2_rect: [0; 4],
+        mode: 0,
+        flags: 0,
+        opacity: 1.0,
+        fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
+    }));
+    let mut out = vec![0u8; 4 * 4 * 4];
+    assert!(r.read_target_top_down(dst, &mut out, 16));
+    assert_eq!(out, pattern);
+}
+
+#[test]
+fn read_target_rect_top_down_copies_only_requested_region() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let target = r.create_target(4, 4);
+    let mut pattern = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let p = &mut pattern[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+            p[0] = (y * 40 + x) as u8;
+            p[1] = (x * 30 + y * 5) as u8;
+            p[2] = (y * 20 + x * 3) as u8;
+            p[3] = 255;
+        }
+    }
+    assert!(r.upload_target_rect(target, 0, 0, 4, 4, 16, &pattern));
+    let mut out = vec![0xAAu8; 2 * 8];
+    assert!(r.read_target_rect_top_down(target, 1, 1, 2, 2, &mut out, 8));
+    for row in 0..2usize {
+        for col in 0..2usize {
+            let src = ((row + 1) * 4 + (col + 1)) * 4;
+            let dst = row * 8 + col * 4;
+            assert_eq!(&out[dst..dst + 4], &pattern[src..src + 4]);
+        }
+    }
+    let mut small = vec![0u8; 4];
+    assert!(!r.read_target_rect_top_down(target, 3, 3, 2, 1, &mut small, 8));
+    assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 1, &mut small, 8));
 }

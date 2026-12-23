@@ -375,6 +375,14 @@ public:
                     continue;
                 }
             }
+            else if (m.texture &&
+                     !wg::TargetCopyToTexture(resourceId, m.texture))
+            {
+                // Preserve the displayed pixels without a synchronous CPU
+                // readback when compact only needs to detach the window alias.
+                ok = false;
+                continue;
+            }
             m.aliasTarget = 0;
             ResetProbe(m);
             m.probeMirror.clear();

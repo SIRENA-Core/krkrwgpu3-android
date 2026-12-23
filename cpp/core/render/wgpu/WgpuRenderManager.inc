@@ -3,7 +3,7 @@
 //
 // Design invariants:
 // 1. Textures keep a CPU shadow for scanline / plugin access and unsupported
-//    CPU-only filters (BoxBlur, DoGrayScale, AdjustGamma, UnivTransBlend).
+//    CPU-only filters (BoxBlur, DoGrayScale, AdjustGamma).
 // 2. GPU targets stay resident across frames with top-down physical row order
 //    matching window.wgsl and layer_op.wgsl, bounded by an intrusive LRU VRAM
 //    budget to prevent mobile Vulkan OOM / VMA exhaustion.
@@ -161,6 +161,16 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
             GpuEpoch = 0;
             GpuBytes = 0;
         }
+    }
+
+    // Detach the window alias without evicting the GPU target or reading it
+    // back to CPU. The backend copies the target into the window texture.
+    bool DetachWindowAliasFromGpu()
+    {
+        if (GpuTarget == 0 || !HasLiveGpuTarget() ||
+            !krkrwgpu3::TVPIsWindowAliasedTarget(GpuTarget))
+            return false;
+        return krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
     }
 
     bool EvictFromGpu()
@@ -344,11 +354,17 @@ public:
         return GpuTarget;
     }
 
-    void MarkGPUChanged()
+    void MarkGPUChanged(int x0 = -1, int y0 = -1, int x1 = -1, int y1 = -1)
     {
+        const bool fullDirty = x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || (CPUChanged && !GPUChanged);
         CPUChanged = false;
         GPUChanged = true;
-        ClearDirty();
+        if (fullDirty)
+        {
+            MarkFullDirty();
+            return;
+        }
+        ExpandDirty(x0, y0, x1, y1);
     }
 
     bool SyncCPU()
@@ -374,9 +390,29 @@ public:
             GPUChanged = false;
             return true;
         }
+        const int x0 = std::max(0, std::min(DirtyX0, (int)Width));
+        const int y0 = std::max(0, std::min(DirtyY0, (int)Height));
+        const int x1 = std::max(0, std::min(DirtyX1, (int)Width));
+        const int y1 = std::max(0, std::min(DirtyY1, (int)Height));
+        const bool fullRect = x0 >= x1 || y0 >= y1 || (x0 == 0 && y0 == 0 && x1 == (int)Width &&
+                                                       y1 == (int)Height);
         const uint64_t readbackBegin = TVPGetRoughTickCount();
-        const bool readbackOk = krkrwgpu3::wg::TargetReadTopDown(
-            GpuTarget, Pixels.data(), Pixels.size(), (uint32_t)Pitch);
+        bool readbackOk;
+        if (fullRect)
+        {
+            readbackOk = krkrwgpu3::wg::TargetReadTopDown(
+                GpuTarget, Pixels.data(), Pixels.size(), (uint32_t)Pitch);
+        }
+        else
+        {
+            const uint32_t rw = (uint32_t)(x1 - x0);
+            const uint32_t rh = (uint32_t)(y1 - y0);
+            const size_t offset = (size_t)y0 * (size_t)Pitch + (size_t)x0 * 4u;
+            const size_t span = (size_t)Pitch * (rh - 1u) + (size_t)rw * 4u;
+            readbackOk = krkrwgpu3::wg::TargetReadRectTopDown(
+                GpuTarget, (uint32_t)x0, (uint32_t)y0, rw, rh, Pixels.data() + offset, span,
+                (uint32_t)Pitch);
+        }
         const uint64_t readbackEnd = TVPGetRoughTickCount();
         const uint64_t readbackMs = readbackEnd - readbackBegin;
         static uint64_t lastSlowReadbackLog = 0;
@@ -393,6 +429,7 @@ public:
         if (!readbackOk)
             return false;
         GPUChanged = false;
+        ClearDirty();
         return true;
     }
 
@@ -680,8 +717,15 @@ void tTVPWgpuGpuCache::TrimToBudget(size_t targetBytes, size_t targetCount, bool
         tTVPWgpuTexture2D* prev = cur->LruPrev;
         const bool isWindowAlias = cur->HasLiveGpuTarget() &&
                                    krkrwgpu3::TVPIsWindowAliasedTarget(cur->GpuTarget);
-        if (!isProtected(cur) && (evictDirty || isWindowAlias))
+        if (!isProtected(cur) && isWindowAlias && !evictDirty)
+        {
+            // OnCompact: detach the alias without a synchronous CPU readback.
+            cur->DetachWindowAliasFromGpu();
+        }
+        else if (!isProtected(cur) && evictDirty)
+        {
             cur->EvictFromGpu();
+        }
         cur = prev;
     }
 }
@@ -767,6 +811,9 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         if (name == "ScreenBlend" || name == "ScreenBlend_HDA") return {42, 1, true};
         if (name == "PsScreenBlend") return {43, 1, true};
         if (name == "PsExclusionBlend") return {44, 1, true};
+        if (name == "UnivTransBlend_d") return {45, 3, false};
+        if (name == "UnivTransBlend_a") return {46, 3, false};
+        if (name == "UnivTransBlend") return {47, 3, false};
         return {-1, 0, true};
     }
 
@@ -796,6 +843,7 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         uint64_t srcId = 0;
         uint64_t src2Id = 0;
         tTVPRect srcRect = rctar;
+        tTVPRect src2Rect = rctar;
         if (info.expectedSources >= 1)
         {
             source = dynamic_cast<tTVPWgpuTexture2D*>(textures[0].first);
@@ -807,27 +855,89 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
                 srcRect.bottom > (tjs_int)source->GetHeight())
                 return false;
         }
-        if (info.expectedSources == 2)
+        if (info.expectedSources >= 2)
         {
             source2 = dynamic_cast<tTVPWgpuTexture2D*>(textures[1].first);
             if (!source2 || source2->GetFormat() != TVPTextureFormat::RGBA)
                 return false;
-            const tTVPRect& r2 = textures[1].second;
-            if (r2.left != srcRect.left || r2.top != srcRect.top ||
-                r2.right != srcRect.right || r2.bottom != srcRect.bottom ||
-                r2.right > (tjs_int)source2->GetWidth() ||
-                r2.bottom > (tjs_int)source2->GetHeight())
+            src2Rect = textures[1].second;
+            if (src2Rect.left < 0 || src2Rect.top < 0 ||
+                src2Rect.get_width() != srcRect.get_width() ||
+                src2Rect.get_height() != srcRect.get_height() ||
+                src2Rect.right > (tjs_int)source2->GetWidth() ||
+                src2Rect.bottom > (tjs_int)source2->GetHeight())
+                return false;
+        }
+        uint64_t src3Id = 0;
+        tTVPRect ruleRect = rctar;
+        std::unique_ptr<tTVPWgpuTexture2D> tempRule;
+        tTVPWgpuTexture2D* rulePin = nullptr;
+        if (info.expectedSources == 3)
+        {
+            iTVPTexture2D* rule = textures[2].first;
+            if (!rule)
+                return false;
+            ruleRect = textures[2].second;
+            const int rw = rule->GetWidth(), rh = rule->GetHeight();
+            if (rw <= 0 || rh <= 0 || ruleRect.left < 0 || ruleRect.top < 0 ||
+                ruleRect.get_width() <= 0 || ruleRect.get_height() <= 0 ||
+                ruleRect.right > rw || ruleRect.bottom > rh)
+                return false;
+            auto* wgpuRule = dynamic_cast<tTVPWgpuTexture2D*>(rule);
+            if (wgpuRule && wgpuRule->GetFormat() == TVPTextureFormat::RGBA)
+            {
+                rulePin = wgpuRule;
+                src3Id = wgpuRule->GetGpuTarget(target, source);
+            }
+            else
+            {
+                const TVPTextureFormat::e rf = rule->GetFormat();
+                const void* pixels = rule->GetPixelData();
+                if (!pixels || (rf != TVPTextureFormat::RGBA && rf != TVPTextureFormat::RGB &&
+                                rf != TVPTextureFormat::Gray))
+                    return false;
+                if (rf == TVPTextureFormat::Gray)
+                {
+                    std::vector<uint8_t> rgba((size_t)rw * (size_t)rh * 4u);
+                    const uint8_t* src = static_cast<const uint8_t*>(pixels);
+                    const int spitch = rule->GetPitch();
+                    for (int y = 0; y < rh; ++y)
+                    {
+                        const uint8_t* srow = src + (size_t)y * spitch;
+                        uint8_t* drow = rgba.data() + (size_t)y * rw * 4u;
+                        for (int x = 0; x < rw; ++x)
+                        {
+                            const uint8_t g = srow[x];
+                            drow[x * 4 + 0] = g;
+                            drow[x * 4 + 1] = g;
+                            drow[x * 4 + 2] = g;
+                            drow[x * 4 + 3] = 255;
+                        }
+                    }
+                    tempRule = std::make_unique<tTVPWgpuTexture2D>(rgba.data(), rw * 4, rw, rh,
+                                                                    TVPTextureFormat::RGBA);
+                }
+                else
+                {
+                    tempRule = std::make_unique<tTVPWgpuTexture2D>(pixels, rule->GetPitch(), rw,
+                                                                    rh, rf);
+                }
+                rulePin = tempRule.get();
+                src3Id = tempRule->GetGpuTarget(target, source);
+            }
+            if (!src3Id)
                 return false;
         }
         if (source)
         {
-            srcId = source->GetGpuTarget(target, source2);
+            srcId = source->GetGpuTarget(target, source2 ? source2 : rulePin,
+                                          source2 ? rulePin : nullptr);
             if (!srcId)
                 return false;
         }
         if (source2)
         {
-            src2Id = source2->GetGpuTarget(target, source);
+            src2Id = source2->GetGpuTarget(target, source, rulePin);
             if (!src2Id)
                 return false;
         }
@@ -837,8 +947,8 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
                                    rctar.bottom == (tjs_int)target->GetHeight() &&
                                    target != source && target != source2;
         const uint64_t dstId = fullOverwrite
-                                   ? target->EnsureGpuTargetForOverwrite(source, source2)
-                                   : target->GetGpuTarget(source, source2);
+                                   ? target->EnsureGpuTargetForOverwrite(source, source2, rulePin)
+                                   : target->GetGpuTarget(source, source2, rulePin);
         if (!dstId)
             return false;
 
@@ -857,6 +967,13 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         cmd.dst = dstId;
         cmd.src = srcId;
         cmd.src2 = src2Id;
+        cmd.src3 = src3Id;
+        cmd.src3_rect[0] = (uint32_t)ruleRect.left;
+        cmd.src3_rect[1] = (uint32_t)ruleRect.top;
+        cmd.src3_rect[2] = (uint32_t)ruleRect.get_width();
+        cmd.src3_rect[3] = (uint32_t)ruleRect.get_height();
+        cmd.param0 = method->GetParameterInt(0);
+        cmd.param1 = method->GetParameterInt(1);
         cmd.dst_rect[0] = (uint32_t)rctar.left;
         cmd.dst_rect[1] = (uint32_t)rctar.top;
         cmd.dst_rect[2] = (uint32_t)rctar.get_width();
@@ -865,6 +982,10 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         cmd.src_rect[1] = (uint32_t)srcRect.top;
         cmd.src_rect[2] = (uint32_t)srcRect.get_width();
         cmd.src_rect[3] = (uint32_t)srcRect.get_height();
+        cmd.src2_rect[0] = (uint32_t)src2Rect.left;
+        cmd.src2_rect[1] = (uint32_t)src2Rect.top;
+        cmd.src2_rect[2] = (uint32_t)src2Rect.get_width();
+        cmd.src2_rect[3] = (uint32_t)src2Rect.get_height();
         cmd.mode = (uint32_t)info.mode;
         cmd.flags = flags;
         cmd.opacity = opa / 255.0f;
@@ -886,7 +1007,7 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         if (!krkrwgpu3::wg::LayerOp(cmd))
             return false;
 
-        target->MarkGPUChanged();
+        target->MarkGPUChanged(rctar.left, rctar.top, rctar.right, rctar.bottom);
         ++GPUDrawCount;
         if (!LoggedActive)
         {
@@ -1099,6 +1220,219 @@ public:
         return true;
     }
 
+    static bool ClassifyMeshMethod(iTVPRenderMethod* method, int& blend, float& opacity)
+    {
+        if (!method)
+            return false;
+        const std::string name = method->GetName();
+        int opa = method->GetParameterOpa();
+        if (opa < 0)
+            opa = 0;
+        if (opa > 255)
+            opa = 255;
+        opacity = opa / 255.0f;
+        if (name == "Copy")
+        {
+            blend = 50; // Replace (all channels)
+            opacity = 1.0f;
+            return true;
+        }
+        if (name == "CopyOpaqueImage")
+        {
+            blend = 57; // ReplaceOpaque (RGB copied, alpha forced 1)
+            opacity = 1.0f;
+            return true;
+        }
+        if (name == "CopyColor")
+        {
+            blend = 51; // ReplaceColor (RGB only, alpha preserved)
+            opacity = 1.0f;
+            return true;
+        }
+        if (name == "AlphaBlend" || name == "PsAlphaBlend")
+        {
+            blend = 41; // SrcAlpha/1-SrcAlpha RGB, alpha preserved (HDA)
+            return true;
+        }
+        if (name == "ConstAlphaBlend_HDA")
+        {
+            blend = 52; // Constant opacity RGB, alpha preserved
+            return true;
+        }
+        if (name == "ConstAlphaBlend")
+        {
+            blend = 53; // Constant opacity RGB, alpha zeroed
+            return true;
+        }
+        if (name == "AlphaBlend_d")
+        {
+            blend = 61; // Straight-alpha over with destination snapshot
+            return true;
+        }
+        if (name == "ConstAlphaBlend_d")
+        {
+            blend = 62; // Constant-opacity over with destination snapshot
+            return true;
+        }
+        if (name == "ConstAlphaBlend_a")
+        {
+            blend = 58; // Constant-opacity additive-alpha over
+            return true;
+        }
+        if (name == "AddBlend" || name == "AddBlend_HDA")
+        {
+            blend = 54; // Saturated additive RGB with constant opacity, alpha preserved
+            return true;
+        }
+        if (name == "AdditiveAlphaBlend")
+        {
+            blend = 56; // Additive alpha RGB, alpha preserved (HDA)
+            return true;
+        }
+        if (name == "AdditiveAlphaBlend_a")
+        {
+            blend = 59; // Additive alpha with over alpha
+            return true;
+        }
+        if (name == "AlphaBlend_a" || name == "PerspectiveAlphaBlend_a")
+        {
+            blend = 30; // PmaNormal (straight alpha -> premultiplied over)
+            return true;
+        }
+        return false;
+    }
+
+    bool TryOperateMesh(iTVPRenderMethod* method,
+                        iTVPTexture2D* target,
+                        const tTVPRect& rcclip,
+                        const tTVPPointD* dstpt,
+                        const tTVPPointD* srcpt,
+                        int vertexCount,
+                        int primitiveCount,
+                        bool quads,
+                        const tRenderTexQuadArray& textures)
+    {
+        if (!method || !target || !dstpt || !srcpt || textures.size() != 1 ||
+            !textures[0].first || primitiveCount <= 0 || vertexCount <= 0)
+            return false;
+        int blendCode = 0;
+        float opacity = 1.0f;
+        if (!ClassifyMeshMethod(method, blendCode, opacity))
+            return false;
+        auto* dstTex = dynamic_cast<tTVPWgpuTexture2D*>(target);
+        if (!dstTex || dstTex->GetFormat() != TVPTextureFormat::RGBA ||
+            !krkrwgpu3::wg::IsReady())
+            return false;
+        iTVPTexture2D* srcTex = textures[0].first;
+        if (srcTex == target)
+            return false;
+        const tTVPRect targetRect(0, 0, dstTex->GetWidth(), dstTex->GetHeight());
+        tTVPRect clip;
+        if (!TVPIntersectRect(&clip, rcclip, targetRect))
+            return true;
+        if (clip.get_width() <= 0 || clip.get_height() <= 0)
+            return true;
+        if (vertexCount > 65535)
+            return false;
+        const int maxVertices = quads ? primitiveCount * 4 : primitiveCount * 3;
+        if (vertexCount != maxVertices)
+            return false;
+
+        uint64_t srcId = 0;
+        int srcW = 0, srcH = 0;
+        std::unique_ptr<tTVPWgpuTexture2D> tempSource;
+        tTVPWgpuTexture2D* srcPin = nullptr;
+        if (auto* wgpuSrc = dynamic_cast<tTVPWgpuTexture2D*>(srcTex))
+        {
+            if (wgpuSrc->GetFormat() != TVPTextureFormat::RGBA)
+                return false;
+            srcW = wgpuSrc->GetWidth();
+            srcH = wgpuSrc->GetHeight();
+            srcPin = wgpuSrc;
+            srcId = wgpuSrc->GetGpuTarget(dstTex);
+        }
+        else
+        {
+            const TVPTextureFormat::e format = srcTex->GetFormat();
+            if (format != TVPTextureFormat::RGBA && format != TVPTextureFormat::RGB)
+                return false;
+            const void* pixels = srcTex->GetPixelData();
+            if (!pixels)
+                return false;
+            srcW = srcTex->GetWidth();
+            srcH = srcTex->GetHeight();
+            if (srcW <= 0 || srcH <= 0)
+                return false;
+            tempSource = std::make_unique<tTVPWgpuTexture2D>(pixels, srcTex->GetPitch(), srcW,
+                                                              srcH, format);
+            srcPin = tempSource.get();
+            srcId = tempSource->GetGpuTarget(dstTex);
+        }
+        if (!srcId || srcW <= 0 || srcH <= 0)
+            return false;
+        const uint64_t dstId = dstTex->GetGpuTarget(srcPin);
+        if (!dstId)
+            return false;
+
+        const float tw = (float)dstTex->GetWidth();
+        const float th = (float)dstTex->GetHeight();
+        std::vector<float> verts;
+        std::vector<uint16_t> indices;
+        verts.reserve((size_t)vertexCount * 4u);
+        indices.reserve((size_t)primitiveCount * 6u);
+        const auto addVertex = [&](const tTVPPointD& dst, const tTVPPointD& src) {
+            const float nx = (float)dst.x / tw * 2.0f - 1.0f;
+            const float ny = 1.0f - (float)dst.y / th * 2.0f;
+            const float u = (float)src.x / (float)srcW;
+            const float v = (float)src.y / (float)srcH;
+            verts.push_back(nx);
+            verts.push_back(ny);
+            verts.push_back(u);
+            verts.push_back(v);
+        };
+        if (quads)
+        {
+            for (int q = 0; q < primitiveCount; ++q)
+            {
+                const int b = q * 4;
+                addVertex(dstpt[b + 0], srcpt[b + 0]); // LT
+                addVertex(dstpt[b + 1], srcpt[b + 1]); // RT
+                addVertex(dstpt[b + 2], srcpt[b + 2]); // LB
+                addVertex(dstpt[b + 3], srcpt[b + 3]); // RB
+                indices.push_back((uint16_t)(b + 0));
+                indices.push_back((uint16_t)(b + 2));
+                indices.push_back((uint16_t)(b + 1));
+                indices.push_back((uint16_t)(b + 1));
+                indices.push_back((uint16_t)(b + 2));
+                indices.push_back((uint16_t)(b + 3));
+            }
+        }
+        else
+        {
+            for (int i = 0; i < vertexCount; ++i)
+            {
+                addVertex(dstpt[i], srcpt[i]);
+                indices.push_back((uint16_t)i);
+            }
+        }
+        KrMeshCmd cmd{};
+        cmd.target = dstId;
+        cmd.texture = srcId;
+        cmd.blend = (uint32_t)blendCode;
+        cmd.opacity = opacity;
+        cmd.modulation[0] = cmd.modulation[1] = cmd.modulation[2] = cmd.modulation[3] = 1.0f;
+        cmd.uniform_color[0] = cmd.uniform_color[1] = cmd.uniform_color[2] =
+            cmd.uniform_color[3] = 1.0f;
+        cmd.pad[0] = (uint32_t)(clip.left & 0xffff) | ((uint32_t)(clip.top & 0xffff) << 16);
+        cmd.pad[1] = (uint32_t)(clip.get_width() & 0xffff) |
+                     ((uint32_t)(clip.get_height() & 0xffff) << 16);
+        if (!krkrwgpu3::wg::DrawMesh(cmd, verts.data(), (uint32_t)(verts.size() / 4),
+                                     indices.data(), (uint32_t)indices.size()))
+            return false;
+        dstTex->MarkGPUChanged(clip.left, clip.top, clip.right, clip.bottom);
+        return true;
+    }
+
     void OperateTriangles(iTVPRenderMethod* method,
                           int nTriangles,
                           iTVPTexture2D* target,
@@ -1107,10 +1441,16 @@ public:
                           const tTVPPointD* pttar,
                           const tRenderTexQuadArray& textures) override
     {
-        if (nTriangles == 2 && textures.size() == 1 && textures[0].second &&
-            TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
-                               textures, false))
-            return;
+        if (textures.size() == 1 && textures[0].second && pttar)
+        {
+            if (nTriangles == 2 &&
+                TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                                   textures, false))
+                return;
+            if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
+                               nTriangles * 3, nTriangles, false, textures))
+                return;
+        }
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";
         const unsigned int methodCount = ++GPUFallbackByMethod[methodName];
@@ -1132,10 +1472,16 @@ public:
                             const tTVPPointD* pttar,
                             const tRenderTexQuadArray& textures) override
     {
-        if (nQuads == 1 && textures.size() == 1 && textures[0].second &&
-            TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
-                               textures, true))
-            return;
+        if (textures.size() == 1 && textures[0].second && pttar)
+        {
+            if (nQuads == 1 &&
+                TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                                   textures, true))
+                return;
+            if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
+                               nQuads * 4, nQuads, true, textures))
+                return;
+        }
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";
         const unsigned int methodCount = ++GPUFallbackByMethod[methodName];

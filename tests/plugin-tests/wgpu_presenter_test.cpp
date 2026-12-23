@@ -1,17 +1,20 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "RenderManager.h"
 #include "TVPCompositor.h"
 #include "TVPEvent.h"
 #include "TVPSettings.h"
+#include "TVPTimer.h"
 #include "gl/tvpgl.h"
 #include "krwg.h"
 #include "wgpu/Output.h"
@@ -755,4 +758,622 @@ TEST_CASE("wgpu resize readback failure returns null and preserves source", "[wg
     CHECK(dst->GetPoint(0, 0) == 0xffabcdef);
     dst->Release();
     src->Release();
+}
+
+TEST_CASE("wgpu affine and perspective quads render on GPU without readback",
+          "[wgpu][geometry][mesh]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(mgr != nullptr);
+    const uint32_t red = PackRGBA(255, 0, 0, 255);
+    const uint32_t blue = PackRGBA(0, 0, 255, 255);
+    auto* src = mgr->CreateTexture2D(nullptr, 0, 4, 4, TVPTextureFormat::RGBA);
+    auto* dst = mgr->CreateTexture2D(nullptr, 0, 8, 8, TVPTextureFormat::RGBA);
+    REQUIRE(src != nullptr);
+    REQUIRE(dst != nullptr);
+    FillRectOp(mgr, src, 0, 0, 4, 4, red);
+    FillRectOp(mgr, dst, 0, 0, 8, 8, blue);
+
+    tTVPPointD srcPts[6] = {{0, 0}, {4, 0}, {0, 4}, {4, 0}, {0, 4}, {4, 4}};
+    // Diamond: LT(4,0), RT(8,4), LB(0,4), RB(4,8).
+    tTVPPointD dstPts[6] = {{4, 0}, {8, 4}, {0, 4}, {8, 4}, {0, 4}, {4, 8}};
+    tRenderTexQuadArray::Element elems[1] = {{src, srcPts}};
+    tRenderTexQuadArray quads(elems, 1);
+    const tTVPRect clip(0, 0, 8, 8);
+
+    auto* copy = mgr->GetRenderMethod("Copy");
+    REQUIRE(copy != nullptr);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    mgr->OperateTriangles(copy, 2, dst, dst, clip, dstPts, quads);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK(dst->GetPoint(4, 4) == red);
+    CHECK(dst->GetPoint(0, 0) == blue);
+
+    // PerspectiveAlphaBlend_a over an opaque blue background.
+    FillRectOp(mgr, dst, 0, 0, 8, 8, blue);
+    auto* persp = mgr->GetRenderMethod("PerspectiveAlphaBlend_a");
+    REQUIRE(persp != nullptr);
+    const int opaId = persp->EnumParameterID("opacity");
+    if (opaId >= 0)
+        persp->SetParameterOpa(opaId, 255);
+    tTVPPointD dstQuad[4] = {{4, 0}, {8, 4}, {0, 4}, {4, 8}};
+    tTVPPointD srcQuad[4] = {{0, 0}, {4, 0}, {0, 4}, {4, 4}};
+    tRenderTexQuadArray::Element quadElems[1] = {{src, srcQuad}};
+    tRenderTexQuadArray quadArr(quadElems, 1);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    mgr->OperatePerspective(persp, 1, dst, nullptr, clip, dstQuad, quadArr);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK(dst->GetPoint(4, 4) == red);
+    CHECK(dst->GetPoint(0, 0) == blue);
+    dst->Release();
+    src->Release();
+}
+
+TEST_CASE("wgpu universal transition blend runs on GPU with gray rule", "[wgpu][layer]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(mgr != nullptr);
+    const uint32_t red = PackRGBA(255, 0, 0, 255);
+    const uint32_t green = PackRGBA(0, 255, 0, 255);
+    const uint32_t blue = PackRGBA(0, 0, 255, 255);
+    auto* s1 = mgr->CreateTexture2D(nullptr, 0, 8, 8, TVPTextureFormat::RGBA);
+    auto* s2 = mgr->CreateTexture2D(nullptr, 0, 8, 8, TVPTextureFormat::RGBA);
+    auto* rule = mgr->CreateTexture2D(nullptr, 0, 8, 8, TVPTextureFormat::Gray);
+    auto* dst = mgr->CreateTexture2D(nullptr, 0, 8, 8, TVPTextureFormat::RGBA);
+    REQUIRE(s1 && s2 && rule && dst);
+    FillRectOp(mgr, s1, 0, 0, 8, 8, red);
+    FillRectOp(mgr, s2, 0, 0, 8, 8, green);
+    std::vector<uint8_t> gray(64, 128);
+    rule->Update(gray.data(), TVPTextureFormat::Gray, 8, tTVPRect(0, 0, 8, 8));
+    FillRectOp(mgr, dst, 0, 0, 8, 8, blue);
+
+    auto* method = mgr->GetRenderMethod("UnivTransBlend_a");
+    REQUIRE(method != nullptr);
+    const int phaseId = method->EnumParameterID("phase");
+    const int vagueId = method->EnumParameterID("vague");
+    REQUIRE(phaseId >= 0);
+    REQUIRE(vagueId >= 0);
+    method->SetParameterInt(vagueId, 64);
+    method->SetParameterInt(phaseId, 255);
+    tRenderTexRectArray::Element elems[3] = {
+        {s1, tTVPRect(0, 0, 8, 8)},
+        {s2, tTVPRect(0, 0, 8, 8)},
+        {rule, tTVPRect(0, 0, 8, 8)},
+    };
+    tRenderTexRectArray srcs(elems, 3);
+    const tTVPRect rc(0, 0, 8, 8);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    mgr->OperateRect(method, dst, nullptr, rc, srcs);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK(dst->GetPoint(4, 4) == green);
+
+    // With phase 128, rule=128 selects source 1.
+    method->SetParameterInt(phaseId, 128);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(1);
+    mgr->OperateRect(method, dst, nullptr, rc, srcs);
+    krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
+    CHECK(dst->GetPoint(4, 4) == red);
+    dst->Release();
+    rule->Release();
+    s2->Release();
+    s1->Release();
+}
+
+TEST_CASE("wgpu universal transition modes match software across phase and vague",
+          "[wgpu][layer][modes][univ]")
+{
+    HeadlessWgpuScope scope;
+    iTVPRenderManager* swMgr = TVPGetSoftwareRenderManager();
+    iTVPRenderManager* gpuMgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(swMgr != nullptr);
+    REQUIRE(gpuMgr != nullptr);
+
+    constexpr int W = 16, H = 8;
+    std::vector<uint32_t> dstInit(W * H), src1Init(W * H), src2Init(W * H);
+    std::vector<uint8_t> ruleInit(W * H);
+    const uint8_t alphas[8] = {0, 1, 64, 128, 180, 192, 254, 255};
+    for (int y = 0; y < H; ++y)
+    {
+        for (int x = 0; x < W; ++x)
+        {
+            const int i = y * W + x;
+            dstInit[i] = PackRGBA((x * 17 + y * 29) & 255, (x * 31 + y * 13 + 70) & 255,
+                                  (x * 7 + y * 43 + 140) & 255, alphas[(x + y) & 7]);
+            src1Init[i] = PackRGBA((255 - x * 15 + y * 19) & 255, (x * 23 + 200 - y * 25) & 255,
+                                   (x * 41 + y * 11 + 33) & 255, alphas[(x * 3 + y + 2) & 7]);
+            src2Init[i] = PackRGBA((x * 11 + y * 37 + 90) & 255, (255 - x * 19 + y * 7) & 255,
+                                   (x * 29 + y * 17 + 15) & 255, alphas[(x * 5 + y + 5) & 7]);
+            ruleInit[i] = static_cast<uint8_t>((x * 13 + y * 31 + 7) & 255);
+        }
+    }
+    const tTVPRect fullRect(0, 0, W, H);
+    iTVPTexture2D* swSrc1 =
+        swMgr->CreateTexture2D(src1Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swSrc2 =
+        swMgr->CreateTexture2D(src2Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swRule =
+        swMgr->CreateTexture2D(ruleInit.data(), W, W, H, TVPTextureFormat::Gray);
+    iTVPTexture2D* gpuSrc1 =
+        gpuMgr->CreateTexture2D(src1Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuSrc2 =
+        gpuMgr->CreateTexture2D(src2Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuRule =
+        gpuMgr->CreateTexture2D(ruleInit.data(), W, W, H, TVPTextureFormat::Gray);
+
+    const char* names[] = {"UnivTransBlend", "UnivTransBlend_a", "UnivTransBlend_d"};
+    const int phases[] = {0, 64, 128, 200, 255, 320};
+    const int vagues[] = {0, 1, 32, 64, 128, 511, 512, 600};
+    for (const char* name : names)
+    {
+        iTVPRenderMethod* swMethod = swMgr->GetRenderMethod(name);
+        iTVPRenderMethod* gpuMethod = gpuMgr->GetRenderMethod(name);
+        REQUIRE(swMethod != nullptr);
+        REQUIRE(gpuMethod != nullptr);
+        const int swPhase = swMethod->EnumParameterID("phase");
+        const int swVague = swMethod->EnumParameterID("vague");
+        const int gpuPhase = gpuMethod->EnumParameterID("phase");
+        const int gpuVague = gpuMethod->EnumParameterID("vague");
+        REQUIRE(swPhase >= 0);
+        REQUIRE(swVague >= 0);
+        REQUIRE(gpuPhase >= 0);
+        REQUIRE(gpuVague >= 0);
+        for (int vague : vagues)
+        {
+            swMethod->SetParameterInt(swVague, vague);
+            gpuMethod->SetParameterInt(gpuVague, vague);
+            for (int phase : phases)
+            {
+                swMethod->SetParameterInt(swPhase, phase);
+                gpuMethod->SetParameterInt(gpuPhase, phase);
+                iTVPTexture2D* swDst =
+                    swMgr->CreateTexture2D(dstInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                iTVPTexture2D* gpuDst =
+                    gpuMgr->CreateTexture2D(dstInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                tRenderTexRectArray::Element swElems[3] = {
+                    {swSrc1, fullRect}, {swSrc2, fullRect}, {swRule, fullRect}};
+                tRenderTexRectArray::Element gpuElems[3] = {
+                    {gpuSrc1, fullRect}, {gpuSrc2, fullRect}, {gpuRule, fullRect}};
+                tRenderTexRectArray swArr(swElems, 3);
+                tRenderTexRectArray gpuArr(gpuElems, 3);
+                swMgr->OperateRect(swMethod, swDst, swDst, fullRect, swArr);
+                gpuMgr->OperateRect(gpuMethod, gpuDst, gpuDst, fullRect, gpuArr);
+                INFO("mode=" << name << " phase=" << phase << " vague=" << vague);
+                REQUIRE_FALSE(gpuDst->IsCPUResident());
+                int maxDiff = 0;
+                for (int y = 0; y < H; ++y)
+                {
+                    const auto* swRow = static_cast<const uint32_t*>(swDst->GetScanLineForRead(y));
+                    const auto* gpuRow = static_cast<const uint32_t*>(gpuDst->GetScanLineForRead(y));
+                    for (int x = 0; x < W; ++x)
+                    {
+                        for (int ch = 0; ch < 4; ++ch)
+                        {
+                            const int va = static_cast<int>((swRow[x] >> (ch * 8)) & 0xffu);
+                            const int vb = static_cast<int>((gpuRow[x] >> (ch * 8)) & 0xffu);
+                            maxDiff = std::max(maxDiff, std::abs(va - vb));
+                        }
+                    }
+                }
+                if (maxDiff > 3)
+                    std::fprintf(stderr, "UNIV DIFF mode=%s phase=%d vague=%d maxDiff=%d\n",
+                                 name, phase, vague, maxDiff);
+                CHECK(maxDiff <= 3);
+                swDst->Release();
+                gpuDst->Release();
+            }
+        }
+    }
+    swRule->Release();
+    swSrc2->Release();
+    swSrc1->Release();
+    gpuRule->Release();
+    gpuSrc2->Release();
+    gpuSrc1->Release();
+}
+
+TEST_CASE("wgpu non-axis mesh paths match software blends and honor scissor",
+          "[wgpu][geometry][mesh][modes]")
+{
+    HeadlessWgpuScope scope;
+    iTVPRenderManager* swMgr = TVPGetSoftwareRenderManager();
+    iTVPRenderManager* gpuMgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(swMgr != nullptr);
+    REQUIRE(gpuMgr != nullptr);
+
+    constexpr int TW = 16, TH = 16, SW = 8, SH = 8;
+    const uint32_t dstColor = PackRGBA(40, 80, 120, 200);
+    const uint32_t srcColor = PackRGBA(210, 130, 60, 150);
+    std::vector<uint32_t> dstInit(TW * TH, dstColor);
+    std::vector<uint32_t> srcInit(SW * SH, srcColor);
+    iTVPTexture2D* swSrc =
+        swMgr->CreateTexture2D(srcInit.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuSrc =
+        gpuMgr->CreateTexture2D(srcInit.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    REQUIRE(swSrc != nullptr);
+    REQUIRE(gpuSrc != nullptr);
+
+    const tTVPRect clip(0, 0, TW, TH);
+    const tTVPPointD dstTri[6] = {{8, 1}, {15, 8}, {1, 8}, {15, 8}, {1, 8}, {8, 15}};
+    const tTVPPointD srcTri[6] = {{0, 0}, {SW, 0}, {0, SH}, {SW, 0}, {0, SH}, {SW, SH}};
+    const tTVPPointD dstQuad[4] = {{8, 1}, {15, 8}, {1, 8}, {8, 15}};
+    const tTVPPointD srcQuad[4] = {{0, 0}, {SW, 0}, {0, SH}, {SW, SH}};
+
+    const char* names[] = {
+        "Copy", "CopyOpaqueImage", "CopyColor",
+        "AlphaBlend", "PsAlphaBlend", "AlphaBlend_d",
+        "ConstAlphaBlend", "ConstAlphaBlend_HDA", "ConstAlphaBlend_d", "ConstAlphaBlend_a",
+        "AddBlend", "AdditiveAlphaBlend", "AdditiveAlphaBlend_a",
+        "AlphaBlend_a", "PerspectiveAlphaBlend_a",
+    };
+    const int testPoints[][2] = {{8, 8}, {7, 8}, {8, 7}, {9, 8}};
+    for (const char* name : names)
+    {
+        iTVPRenderMethod* swMethod = swMgr->GetRenderMethod(name);
+        iTVPRenderMethod* gpuMethod = gpuMgr->GetRenderMethod(name);
+        INFO("method=" << name);
+        REQUIRE(swMethod != nullptr);
+        REQUIRE(gpuMethod != nullptr);
+        const int swOpaId = swMethod->EnumParameterID("opacity");
+        const int gpuOpaId = gpuMethod->EnumParameterID("opacity");
+        const int opacities[] = {255, 128, 0};
+        const int opaCount = (swOpaId >= 0 && gpuOpaId >= 0) ? 3 : 1;
+        for (int oi = 0; oi < opaCount; ++oi)
+        {
+            const int opa = opaCount == 1 ? 255 : opacities[oi];
+            if (opaCount > 1)
+            {
+                swMethod->SetParameterOpa(swOpaId, opa);
+                gpuMethod->SetParameterOpa(gpuOpaId, opa);
+            }
+            INFO("opa=" << opa);
+            for (int perspective = 0; perspective < 2; ++perspective)
+            {
+                INFO("perspective=" << perspective);
+                std::vector<uint32_t> swDstBuf = dstInit;
+                iTVPTexture2D* swDst =
+                    swMgr->CreateTexture2D(swDstBuf.data(), TW * 4, TW, TH, TVPTextureFormat::RGBA);
+                iTVPTexture2D* gpuDst =
+                    gpuMgr->CreateTexture2D(dstInit.data(), TW * 4, TW, TH, TVPTextureFormat::RGBA);
+                REQUIRE(swDst != nullptr);
+                REQUIRE(gpuDst != nullptr);
+                if (perspective)
+                {
+                    tRenderTexQuadArray::Element swElems[1] = {{swSrc, srcQuad}};
+                    tRenderTexQuadArray::Element gpuElems[1] = {{gpuSrc, srcQuad}};
+                    swMgr->OperatePerspective(swMethod, 1, swDst, swDst, clip, dstQuad,
+                                              tRenderTexQuadArray(swElems, 1));
+                    gpuMgr->OperatePerspective(gpuMethod, 1, gpuDst, gpuDst, clip, dstQuad,
+                                               tRenderTexQuadArray(gpuElems, 1));
+                }
+                else
+                {
+                    tRenderTexQuadArray::Element swElems[1] = {{swSrc, srcTri}};
+                    tRenderTexQuadArray::Element gpuElems[1] = {{gpuSrc, srcTri}};
+                    swMgr->OperateTriangles(swMethod, 2, swDst, swDst, clip, dstTri,
+                                            tRenderTexQuadArray(swElems, 1));
+                    gpuMgr->OperateTriangles(gpuMethod, 2, gpuDst, gpuDst, clip, dstTri,
+                                             tRenderTexQuadArray(gpuElems, 1));
+                }
+                REQUIRE_FALSE(gpuDst->IsCPUResident());
+                for (const auto& pt : testPoints)
+                {
+                    const int x = pt[0], y = pt[1];
+                    const uint32_t swPx =
+                        static_cast<const uint32_t*>(swDst->GetScanLineForRead(y))[x];
+                    const uint32_t gpuPx =
+                        static_cast<const uint32_t*>(gpuDst->GetScanLineForRead(y))[x];
+                    INFO("pixel=(" << x << "," << y << ") sw=0x" << std::hex << swPx
+                                   << " gpu=0x" << gpuPx << std::dec);
+                    for (int ch = 0; ch < 4; ++ch)
+                    {
+                        const int va = static_cast<int>((swPx >> (ch * 8)) & 0xffu);
+                        const int vb = static_cast<int>((gpuPx >> (ch * 8)) & 0xffu);
+                        CHECK(std::abs(va - vb) <= 3);
+                    }
+                }
+                swDst->Release();
+                gpuDst->Release();
+            }
+        }
+    }
+
+    // Non-axis-aligned Copy with a sub-rect clip must not touch pixels outside it.
+    {
+        iTVPRenderMethod* swCopy = swMgr->GetRenderMethod("Copy");
+        iTVPRenderMethod* gpuCopy = gpuMgr->GetRenderMethod("Copy");
+        REQUIRE(swCopy != nullptr);
+        REQUIRE(gpuCopy != nullptr);
+        const tTVPRect subClip(6, 6, 11, 11);
+        const tTVPPointD bigDst[6] = {{-2, 0}, {18, 2}, {-1, 18}, {18, 2}, {-1, 18}, {17, 16}};
+        const tTVPPointD bigSrc[6] = {{0, 0}, {SW, 0}, {0, SH}, {SW, 0}, {0, SH}, {SW, SH}};
+        std::vector<uint32_t> swDstBuf = dstInit;
+        iTVPTexture2D* swDst =
+            swMgr->CreateTexture2D(swDstBuf.data(), TW * 4, TW, TH, TVPTextureFormat::RGBA);
+        iTVPTexture2D* gpuDst =
+            gpuMgr->CreateTexture2D(dstInit.data(), TW * 4, TW, TH, TVPTextureFormat::RGBA);
+        tRenderTexQuadArray::Element swElems[1] = {{swSrc, bigSrc}};
+        tRenderTexQuadArray::Element gpuElems[1] = {{gpuSrc, bigSrc}};
+        swMgr->OperateTriangles(swCopy, 2, swDst, swDst, subClip, bigDst,
+                                tRenderTexQuadArray(swElems, 1));
+        gpuMgr->OperateTriangles(gpuCopy, 2, gpuDst, gpuDst, subClip, bigDst,
+                                 tRenderTexQuadArray(gpuElems, 1));
+        REQUIRE_FALSE(gpuDst->IsCPUResident());
+        auto px = [](iTVPTexture2D* tex, int x, int y) {
+            return static_cast<const uint32_t*>(tex->GetScanLineForRead(y))[x];
+        };
+        CHECK(px(gpuDst, 8, 8) == srcColor);
+        CHECK(px(gpuDst, 2, 2) == dstColor);
+        CHECK(px(gpuDst, 13, 13) == dstColor);
+        CHECK(px(gpuDst, 5, 8) == dstColor);
+        CHECK(px(gpuDst, 11, 8) == dstColor);
+        CHECK(px(swDst, 8, 8) == srcColor);
+        CHECK(px(swDst, 2, 2) == dstColor);
+        CHECK(px(swDst, 13, 13) == dstColor);
+        swDst->Release();
+        gpuDst->Release();
+    }
+
+    gpuSrc->Release();
+    swSrc->Release();
+}
+
+TEST_CASE("wgpu partial GPU draw syncs only its dirty rectangle", "[wgpu][readback][dirty]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(mgr != nullptr);
+    constexpr int W = 16, H = 16;
+    const uint32_t base = PackRGBA(10, 20, 30, 200);
+    const uint32_t red = PackRGBA(250, 5, 15, 255);
+    const uint32_t blue = PackRGBA(5, 15, 250, 255);
+    std::vector<uint32_t> init(W * H, base);
+    auto* tex = mgr->CreateTexture2D(init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    REQUIRE(tex != nullptr);
+    FillRectOp(mgr, tex, 2, 3, 4, 5, red);
+    REQUIRE(tex->GetScanLineForRead(0) != nullptr);
+    uint32_t rw = 99, rh = 99;
+    krkrwgpu3::wg::GetLastTargetReadExtentForTest(rw, rh);
+    CHECK(rw == 4);
+    CHECK(rh == 5);
+    CHECK(tex->GetPoint(3, 4) == red);
+    CHECK(tex->GetPoint(1, 1) == base);
+    CHECK(tex->GetPoint(10, 10) == base);
+
+    FillRectOp(mgr, tex, 0, 0, W, H, blue);
+    REQUIRE(tex->GetScanLineForRead(0) != nullptr);
+    krkrwgpu3::wg::GetLastTargetReadExtentForTest(rw, rh);
+    CHECK(rw == 0);
+    CHECK(rh == 0);
+    CHECK(tex->GetPoint(8, 8) == blue);
+    tex->Release();
+}
+
+namespace
+{
+struct TimerProbe
+{
+    int fires = 0;
+    void OnTimer() { ++fires; }
+};
+} // namespace
+
+TEST_CASE("TVPTimer reschedules after a long stall without unbounded catch-up", "[timer]")
+{
+    TimerProbe probe;
+    TVPTimer timer;
+    timer.SetInterval(10);
+    timer.SetOnTimerHandler(&probe, &TimerProbe::OnTimer);
+    timer.SetEnabled(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    TVPTimer::ProgressAllTimer();
+    CHECK(probe.fires == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    TVPTimer::ProgressAllTimer();
+    CHECK(probe.fires >= 1);
+    CHECK(probe.fires <= 4);
+    timer.SetEnabled(false);
+}
+
+TEST_CASE("wgpu universal transition supports RGBA rule textures on CPU and GPU",
+          "[wgpu][layer][modes][univ]")
+{
+    HeadlessWgpuScope scope;
+    iTVPRenderManager* swMgr = TVPGetSoftwareRenderManager();
+    iTVPRenderManager* gpuMgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(swMgr != nullptr);
+    REQUIRE(gpuMgr != nullptr);
+    constexpr int W = 16, H = 8;
+    std::vector<uint32_t> dstInit(W * H), src1Init(W * H), src2Init(W * H);
+    std::vector<uint32_t> ruleInit(W * H);
+    const uint8_t alphas[8] = {0, 1, 64, 128, 180, 192, 254, 255};
+    for (int y = 0; y < H; ++y)
+    {
+        for (int x = 0; x < W; ++x)
+        {
+            const int i = y * W + x;
+            dstInit[i] = PackRGBA((x * 17 + y * 29) & 255, (x * 31 + y * 13 + 70) & 255,
+                                  (x * 7 + y * 43 + 140) & 255, alphas[(x + y) & 7]);
+            src1Init[i] = PackRGBA((255 - x * 15 + y * 19) & 255, (x * 23 + 200 - y * 25) & 255,
+                                   (x * 41 + y * 11 + 33) & 255, alphas[(x * 3 + y + 2) & 7]);
+            src2Init[i] = PackRGBA((x * 11 + y * 37 + 90) & 255, (255 - x * 19 + y * 7) & 255,
+                                   (x * 29 + y * 17 + 15) & 255, alphas[(x * 5 + y + 5) & 7]);
+            const uint8_t g = static_cast<uint8_t>((x * 13 + y * 31 + 7) & 255);
+            ruleInit[i] = PackRGBA(g, g, g, 255);
+        }
+    }
+    const tTVPRect fullRect(0, 0, W, H);
+    iTVPTexture2D* swSrc1 =
+        swMgr->CreateTexture2D(src1Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swSrc2 =
+        swMgr->CreateTexture2D(src2Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swRule =
+        swMgr->CreateTexture2D(ruleInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuSrc1 =
+        gpuMgr->CreateTexture2D(src1Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuSrc2 =
+        gpuMgr->CreateTexture2D(src2Init.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuRule =
+        gpuMgr->CreateTexture2D(ruleInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+
+    const char* names[] = {"UnivTransBlend", "UnivTransBlend_a", "UnivTransBlend_d"};
+    const int phases[] = {100, 200};
+    const int vagues[] = {64, 512};
+    for (const char* name : names)
+    {
+        iTVPRenderMethod* swMethod = swMgr->GetRenderMethod(name);
+        iTVPRenderMethod* gpuMethod = gpuMgr->GetRenderMethod(name);
+        REQUIRE(swMethod != nullptr);
+        REQUIRE(gpuMethod != nullptr);
+        const int swPhase = swMethod->EnumParameterID("phase");
+        const int swVague = swMethod->EnumParameterID("vague");
+        const int gpuPhase = gpuMethod->EnumParameterID("phase");
+        const int gpuVague = gpuMethod->EnumParameterID("vague");
+        for (int vague : vagues)
+        {
+            swMethod->SetParameterInt(swVague, vague);
+            gpuMethod->SetParameterInt(gpuVague, vague);
+            for (int phase : phases)
+            {
+                swMethod->SetParameterInt(swPhase, phase);
+                gpuMethod->SetParameterInt(gpuPhase, phase);
+                std::vector<uint32_t> swDstBuf = dstInit;
+                iTVPTexture2D* swDst =
+                    swMgr->CreateTexture2D(swDstBuf.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                iTVPTexture2D* gpuDst =
+                    gpuMgr->CreateTexture2D(dstInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                tRenderTexRectArray::Element swElems[3] = {
+                    {swSrc1, fullRect}, {swSrc2, fullRect}, {swRule, fullRect}};
+                tRenderTexRectArray::Element gpuElems[3] = {
+                    {gpuSrc1, fullRect}, {gpuSrc2, fullRect}, {gpuRule, fullRect}};
+                swMgr->OperateRect(swMethod, swDst, swDst, fullRect, tRenderTexRectArray(swElems, 3));
+                gpuMgr->OperateRect(gpuMethod, gpuDst, gpuDst, fullRect, tRenderTexRectArray(gpuElems, 3));
+                INFO("mode=" << name << " phase=" << phase << " vague=" << vague);
+                REQUIRE_FALSE(gpuDst->IsCPUResident());
+                int maxDiff = 0;
+                for (int y = 0; y < H; ++y)
+                {
+                    const auto* swRow = static_cast<const uint32_t*>(swDst->GetScanLineForRead(y));
+                    const auto* gpuRow = static_cast<const uint32_t*>(gpuDst->GetScanLineForRead(y));
+                    for (int x = 0; x < W; ++x)
+                    {
+                        for (int ch = 0; ch < 4; ++ch)
+                        {
+                            const int va = static_cast<int>((swRow[x] >> (ch * 8)) & 0xffu);
+                            const int vb = static_cast<int>((gpuRow[x] >> (ch * 8)) & 0xffu);
+                            maxDiff = std::max(maxDiff, std::abs(va - vb));
+                        }
+                    }
+                }
+                CHECK(maxDiff <= 3);
+                swDst->Release();
+                gpuDst->Release();
+            }
+        }
+    }
+    gpuRule->Release();
+    gpuSrc2->Release();
+    gpuSrc1->Release();
+    swRule->Release();
+    swSrc2->Release();
+    swSrc1->Release();
+}
+
+TEST_CASE("wgpu universal transition supports distinct source2 and rule rects",
+          "[wgpu][layer][modes][univ]")
+{
+    HeadlessWgpuScope scope;
+    iTVPRenderManager* swMgr = TVPGetSoftwareRenderManager();
+    iTVPRenderManager* gpuMgr = TVPGetRenderManager(TJS_N("wgpu"));
+    REQUIRE(swMgr != nullptr);
+    REQUIRE(gpuMgr != nullptr);
+    constexpr int W = 16, H = 8;
+    constexpr int SW = 24, SH = 16;
+    std::vector<uint32_t> dstInit(W * H);
+    std::vector<uint32_t> src1Init(SW * SH), src2Init(SW * SH);
+    std::vector<uint8_t> ruleInit(SW * SH);
+    const uint8_t alphas[8] = {0, 1, 64, 128, 180, 192, 254, 255};
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            dstInit[y * W + x] = PackRGBA((x * 17 + y * 29) & 255, (x * 31 + y * 13 + 70) & 255,
+                                          (x * 7 + y * 43 + 140) & 255, alphas[(x + y) & 7]);
+    for (int y = 0; y < SH; ++y)
+    {
+        for (int x = 0; x < SW; ++x)
+        {
+            const int i = y * SW + x;
+            src1Init[i] = PackRGBA((x * 13 + y * 17) & 255, (x * 29 + y * 7 + 30) & 255,
+                                   (x * 11 + y * 37 + 90) & 255, alphas[(x * 3 + y + 1) & 7]);
+            src2Init[i] = PackRGBA((255 - x * 17 + y * 11) & 255, (x * 19 + y * 23 + 50) & 255,
+                                   (x * 31 + y * 5 + 20) & 255, alphas[(x * 5 + y + 3) & 7]);
+            ruleInit[i] = static_cast<uint8_t>((x * 13 + y * 31 + 7) & 255);
+        }
+    }
+    const tTVPRect dstRect(0, 0, W, H);
+    const tTVPRect src1Rect(2, 1, 2 + W, 1 + H);
+    const tTVPRect src2Rect(5, 4, 5 + W, 4 + H);
+    const tTVPRect ruleRect(3, 2, 3 + W, 2 + H);
+    iTVPTexture2D* swSrc1 = swMgr->CreateTexture2D(src1Init.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swSrc2 = swMgr->CreateTexture2D(src2Init.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    iTVPTexture2D* swRule = swMgr->CreateTexture2D(ruleInit.data(), SW, SW, SH, TVPTextureFormat::Gray);
+    iTVPTexture2D* gpuSrc1 = gpuMgr->CreateTexture2D(src1Init.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuSrc2 = gpuMgr->CreateTexture2D(src2Init.data(), SW * 4, SW, SH, TVPTextureFormat::RGBA);
+    iTVPTexture2D* gpuRule = gpuMgr->CreateTexture2D(ruleInit.data(), SW, SW, SH, TVPTextureFormat::Gray);
+    const char* names[] = {"UnivTransBlend", "UnivTransBlend_a", "UnivTransBlend_d"};
+    const int phases[] = {180, 220};
+    const int vagues[] = {64, 512};
+    for (const char* name : names)
+    {
+        iTVPRenderMethod* swMethod = swMgr->GetRenderMethod(name);
+        iTVPRenderMethod* gpuMethod = gpuMgr->GetRenderMethod(name);
+        REQUIRE(swMethod != nullptr);
+        REQUIRE(gpuMethod != nullptr);
+        const int swPhase = swMethod->EnumParameterID("phase");
+        const int swVague = swMethod->EnumParameterID("vague");
+        const int gpuPhase = gpuMethod->EnumParameterID("phase");
+        const int gpuVague = gpuMethod->EnumParameterID("vague");
+        for (int vague : vagues)
+        {
+            swMethod->SetParameterInt(swVague, vague);
+            gpuMethod->SetParameterInt(gpuVague, vague);
+            for (int phase : phases)
+            {
+                swMethod->SetParameterInt(swPhase, phase);
+                gpuMethod->SetParameterInt(gpuPhase, phase);
+                std::vector<uint32_t> swDstBuf = dstInit;
+                iTVPTexture2D* swDst = swMgr->CreateTexture2D(swDstBuf.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                iTVPTexture2D* gpuDst = gpuMgr->CreateTexture2D(dstInit.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+                tRenderTexRectArray::Element swElems[3] = {
+                    {swSrc1, src1Rect}, {swSrc2, src2Rect}, {swRule, ruleRect}};
+                tRenderTexRectArray::Element gpuElems[3] = {
+                    {gpuSrc1, src1Rect}, {gpuSrc2, src2Rect}, {gpuRule, ruleRect}};
+                swMgr->OperateRect(swMethod, swDst, swDst, dstRect, tRenderTexRectArray(swElems, 3));
+                gpuMgr->OperateRect(gpuMethod, gpuDst, gpuDst, dstRect, tRenderTexRectArray(gpuElems, 3));
+                INFO("mode=" << name << " phase=" << phase << " vague=" << vague);
+                REQUIRE_FALSE(gpuDst->IsCPUResident());
+                int maxDiff = 0;
+                for (int y = 0; y < H; ++y)
+                {
+                    const auto* swRow = static_cast<const uint32_t*>(swDst->GetScanLineForRead(y));
+                    const auto* gpuRow = static_cast<const uint32_t*>(gpuDst->GetScanLineForRead(y));
+                    for (int x = 0; x < W; ++x)
+                        for (int ch = 0; ch < 4; ++ch)
+                        {
+                            const int va = static_cast<int>((swRow[x] >> (ch * 8)) & 0xffu);
+                            const int vb = static_cast<int>((gpuRow[x] >> (ch * 8)) & 0xffu);
+                            maxDiff = std::max(maxDiff, std::abs(va - vb));
+                        }
+                }
+                if (maxDiff > 3)
+                    std::fprintf(stderr, "UNIV RECT DIFF mode=%s phase=%d vague=%d maxDiff=%d\n",
+                                 name, phase, vague, maxDiff);
+                CHECK(maxDiff <= 3);
+                swDst->Release();
+                gpuDst->Release();
+            }
+        }
+    }
+    gpuRule->Release(); gpuSrc2->Release(); gpuSrc1->Release();
+    swRule->Release(); swSrc2->Release(); swSrc1->Release();
 }

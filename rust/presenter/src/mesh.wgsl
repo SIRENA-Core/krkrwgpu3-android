@@ -81,7 +81,16 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         color = vec4f(u.uniform_color.rgb, u.uniform_color.a * color.a);
     }
     color = color * u.modulation;
+    if ((u.flags & 8u) != 0u) {
+        color.a = 1.0;
+    }
+    if ((u.flags & 16u) != 0u) {
+        color = vec4f(color.rgb * u.opacity, color.a);
+    }
     color.a = color.a * u.opacity;
+    if ((u.flags & 32u) != 0u) {
+        color.a = 1.0;
+    }
     if ((u.flags & 4u) != 0u) {
         color = vec4f(color.rgb * color.a, color.a);
     }
@@ -104,6 +113,18 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     } else if (u.layer_code == 203u) {
         // PsScreenBlend_color: s.rgb *= s.a;
         color = vec4f(color.rgb * color.a, color.a);
+    }
+    if (u.layer_code == 204u || u.layer_code == 205u) {
+        // AlphaBlend_d / ConstAlphaBlend_d: straight-alpha over on dst snapshot.
+        let d = textureLoad(mask_texture, vec2i(in.position.xy), 0);
+        let sa = color.a;
+        let oa = sa + d.a * (1.0 - sa);
+        let rgb = select(
+            color.rgb,
+            (color.rgb * sa + d.rgb * d.a * (1.0 - sa)) / oa,
+            oa > 0.0,
+        );
+        return vec4f(rgb, oa);
     }
     return color;
 }

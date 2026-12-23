@@ -27,7 +27,7 @@ const MAX_RETAINED_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const READBACK_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 const READBACK_MAP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 const UNIFORM_SIZE: u64 = 64;
-const LAYER_OP_UNIFORM_SIZE: u64 = 112;
+const LAYER_OP_UNIFORM_SIZE: u64 = 128;
 const UNIFORM_STRIDE: u64 = 256;
 const READBACK_ALIGN: u32 = 256;
 
@@ -46,6 +46,18 @@ enum MeshBlend {
     MotionPsSub,
     MotionPsMul,
     MotionPsScreen,
+    Replace,
+    ReplaceColor,
+    ConstAlphaHda,
+    ConstAlpha,
+    Add,
+    PremulAll,
+    AdditiveAlphaHda,
+    ReplaceOpaque,
+    ConstAlphaA,
+    AdditiveAlphaA,
+    AlphaBlendD,
+    ConstAlphaBlendD,
 }
 
 impl MeshBlend {
@@ -66,11 +78,39 @@ impl MeshBlend {
             43 => Some(Self::MotionPsSub),
             44 => Some(Self::MotionPsMul),
             45 => Some(Self::MotionPsScreen),
+            50 => Some(Self::Replace),
+            51 => Some(Self::ReplaceColor),
+            52 => Some(Self::ConstAlphaHda),
+            53 => Some(Self::ConstAlpha),
+            54 => Some(Self::Add),
+            55 => Some(Self::PremulAll),
+            56 => Some(Self::AdditiveAlphaHda),
+            57 => Some(Self::ReplaceOpaque),
+            58 => Some(Self::ConstAlphaA),
+            59 => Some(Self::AdditiveAlphaA),
+            61 => Some(Self::AlphaBlendD),
+            62 => Some(Self::ConstAlphaBlendD),
             _ => None,
         }
     }
     fn premultiplies(self) -> bool {
         matches!(self, Self::PmaNormal | Self::PmaAdd | Self::PmaMul)
+    }
+    fn constant_alpha(self) -> bool {
+        matches!(
+            self,
+            Self::ConstAlphaHda
+                | Self::ConstAlpha
+                | Self::Add
+                | Self::ConstAlphaA
+                | Self::ConstAlphaBlendD
+        )
+    }
+    fn scale_rgb_by_opacity(self) -> bool {
+        matches!(self, Self::AdditiveAlphaHda | Self::AdditiveAlphaA)
+    }
+    fn force_opaque(self) -> bool {
+        matches!(self, Self::ReplaceOpaque)
     }
     fn blend_state(self) -> BlendState {
         let add = |src, dst| BlendComponent {
@@ -79,10 +119,10 @@ impl MeshBlend {
             operation: BlendOperation::Add,
         };
         let (color, alpha) = match self {
-            Self::Layer | Self::MotionPsAdd | Self::MotionPsSub => {
+            Self::Layer | Self::MotionPsAdd | Self::MotionPsSub | Self::Replace | Self::ReplaceColor => {
                 return BlendState::REPLACE
             }
-            Self::Alpha => (
+            Self::Alpha | Self::ConstAlphaHda => (
                 add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
                 BlendComponent {
                     src_factor: BlendFactor::One,
@@ -90,6 +130,25 @@ impl MeshBlend {
                     operation: BlendOperation::Max,
                 },
             ),
+            Self::ConstAlpha => (
+                add(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::Zero, BlendFactor::Zero),
+            ),
+            Self::Add => (
+                add(BlendFactor::SrcAlpha, BlendFactor::One),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            Self::PremulAll | Self::ConstAlphaA | Self::AdditiveAlphaA => (
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+            ),
+            Self::AdditiveAlphaHda => (
+                add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
+                add(BlendFactor::Zero, BlendFactor::One),
+            ),
+            Self::ReplaceOpaque | Self::AlphaBlendD | Self::ConstAlphaBlendD => {
+                return BlendState::REPLACE
+            }
             Self::MulOld => (
                 add(BlendFactor::Dst, BlendFactor::One),
                 add(BlendFactor::Zero, BlendFactor::One),
@@ -133,6 +192,15 @@ impl MeshBlend {
             ),
         };
         BlendState { color, alpha }
+    }
+    fn write_mask(self) -> ColorWrites {
+        match self {
+            Self::ReplaceColor
+            | Self::ConstAlphaHda
+            | Self::Add
+            | Self::AdditiveAlphaHda => ColorWrites::COLOR,
+            _ => ColorWrites::ALL,
+        }
     }
 }
 
@@ -241,31 +309,32 @@ impl LayerOpBlend {
 }
 
 /// (blend, needs_dst_snapshot, needs_src, needs_src2)
-fn classify_layer_op(mode: u32) -> Option<(LayerOpBlend, bool, bool, bool)> {
+fn classify_layer_op(mode: u32) -> Option<(LayerOpBlend, bool, bool, bool, bool)> {
     use LayerOpBlend::*;
     Some(match mode {
-        0 | 1 => (ReplaceAll, false, true, false),        // Copy, CopyOpaqueImage
-        2 => (ReplaceColor, false, true, false),          // CopyColor
-        3 => (ReplaceAlpha, false, true, false),          // CopyMask
-        4 => (ReplaceAll, false, false, false),           // FillARGB
-        5 => (ReplaceColor, false, false, false),         // FillColor
-        6 => (ReplaceAlpha, false, false, false),         // FillMask
-        7 => (RemoveOpacity, false, false, false),        // RemoveConstOpacity
-        8 => (AlphaColor, false, true, false),            // AlphaBlend / PsAlphaBlend
-        9 => (PremulColor, false, true, false),           // AdditiveAlphaBlend (HDA)
-        10 => (AlphaColor, false, false, false),          // ConstColorAlphaBlend
-        11 => (AlphaColor, false, true, false),           // ConstAlphaBlend_HDA
-        12 | 28 | 29 => (ReplaceAll, false, true, true),  // ConstAlphaBlend_SD / _a / _d
-        13 => (AddColor, false, true, false),             // AddBlend
-        14 => (ReplaceAll, true, true, false),            // PsAddBlend (saturate before opacity)
-        15 => (PremulAll, false, false, false),           // ConstColorAlphaBlend_a
-        16 => (AlphaZeroA, false, true, false),           // ConstAlphaBlend (non-HDA)
-        17..=19 => (PremulAll, false, true, false),       // AlphaBlend_a, AdditiveAlphaBlend_a, ConstAlphaBlend_a
-        20 | 21 => (ReplaceAll, true, true, false),       // AlphaBlend_d, ConstAlphaBlend_d
-        22 => (ReplaceAll, true, false, false),           // ConstColorAlphaBlend_d
-        23..=27 | 30..=39 | 44 => (ReplaceAll, true, true, false), // Sub, Dodge, Darken, Lighten, Ps*
-        40 | 41 => (MulColor, false, true, false),        // MulBlend / PsMulBlend
-        42 | 43 => (ScreenColor, false, true, false),     // ScreenBlend / PsScreenBlend
+        0 | 1 => (ReplaceAll, false, true, false, false), // Copy, CopyOpaqueImage
+        2 => (ReplaceColor, false, true, false, false),   // CopyColor
+        3 => (ReplaceAlpha, false, true, false, false),   // CopyMask
+        4 => (ReplaceAll, false, false, false, false),    // FillARGB
+        5 => (ReplaceColor, false, false, false, false),  // FillColor
+        6 => (ReplaceAlpha, false, false, false, false),  // FillMask
+        7 => (RemoveOpacity, false, false, false, false), // RemoveConstOpacity
+        8 => (AlphaColor, false, true, false, false),     // AlphaBlend / PsAlphaBlend
+        9 => (PremulColor, false, true, false, false),    // AdditiveAlphaBlend (HDA)
+        10 => (AlphaColor, false, false, false, false),   // ConstColorAlphaBlend
+        11 => (AlphaColor, false, true, false, false),    // ConstAlphaBlend_HDA
+        12 | 28 | 29 => (ReplaceAll, false, true, true, false), // ConstAlphaBlend_SD / _a / _d
+        13 => (AddColor, false, true, false, false),      // AddBlend
+        14 => (ReplaceAll, true, true, false, false),     // PsAddBlend
+        15 => (PremulAll, false, false, false, false),    // ConstColorAlphaBlend_a
+        16 => (AlphaZeroA, false, true, false, false),    // ConstAlphaBlend (non-HDA)
+        17..=19 => (PremulAll, false, true, false, false), // AlphaBlend_a, AdditiveAlphaBlend_a, ConstAlphaBlend_a
+        20 | 21 => (ReplaceAll, true, true, false, false), // AlphaBlend_d, ConstAlphaBlend_d
+        22 => (ReplaceAll, true, false, false, false),    // ConstColorAlphaBlend_d
+        23..=27 | 30..=39 | 44 => (ReplaceAll, true, true, false, false), // Sub, Dodge, Darken, Lighten, Ps*
+        40 | 41 => (MulColor, false, true, false, false), // MulBlend / PsMulBlend
+        42 | 43 => (ScreenColor, false, true, false, false), // ScreenBlend / PsScreenBlend
+        45..=47 => (ReplaceAll, false, true, true, true), // UnivTransBlend / _a / _d
         _ => return None,
     })
 }
@@ -278,10 +347,15 @@ pub struct LayerOp {
     pub src2: u64,
     pub dst_rect: [u32; 4],
     pub src_rect: [u32; 4],
+    pub src2_rect: [u32; 4],
     pub mode: u32,
     pub flags: u32,
     pub opacity: f32,
     pub fill_color: [f32; 4],
+    pub src3: u64,
+    pub src3_rect: [u32; 4],
+    pub param0: i32,
+    pub param1: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -302,8 +376,15 @@ struct LayerOpCmd {
     src_h: u32,
     src2_w: u32,
     src2_h: u32,
+    src3: u64,
+    src3_w: u32,
+    src3_h: u32,
+    src3_rect: [u32; 4],
+    param0: i32,
+    param1: i32,
     dst_rect: [u32; 4],
     src_rect: [u32; 4],
+    src2_rect: [u32; 4],
     mode: u32,
     flags: u32,
     opacity: f32,
@@ -334,6 +415,7 @@ struct DrawCmd {
     vertex_offset: u32,
     index_offset: u32,
     index_count: u32,
+    scissor: Option<[u32; 4]>,
 }
 
 #[derive(Default)]
@@ -371,6 +453,8 @@ pub struct MeshDraw<'a> {
     pub uniform_color: [f32; 4],
     pub vertices: &'a [f32],
     pub indices: &'a [u16],
+    /// Optional target-pixel scissor rectangle (x, y, width, height).
+    pub scissor: Option<[u32; 4]>,
 }
 
 pub struct Renderer {
@@ -401,13 +485,13 @@ pub struct Renderer {
     layer_op_uniform_buf: Option<Buffer>,
     readback_buf: Option<(Buffer, u64)>,
     bind_cache: HashMap<(u64, u64), BindGroup>,
-    layer_op_bind_cache: HashMap<(u64, u64, bool), BindGroup>,
+    layer_op_bind_cache: HashMap<(u64, u64, bool, u64), BindGroup>,
 }
 
 impl DrawCmd {
     fn needs_snapshot(&self) -> bool {
         // Layer modes that read the previous destination plus motion PsAdd/PsSub.
-        matches!(self.layer_code, 101..=106 | 108 | 110 | 200 | 201)
+        matches!(self.layer_code, 101..=106 | 108 | 110 | 200 | 201 | 204 | 205)
     }
 
     fn stencil_key(&self) -> Option<StencilKey> {
@@ -552,6 +636,16 @@ impl Renderer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: true,
                         min_binding_size: NonZeroU64::new(LAYER_OP_UNIFORM_SIZE),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -722,7 +816,7 @@ impl Renderer {
                 targets: &[Some(ColorTargetState {
                     format: TextureFormat::Rgba8Unorm,
                     blend: Some(blend.blend_state()),
-                    write_mask: ColorWrites::ALL,
+                    write_mask: blend.write_mask(),
                 })],
             }),
             multiview_mask: None,
@@ -867,7 +961,7 @@ impl Renderer {
         self.bind_cache
             .retain(|(texture, mask), _| *texture != id && *mask != id);
         self.layer_op_bind_cache
-            .retain(|(src, src2, _), _| *src != id && *src2 != id);
+            .retain(|(src, src2, _, src3), _| *src != id && *src2 != id && *src3 != id);
     }
 
     fn snapshot_bytes(image: &Option<Image>) -> u64 {
@@ -1194,8 +1288,15 @@ impl Renderer {
         if blend == MeshBlend::Layer && (draw.flags & 3 != 0 || draw.mask != 0) {
             return false;
         }
-        if matches!(blend, MeshBlend::MotionPsAdd | MeshBlend::MotionPsSub) && draw.mask != 0 {
-            // PsAdd/PsSub sample the destination snapshot through the mask binding;
+        if matches!(
+            blend,
+            MeshBlend::MotionPsAdd
+                | MeshBlend::MotionPsSub
+                | MeshBlend::AlphaBlendD
+                | MeshBlend::ConstAlphaBlendD
+        ) && draw.mask != 0
+        {
+            // These modes sample the destination snapshot through the mask binding;
             // combining them with an alpha mask is not supported and must fail loudly.
             return false;
         }
@@ -1223,9 +1324,11 @@ impl Renderer {
             MeshBlend::MotionPsSub => 201,
             MeshBlend::MotionPsMul => 202,
             MeshBlend::MotionPsScreen => 203,
+            MeshBlend::AlphaBlendD => 204,
+            MeshBlend::ConstAlphaBlendD => 205,
             _ => 0,
         };
-        let needs_snap = matches!(layer_code, 101..=106 | 108 | 110 | 200 | 201);
+        let needs_snap = matches!(layer_code, 101..=106 | 108 | 110 | 200 | 201 | 204 | 205);
         if self.frame.draws.len() >= MAX_DRAWS
             || self.frame.cmds.len() >= MAX_COMMANDS
             || self.frame.vertices.len() + draw.vertices.len() > MAX_FRAME_VERTICES
@@ -1248,6 +1351,15 @@ impl Renderer {
         if draw.mask != 0 && (draw.mask == draw.target || !self.resources.contains_key(&draw.mask))
         {
             return false;
+        }
+        if let Some([sx, sy, sw, sh]) = draw.scissor {
+            if sw == 0
+                || sh == 0
+                || sx.checked_add(sw).is_none_or(|v| v > target.width)
+                || sy.checked_add(sh).is_none_or(|v| v > target.height)
+            {
+                return false;
+            }
         }
         let target_w = target.width as f32;
         let target_h = target.height as f32;
@@ -1289,6 +1401,7 @@ impl Renderer {
             vertex_offset,
             index_offset,
             index_count: draw.indices.len() as u32,
+            scissor: draw.scissor,
         });
         self.frame.cmds.push(FrameCmd::Draw(slot));
         true
@@ -1353,7 +1466,7 @@ impl Renderer {
         {
             return false;
         }
-        let Some((blend, needs_dst_snapshot, needs_src, needs_src2)) =
+        let Some((blend, needs_dst_snapshot, needs_src, needs_src2, needs_src3)) =
             classify_layer_op(op.mode)
         else {
             return false;
@@ -1397,8 +1510,29 @@ impl Renderer {
             };
             src2_w = src2_res.width;
             src2_h = src2_res.height;
-            if op.src_rect[0].checked_add(op.src_rect[2]).is_none_or(|v| v > src2_w)
-                || op.src_rect[1].checked_add(op.src_rect[3]).is_none_or(|v| v > src2_h)
+            if op.src2_rect[2] != op.src_rect[2]
+                || op.src2_rect[3] != op.src_rect[3]
+                || op.src2_rect[0].checked_add(op.src2_rect[2]).is_none_or(|v| v > src2_w)
+                || op.src2_rect[1].checked_add(op.src2_rect[3]).is_none_or(|v| v > src2_h)
+            {
+                return false;
+            }
+        }
+        let mut src3_w = src_w;
+        let mut src3_h = src_h;
+        if needs_src3 {
+            let Some(src3_res) = self.resources.get(&op.src3) else {
+                return false;
+            };
+            src3_w = src3_res.width;
+            src3_h = src3_res.height;
+            if op.src3_rect[2] == 0
+                || op.src3_rect[3] == 0
+                || op.src3_rect[0].checked_add(op.src3_rect[2]).is_none_or(|v| v > src3_w)
+                || op.src3_rect[1].checked_add(op.src3_rect[3]).is_none_or(|v| v > src3_h)
+                || op.src3 == op.dst
+                || op.src3 == op.src
+                || op.src3 == op.src2
             {
                 return false;
             }
@@ -1433,6 +1567,9 @@ impl Renderer {
         if needs_src2 {
             self.frame.referenced.insert(op.src2);
         }
+        if needs_src3 {
+            self.frame.referenced.insert(op.src3);
+        }
         self.frame.copy_ops += copy_increment;
         self.frame.layer_ops.push(LayerOpCmd {
             dst: op.dst,
@@ -1444,8 +1581,15 @@ impl Renderer {
             src_h,
             src2_w,
             src2_h,
+            src3: if needs_src3 { op.src3 } else { 0 },
+            src3_w,
+            src3_h,
+            src3_rect: op.src3_rect,
+            param0: op.param0,
+            param1: op.param1,
             dst_rect: op.dst_rect,
             src_rect: op.src_rect,
+            src2_rect: op.src2_rect,
             mode: op.mode,
             flags: op.flags,
             opacity: op.opacity,
@@ -1484,8 +1628,8 @@ impl Renderer {
             (0.0f32, 0.0f32, snap_w as f32, snap_h as f32)
         } else {
             (
-                op.src_rect[0] as f32,
-                op.src_rect[1] as f32,
+                op.src2_rect[0] as f32,
+                op.src2_rect[1] as f32,
                 op.src2_w.max(1) as f32,
                 op.src2_h.max(1) as f32,
             )
@@ -1509,7 +1653,14 @@ impl Renderer {
         out[84..88].copy_from_slice(&s2y.to_le_bytes());
         out[88..92].copy_from_slice(&tex2_w.to_le_bytes());
         out[92..96].copy_from_slice(&tex2_h.to_le_bytes());
-        out[96..112].fill(0);
+        out[96..100].copy_from_slice(&(op.src3_rect[0] as f32).to_le_bytes());
+        out[100..104].copy_from_slice(&(op.src3_rect[1] as f32).to_le_bytes());
+        out[104..108].copy_from_slice(&(op.src3_rect[2] as f32).to_le_bytes());
+        out[108..112].copy_from_slice(&(op.src3_rect[3] as f32).to_le_bytes());
+        out[112..116].copy_from_slice(&(op.src3_w.max(1) as f32).to_le_bytes());
+        out[116..120].copy_from_slice(&(op.src3_h.max(1) as f32).to_le_bytes());
+        out[120..124].copy_from_slice(&(op.param0 as f32).to_le_bytes());
+        out[124..128].copy_from_slice(&(op.param1 as f32).to_le_bytes());
     }
 
     fn uniform_buffer(&mut self, needed: u64) -> Buffer {
@@ -1540,6 +1691,15 @@ impl Renderer {
         }
         if draw.blend.premultiplies() {
             flags |= 4;
+        }
+        if draw.blend.constant_alpha() {
+            flags |= 8;
+        }
+        if draw.blend.scale_rgb_by_opacity() {
+            flags |= 16;
+        }
+        if draw.blend.force_opaque() {
+            flags |= 32;
         }
         out[0..4].copy_from_slice(&draw.target_w.to_le_bytes());
         out[4..8].copy_from_slice(&draw.target_h.to_le_bytes());
@@ -1786,7 +1946,8 @@ impl Renderer {
                 layer_op_pipelines.push(self.layer_op_pipeline(op.blend));
                 let src_key = if op.self_alias_src { u64::MAX } else { op.src };
                 let src2_key = if op.self_alias_src2 { u64::MAX } else { op.src2 };
-                let key = (src_key, src2_key, op.needs_dst_snapshot);
+                let src3_key = op.src3;
+                let key = (src_key, src2_key, op.needs_dst_snapshot, src3_key);
                 if !self.layer_op_bind_cache.contains_key(&key) {
                     let src_view = if op.self_alias_src {
                         self.layer_op_src_snapshot.as_ref().unwrap().view.clone()
@@ -1812,6 +1973,15 @@ impl Renderer {
                     };
                     let dst_view = if op.needs_dst_snapshot {
                         self.layer_op_dst_snapshot.as_ref().unwrap().view.clone()
+                    } else {
+                        self.dummy_mask.view.clone()
+                    };
+                    let rule_view = if op.src3 != 0 {
+                        self.get_frame_resource(op.src3)
+                            .ok_or("missing layer op rule")?
+                            .image
+                            .view
+                            .clone()
                     } else {
                         self.dummy_mask.view.clone()
                     };
@@ -1842,6 +2012,10 @@ impl Renderer {
                                     offset: 0,
                                     size: NonZeroU64::new(LAYER_OP_UNIFORM_SIZE),
                                 }),
+                            },
+                            BindGroupEntry {
+                                binding: 5,
+                                resource: BindingResource::TextureView(&rule_view),
                             },
                         ],
                     });
@@ -1991,11 +2165,28 @@ impl Renderer {
                     let ib = index_buf.as_ref().ok_or("missing index buffer")?;
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), IndexFormat::Uint16);
+                    let target_dims = self
+                        .get_frame_resource(target)
+                        .ok_or("missing target")?
+                        .image
+                        .texture
+                        .size();
+                    let mut active_scissor: Option<[u32; 4]> = None;
                     for k in i..end {
                         let FrameCmd::Draw(draw_index) = frame.cmds[k] else {
                             continue;
                         };
                         let draw = &frame.draws[draw_index];
+                        if draw.scissor != active_scissor {
+                            let [sx, sy, sw, sh] = draw.scissor.unwrap_or([
+                                0,
+                                0,
+                                target_dims.width,
+                                target_dims.height,
+                            ]);
+                            pass.set_scissor_rect(sx, sy, sw, sh);
+                            active_scissor = draw.scissor;
+                        }
                         if draw.stencil_mode != 0 {
                             pass.set_stencil_reference(draw.stencil_ref);
                         }
@@ -2114,11 +2305,24 @@ impl Renderer {
     }
 
     pub fn read_target(&mut self, id: u64, dst: &mut [u8], pitch: u32) -> bool {
-        self.read_target_impl(id, dst, pitch, true)
+        self.read_target_impl(id, 0, 0, 0, 0, dst, pitch, true)
     }
 
     pub fn read_target_top_down(&mut self, id: u64, dst: &mut [u8], pitch: u32) -> bool {
-        self.read_target_impl(id, dst, pitch, false)
+        self.read_target_impl(id, 0, 0, 0, 0, dst, pitch, false)
+    }
+
+    pub fn read_target_rect_top_down(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+        pitch: u32,
+    ) -> bool {
+        self.read_target_impl(id, x, y, width, height, dst, pitch, false)
     }
 
     pub fn read_target_pixel(&mut self, id: u64, x: u32, y: u32) -> Option<u32> {
@@ -2209,15 +2413,79 @@ impl Renderer {
         pixel
     }
 
-    fn read_target_impl(&mut self, id: u64, dst: &mut [u8], pitch: u32, flip_y: bool) -> bool {
+    pub fn copy_target_to_texture(&mut self, target_id: u64, texture_id: u64) -> bool {
+        let Some(target_res) = self.resources.get(&target_id) else {
+            return false;
+        };
+        if !target_res.target {
+            return false;
+        }
+        let width = target_res.width;
+        let height = target_res.height;
+        let target_image = target_res.image.texture.clone();
+        let Some(texture_res) = self.resources.get(&texture_id) else {
+            return false;
+        };
+        if texture_res.target || texture_res.width != width || texture_res.height != height {
+            return false;
+        }
+        let texture_image = texture_res.image.texture.clone();
+        let frame = std::mem::take(&mut self.frame);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.record_frame(&mut encoder, frame).is_err() {
+            self.release_retired();
+            self.trim_large_snapshots();
+            return false;
+        }
+        // GPU layer targets and window textures share the same top-down row
+        // order, so a single full-texture copy preserves orientation.
+        encoder.copy_texture_to_texture(
+            target_image.as_image_copy(),
+            texture_image.as_image_copy(),
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submitted = self.queue.submit([encoder.finish()]);
+        self.release_retired();
+        self.trim_large_snapshots();
+        submitted.is_some()
+    }
+
+    fn read_target_impl(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+        pitch: u32,
+        flip_y: bool,
+    ) -> bool {
         let Some(res) = self.resources.get(&id) else {
             return false;
         };
-        if !res.target || pitch / 4 < res.width {
+        if !res.target {
             return false;
         }
-        let width = res.width;
-        let height = res.height;
+        let full_width = res.width;
+        let full_height = res.height;
+        let (width, height) = if width == 0 && height == 0 {
+            (full_width, full_height)
+        } else {
+            (width, height)
+        };
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none_or(|v| v > full_width)
+            || y.checked_add(height).is_none_or(|v| v > full_height)
+            || pitch / 4 < width
+        {
+            return false;
+        }
         let Some(required) = (height as usize - 1)
             .checked_mul(pitch as usize)
             .and_then(|v| v.checked_add(width as usize * 4))
@@ -2259,7 +2527,10 @@ impl Renderer {
             return false;
         }
         encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
+            TexelCopyTextureInfo {
+                origin: Origin3d { x, y, z: 0 },
+                ..texture.as_image_copy()
+            },
             TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: TexelCopyBufferLayout {
@@ -2301,14 +2572,14 @@ impl Renderer {
         let mut ok = false;
         if mapped_ok {
             if let Ok(mapped) = slice.get_mapped_range() {
-                for y in 0..height as usize {
+                for row in 0..height as usize {
                     let src_row = if flip_y {
-                        height as usize - 1 - y
+                        height as usize - 1 - row
                     } else {
-                        y
+                        row
                     };
                     let src = src_row * aligned as usize;
-                    let dst_offset = y * pitch as usize;
+                    let dst_offset = row * pitch as usize;
                     dst[dst_offset..dst_offset + width as usize * 4]
                         .copy_from_slice(&mapped[src..src + width as usize * 4]);
                 }

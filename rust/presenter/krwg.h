@@ -62,6 +62,11 @@ bool krwg_target_read(struct KrPresenter* presenter, uint64_t target, uint8_t* d
 // krwg_target_upload_rect). Flushes queued frame commands.
 bool krwg_target_read_top_down(struct KrPresenter* presenter, uint64_t target, uint8_t* dst,
                                size_t length, uint32_t pitch);
+// Synchronous layer sub-rectangle readback (row 0 = top). Flushes queued frame
+// commands; dst receives height rows at the given pitch.
+bool krwg_target_read_rect_top_down(struct KrPresenter* presenter, uint64_t target,
+                                    uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                                    uint8_t* dst, size_t length, uint32_t pitch);
 // Synchronous single-pixel layer readback (row 0 = top). Flushes queued frame
 // commands. Returns RGBA bytes packed little-endian (r bits 0..7, a 24..31).
 bool krwg_target_read_pixel(struct KrPresenter* presenter, uint64_t target, uint32_t x,
@@ -69,6 +74,8 @@ bool krwg_target_read_pixel(struct KrPresenter* presenter, uint64_t target, uint
 void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);
 // Clear a target to rgba bytes (r in bits 0..7, g 8..15, b 16..23, a 24..31).
 bool krwg_target_clear(struct KrPresenter* presenter, uint64_t target, uint32_t rgba);
+// Copy the full target contents into a texture resource (GPU->GPU, no CPU readback).
+bool krwg_target_copy_to_texture(struct KrPresenter* presenter, uint64_t target, uint64_t texture);
 
 // Batched GPU 2D layer operation on top-down RGBA8 targets (R6C).
 // Queued in call order until the next present, readback or conflicting upload.
@@ -83,6 +90,11 @@ struct KrLayerOpCmd
     uint32_t flags;   // bit0: linear filtering (for stretch); bits 1..31 reserved (0)
     float opacity;    // 0..1
     float fill_color[4]; // RGBA 0..1
+    uint64_t src3;    // rule texture for universal transitions (0 otherwise)
+    uint32_t src3_rect[4]; // x, y, w, h in src3 pixels
+    int32_t param0;   // universal transition phase
+    int32_t param1;   // universal transition vague
+    uint32_t src2_rect[4]; // x, y, w, h in src2 pixels (w/h match src_rect)
 };
 bool krwg_layer_op(struct KrPresenter* presenter, const struct KrLayerOpCmd* cmd);
 
@@ -110,6 +122,8 @@ struct KrMeshCmd
     float opacity;
     float modulation[4];
     float uniform_color[4];
+    // pad[0] = x | (y << 16), pad[1] = w | (h << 16) in target pixels;
+    // w/h == 0 means no scissor (full target).
     uint32_t pad[2];
 };
 // vertices: vertexCount * (x, y, u, v) in NDC/UV; indices: uint16 triangle list.

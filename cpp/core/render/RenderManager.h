@@ -106,6 +106,7 @@ public:
     virtual void SetParameterOpa(int id, int Value){};
     virtual void SetParameterFloatArray(int id, float* Value, int nElem){};
     virtual int GetParameterOpa() const { return 255; }
+    virtual int GetParameterInt(int id) const { return 0; }
     virtual iTVPRenderMethod* SetBlendFuncSeparate(
         int func, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha)
     {

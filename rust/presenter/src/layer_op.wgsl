@@ -21,6 +21,11 @@ struct LayerOpUniforms {
     // Secondary source origin and texture dimensions (for 2-source SD modes).
     src2_origin: vec2<f32>,
     src2_size: vec2<f32>,
+    // Universal transition rule rect (x, y, w, h), rule texture size, phase/vague.
+    src3_rect_px: vec4<f32>,
+    src3_size: vec2<f32>,
+    phase: f32,
+    vague: f32,
 }
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -28,6 +33,7 @@ struct LayerOpUniforms {
 @group(0) @binding(2) var dst_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin_sampler: sampler;
 @group(0) @binding(4) var<uniform> u: LayerOpUniforms;
+@group(0) @binding(5) var rule_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -106,6 +112,82 @@ fn soft_light_ch(d: f32, s: f32) -> f32 {
     return pow(d, 2.0 * (1.0 - s));
 }
 
+fn univ_phase() -> i32 {
+    return i32(clamp(floor(u.phase + 0.5), -100000.0, 100000.0));
+}
+
+fn univ_vague() -> i32 {
+    return i32(clamp(floor(u.vague + 0.5), 0.0, 100000.0));
+}
+
+fn univ_opa(ri: i32) -> i32 {
+    let phase = univ_phase();
+    let vague = univ_vague();
+    let low = phase - vague;
+    if (ri < low) {
+        return 255;
+    }
+    if (ri >= phase) {
+        return 0;
+    }
+    if (vague <= 0) {
+        return 0;
+    }
+    let tmp = 255 - ((ri - low) * 255) / vague;
+    return clamp(tmp, 0, 255);
+}
+
+fn univ_blend(mode: u32, s1: vec4<f32>, s2: vec4<f32>, in: VsOut) -> vec4<f32> {
+    let rule = clamp(sample_tex(rule_tex, u.src3_rect_px.xy, u.src3_rect_px.zw,
+                                u.src3_size, in.uv).r, 0.0, 1.0);
+    let ri = i32(clamp(floor(rule * 255.0 + 0.5), 0.0, 255.0));
+    let phase = univ_phase();
+    let vague = univ_vague();
+    if (vague < 512) {
+        if (ri >= phase) {
+            return s1;
+        }
+        if (ri < phase - vague) {
+            return s2;
+        }
+    }
+    let opa = univ_opa(ri);
+    let f = f32(opa) / 256.0;
+    if (mode == 47u) {
+        // TVPUnivTransBlend: blends RGB only; alpha bits are left zero.
+        return vec4<f32>(s1.rgb + (s2.rgb - s1.rgb) * f, 0.0);
+    }
+    if (mode == 46u) {
+        // TVPBlendARGB: per-channel (s2 - s1) * opa >> 8.
+        return s1 + (s2 - s1) * f;
+    }
+    // 45u: TVPUnivTransBlend_d (alpha-aware mixing table).
+    let a1 = i32(clamp(floor(s1.a * 255.0 + 0.5), 0.0, 255.0));
+    let a2 = i32(clamp(floor(s2.a * 255.0 + 0.5), 0.0, 255.0));
+    let bb = (a2 * opa) >> 8;
+    let aa = (a1 * (256 - opa)) >> 8;
+    var alpha = 255;
+    if (aa != 0) {
+        let at = f32(aa) / 255.0;
+        let bt = f32(bb) / 255.0;
+        var c = bt / at;
+        c = c / (1.0 - bt + c);
+        alpha = i32(clamp(floor(c * 255.0), 0.0, 255.0));
+    }
+    let rgb = s1.rgb + (s2.rgb - s1.rgb) * (f32(alpha) / 256.0);
+    var out_a: f32;
+    if (vague < 512) {
+        // Switch path uses TVPNegativeMulTable for alpha.
+        let neg = floor(f32(255 - aa) * f32(255 - bb) / 255.0);
+        out_a = (255.0 - neg) / 255.0;
+    } else {
+        // Table path keeps a linear blend of the source alphas.
+        let lin = floor((f32(a1) * f32(256 - opa) + f32(a2) * f32(opa)) / 256.0);
+        out_a = lin / 255.0;
+    }
+    return vec4<f32>(rgb, out_a);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let o = clamp(u.opacity, 0.0, 1.0);
@@ -127,6 +209,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let s = sample_tex(src_tex, u.src_rect_px.xy, u.src_rect_px.zw, u.src_size, in.uv);
+    if (u.mode >= 45u && u.mode <= 47u) {
+        let s2 = sample_tex(src2_tex, u.src2_origin, u.src_rect_px.zw, u.src2_size, in.uv);
+        return univ_blend(u.mode, s, s2, in);
+    }
 
     // Hardware-blended fast paths (zero dst snapshot copy)
     switch u.mode {

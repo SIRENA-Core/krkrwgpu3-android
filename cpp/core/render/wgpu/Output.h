@@ -51,9 +51,18 @@ bool TargetUploadRect(uint64_t target,
                       size_t length);
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
 bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch);
+bool TargetReadRectTopDown(uint64_t target,
+                           uint32_t x,
+                           uint32_t y,
+                           uint32_t width,
+                           uint32_t height,
+                           uint8_t* dst,
+                           size_t length,
+                           uint32_t pitch);
 bool TargetReadPixel(uint64_t target, uint32_t x, uint32_t y, uint32_t& color);
 void TargetDestroy(uint64_t target);
 bool TargetClear(uint64_t target, uint32_t rgba);
+bool TargetCopyToTexture(uint64_t target, uint64_t texture);
 bool DrawMesh(const KrMeshCmd& cmd,
               const float* vertices,
               uint32_t vertexCount,
@@ -64,6 +73,8 @@ bool LayerOp(const KrLayerOpCmd& cmd);
 // Test hooks (host/contract regression testing only).
 void SetFailNextTargetReadForTest(int count);
 void SetFailNextTextureUploadForTest(int count);
+// Records the last TargetReadRectTopDown extent; (0,0) means a full read.
+void GetLastTargetReadExtentForTest(uint32_t& width, uint32_t& height);
 bool InitHeadlessForTest();
 uint64_t LastQueuedResourceForTest();
 } // namespace krkrwgpu3::wg

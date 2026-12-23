@@ -1,5 +1,6 @@
 #include "tjsCommHead.h"
 #include "RenderManager.h"
+#include <vector>
 
 #include "TVPMsg.h"
 #include "LayerBitmap.h"
@@ -20,6 +21,8 @@
 #include "wgpu/Output.h"
 #include <climits>
 #include <cstddef>
+#include <memory>
+#include <vector>
 #endif
 
 // 速度慢到不能接受
@@ -1803,7 +1806,7 @@ class tTVPRenderMethod_UnivTransBlt : public tTVPRenderMethod_Software
 {
 protected:
     tjs_int tpitch, spitch, dpitch, rpitch;
-    tjs_int phase, vague;
+    tjs_int phase = 0, vague = 0;
     tjs_uint32 BlendTable[256];
 
 public:
@@ -1856,6 +1859,14 @@ public:
                 break;
         }
     }
+    virtual int GetParameterInt(int id) const override
+    {
+        if (id == 0)
+            return phase;
+        if (id == 1)
+            return vague;
+        return 0;
+    }
 
     virtual void PartialProc(iTVPTexture2D* tar,
                              tjs_int tx,
@@ -1872,6 +1883,19 @@ public:
                              tjs_int w,
                              tjs_int h)
     {
+        const bool rgbaRule = rule && rule->GetFormat() == TVPTextureFormat::RGBA;
+        std::vector<tjs_uint8> ruleRow;
+        if (rgbaRule)
+            ruleRow.resize((size_t)w);
+        auto getRuleRow = [&](tjs_int y) -> const tjs_uint8* {
+            if (!rgbaRule)
+                return ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx;
+            const tjs_uint8* base =
+                (const tjs_uint8*)rule->GetScanLineForRead(ry + y) + (size_t)rx * 4u;
+            for (tjs_int x = 0; x < w; ++x)
+                ruleRow[(size_t)x] = base[(size_t)x * 4u];
+            return ruleRow.data();
+        };
         if (vague >= 512)
         {
             for (tjs_int y = 0; y < h; ++y)
@@ -1879,7 +1903,7 @@ public:
                 Func(((tjs_uint32*)tar->GetScanLineForWrite(ty + y)) + tx,
                      ((const tjs_uint32*)src->GetScanLineForRead(sy + y)) + sx,
                      ((const tjs_uint32*)dst->GetScanLineForRead(dy + y)) + dx,
-                     ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx, BlendTable, w);
+                     getRuleRow(y), BlendTable, w);
             }
         }
         else
@@ -1891,7 +1915,7 @@ public:
                 FuncSwitch(((tjs_uint32*)tar->GetScanLineForWrite(ty + y)) + tx,
                            ((const tjs_uint32*)src->GetScanLineForRead(sy + y)) + sx,
                            ((const tjs_uint32*)dst->GetScanLineForRead(dy + y)) + dx,
-                           ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx, BlendTable, w,
+                           getRuleRow(y), BlendTable, w,
                            src1lv, src2lv);
             }
         }

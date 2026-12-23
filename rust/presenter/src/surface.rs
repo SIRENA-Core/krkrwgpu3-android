@@ -105,6 +105,11 @@ pub struct KrLayerOpCmdFFI {
     pub flags: u32,
     pub opacity: f32,
     pub fill_color: [f32; 4],
+    pub src3: u64,
+    pub src3_rect: [u32; 4],
+    pub param0: i32,
+    pub param1: i32,
+    pub src2_rect: [u32; 4],
 }
 
 #[repr(C)]
@@ -481,6 +486,29 @@ pub unsafe extern "C" fn krwg_target_read_top_down(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_rect_top_down(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    dst: *mut u8,
+    len: usize,
+    pitch: u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if dst.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    p.renderer
+        .read_target_rect_top_down(target, x, y, width, height, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_target_read_pixel(
     ptr: *mut Presenter,
     target: u64,
@@ -525,7 +553,27 @@ pub unsafe extern "C" fn krwg_layer_op(
         flags: raw.flags,
         opacity: raw.opacity,
         fill_color: raw.fill_color,
+        src3: raw.src3,
+        src3_rect: raw.src3_rect,
+        param0: raw.param0,
+        param1: raw.param1,
+        src2_rect: raw.src2_rect,
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_copy_to_texture(
+    ptr: *mut Presenter,
+    target: u64,
+    texture: u64,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if target == 0 || texture == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    p.renderer.copy_target_to_texture(target, texture)
 }
 
 #[unsafe(no_mangle)]
@@ -589,6 +637,15 @@ pub unsafe extern "C" fn krwg_draw_mesh(
         uniform_color: cmd.uniform_color,
         vertices,
         indices,
+        scissor: {
+            let w = cmd.pad[1] & 0xffff;
+            let h = cmd.pad[1] >> 16;
+            if w == 0 || h == 0 {
+                None
+            } else {
+                Some([cmd.pad[0] & 0xffff, cmd.pad[0] >> 16, w, h])
+            }
+        },
     };
     p.renderer.draw_mesh(&draw)
 }
