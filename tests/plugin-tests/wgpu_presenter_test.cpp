@@ -14,6 +14,8 @@
 #include "TVPCompositor.h"
 #include "TVPEvent.h"
 #include "TVPSettings.h"
+#include "TransIntf.h"
+#include "extrans/wave.h"
 #include "TVPTimer.h"
 #include "gl/tvpgl.h"
 #include "krwg.h"
@@ -1086,7 +1088,7 @@ TEST_CASE("wgpu non-axis mesh paths match software blends and honor scissor",
         REQUIRE(swCopy != nullptr);
         REQUIRE(gpuCopy != nullptr);
         const tTVPRect subClip(6, 6, 11, 11);
-        const tTVPPointD bigDst[6] = {{-2, 0}, {18, 2}, {-1, 18}, {18, 2}, {-1, 18}, {17, 16}};
+        const tTVPPointD bigDst[6] = {{-2, 0}, {18, 2}, {-1, 18}, {18, 2}, {-1, 18}, {19, 20}};
         const tTVPPointD bigSrc[6] = {{0, 0}, {SW, 0}, {0, SH}, {SW, 0}, {0, SH}, {SW, SH}};
         std::vector<uint32_t> swDstBuf = dstInit;
         iTVPTexture2D* swDst =
@@ -1376,4 +1378,106 @@ TEST_CASE("wgpu universal transition supports distinct source2 and rule rects",
     }
     gpuRule->Release(); gpuSrc2->Release(); gpuSrc1->Release();
     swRule->Release(); swSrc2->Release(); swSrc1->Release();
+}
+
+TEST_CASE("wgpu partial wave transition preserves untouched pixels", "[wgpu][transition]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    TVPSetRenderManager(mgr);
+    tTVPBaseTexture dst(16, 16), a(16, 16), b(16, 16);
+    FillRectOp(mgr, dst.GetTexture(), 0, 0, 16, 16, 0xffabcdef);
+    FillRectOp(mgr, a.GetTexture(), 0, 0, 16, 16, 0xff001122);
+    FillRectOp(mgr, b.GetTexture(), 0, 0, 16, 16, 0xff334455);
+    REQUIRE_FALSE(dst.GetTexture()->IsCPUResident());
+    tTVPScanLineProviderForBaseBitmap d(&dst), x(&a), y(&b);
+    struct Options : iTVPSimpleOptionProvider
+    {
+        tjs_error AddRef() override { return TJS_S_OK; }
+        tjs_error Release() override { return TJS_S_OK; }
+        tjs_error GetAsNumber(const tjs_char*, tjs_int64*) override { return TJS_E_FAIL; }
+        tjs_error GetAsString(const tjs_char*, const tjs_char**) override { return TJS_E_FAIL; }
+        tjs_error Reserved2() override { return TJS_E_FAIL; }
+        tjs_error GetDispatchObject(iTJSDispatch2**) override { return TJS_E_FAIL; }
+        tjs_error GetValue(const tjs_char* key, tTJSVariant* value) override
+        {
+            if (ttstr(key) != TJS_N("time"))
+                return TJS_E_FAIL;
+            *value = 1000;
+            return TJS_S_OK;
+        }
+    } options;
+    RegisterWaveTransHandlerProvider();
+    auto* provider = TVPFindTransHandlerProvider(TJS_N("wave"));
+    REQUIRE(provider != nullptr);
+    iTVPBaseTransHandler* handler = nullptr;
+    REQUIRE(provider->StartTransition(&options, nullptr, ltOpaque, 16, 16, 16, 16,
+                                      nullptr, nullptr, &handler) == TJS_S_OK);
+    auto* wave = static_cast<iTVPDivisibleTransHandler*>(handler);
+    tTVPDivisibleData rect{};
+    rect.Dest = &d;
+    rect.Src1 = &x;
+    rect.Src2 = &y;
+    rect.Width = rect.Height = 4;
+    wave->StartProcess(100);
+    REQUIRE(wave->Process(&rect) == TJS_S_OK);
+    wave->EndProcess();
+    handler->Release();
+    provider->Release();
+    UnregisterWaveTransHandlerProvider();
+    CHECK(dst.GetPoint(12, 12) == 0xffabcdef);
+}
+
+TEST_CASE("wgpu scene probe survives alias compact", "[wgpu][probe]")
+{
+    HeadlessWgpuScope scope;
+    auto* mgr = TVPGetRenderManager(TJS_N("wgpu"));
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
+    TVPSprite sp{};
+    sp.width = sp.height = 64;
+    krkrwgpu3::TVPCreateTexture(sp);
+    auto* buf = mgr->CreateTexture2D(nullptr, 0, 64, 64, TVPTextureFormat::RGBA);
+    FillRectOp(mgr, buf, 0, 0, 64, 64, PackRGBA(170, 80, 80, 0));
+    krkrwgpu3::TVPSetUnderlayPresentHook([](int, int, float, float, float, float) {});
+    REQUIRE(krkrwgpu3::TVPCopyTexture(&sp, buf->GetNativeHandle(), 64, 64, 0, 0, 64, 64));
+    krkrwgpu3::TVPSceneProbeStats stats{};
+    backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    REQUIRE(stats.clearRatio == 1.0f);
+    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+    backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    CHECK(stats.clearRatio == 1.0f);
+    krkrwgpu3::TVPSetUnderlayPresentHook(nullptr);
+    krkrwgpu3::TVPDestroyTexture(&sp);
+    buf->Release();
+}
+
+TEST_CASE("wgpu perspective trapezoid matches software at interior", "[wgpu][geometry][mesh]")
+{
+    HeadlessWgpuScope scope;
+    auto* sw = TVPGetSoftwareRenderManager();
+    auto* gpu = TVPGetRenderManager(TJS_N("wgpu"));
+    constexpr int W = 64;
+    std::vector<uint32_t> pattern(W * W);
+    for (int y = 0; y < W; ++y)
+        for (int x = 0; x < W; ++x)
+            pattern[y * W + x] = PackRGBA(x * 4, y * 4, 0, 255);
+    auto sample = [&](iTVPRenderManager* mgr) {
+        auto* src = mgr->CreateTexture2D(pattern.data(), W * 4, W, W, TVPTextureFormat::RGBA);
+        auto* dst = mgr->CreateTexture2D(nullptr, 0, W, W, TVPTextureFormat::RGBA);
+        FillRectOp(mgr, dst, 0, 0, W, W, 0xff000000);
+        auto* method = mgr->GetRenderMethod("PerspectiveAlphaBlend_a");
+        method->SetParameterOpa(method->EnumParameterID("opacity"), 255);
+        tTVPPointD from[4] = {{0, 0}, {63, 0}, {0, 63}, {63, 63}};
+        tTVPPointD to[4] = {{24, 0}, {40, 0}, {0, 64}, {64, 64}};
+        tRenderTexQuadArray::Element elems[1] = {{src, from}};
+        mgr->OperatePerspective(method, 1, dst, nullptr, tTVPRect(0, 0, W, W), to,
+                                tRenderTexQuadArray(elems, 1));
+        const int green = (dst->GetPoint(32, 32) >> 8) & 255;
+        src->Release();
+        dst->Release();
+        return green;
+    };
+    const int a = sample(sw);
+    const int b = sample(gpu);
+    CHECK(std::abs(a - b) <= 8);
 }

@@ -1399,7 +1399,7 @@ tjs_error tTVPRippleTransHandler::Process(tTVPDivisibleData* data)
     tjs_int src1pitch;
     const tjs_uint8* src2;
     tjs_int src2pitch;
-    data->Dest->DiscardBeforeWrite();
+    data->Dest->DiscardBeforeWrite(data->DestLeft, data->DestTop, data->Width, data->Height);
     if (TJS_FAILED(data->Dest->GetScanLineForWrite(data->DestTop, (void**)&dest)))
         return TJS_E_FAIL;
     if (TJS_FAILED(data->Src1->GetScanLine(0, (const void**)&src1)))

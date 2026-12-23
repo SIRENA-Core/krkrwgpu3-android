@@ -293,8 +293,8 @@ fn mesh_mask_target_contract() {
     let mask_pixels: [u8; 16] = [
         0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 0, 64,
     ];
-    assert!(r.upload_target(mask, 2, 2, 8, &mask_pixels));
-    assert!(!r.upload_target(mask, 3, 2, 12, &[0u8; 64]));
+    assert!(r.upload_target_rect(mask, 0, 0, 2, 2, 8, &mask_pixels));
+    assert!(!r.upload_target_rect(mask, 0, 0, 3, 2, 12, &[0u8; 64]));
     assert!(!r.upload_texture(mask, 0, 0, 2, 2, 8, &mask_pixels));
     let dst = r.create_target(2, 2);
     assert_ne!(dst, 0);
@@ -1200,4 +1200,45 @@ fn read_target_rect_top_down_copies_only_requested_region() {
     let mut small = vec![0u8; 4];
     assert!(!r.read_target_rect_top_down(target, 3, 3, 2, 1, &mut small, 8));
     assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 1, &mut small, 8));
+}
+
+
+#[test]
+fn gpu_generated_mask_stays_aligned() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let white = r.create_texture(1, 1);
+    assert!(r.upload_texture(white, 0, 0, 1, 1, 4, &[255; 4]));
+    let mask = r.create_target(4, 4);
+    let dst = r.create_target(4, 4);
+    let mut upper = QUAD_VERTS;
+    upper[9] = 0.0;
+    upper[13] = 0.0;
+    let mut result = Vec::new();
+    for (target, mask_id, vertices, flags) in [
+        (mask, 0, &upper, 0),
+        (dst, mask, &QUAD_VERTS, 0),
+        (dst, mask, &QUAD_VERTS, 1),
+    ] {
+        assert!(r.clear_target(target, 0));
+        assert!(r.draw_mesh(&MeshDraw {
+            target,
+            texture: white,
+            mask: mask_id,
+            flags,
+            blend: 30,
+            opacity: 1.0,
+            modulation: [1.0; 4],
+            uniform_color: [0.0; 4],
+            vertices,
+            indices: &QUAD_INDICES,
+            scissor: None,
+        }));
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(target, &mut pixels, 16));
+        result.push([pixels[3], pixels[19], pixels[35], pixels[51]]);
+    }
+    assert_eq!(result, [[255, 255, 0, 0], [255, 255, 0, 0], [0, 0, 255, 255]]);
 }

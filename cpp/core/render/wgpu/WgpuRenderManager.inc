@@ -1220,6 +1220,17 @@ public:
         return true;
     }
 
+    static bool IsAffineQuad(const tTVPPointD& lt,
+                             const tTVPPointD& rt,
+                             const tTVPPointD& lb,
+                             const tTVPPointD& rb)
+    {
+        // A parallelogram has an affine mapping between its corners, so
+        // triangle UV interpolation matches the software affine path.
+        return isDoubleEqual(lt.x + rb.x, rt.x + lb.x) &&
+               isDoubleEqual(lt.y + rb.y, rt.y + lb.y);
+    }
+
     static bool ClassifyMeshMethod(iTVPRenderMethod* method, int& blend, float& opacity)
     {
         if (!method)
@@ -1443,13 +1454,24 @@ public:
     {
         if (textures.size() == 1 && textures[0].second && pttar)
         {
-            if (nTriangles == 2 &&
-                TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
-                                   textures, false))
-                return;
-            if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
-                               nTriangles * 3, nTriangles, false, textures))
-                return;
+            bool affineQuad = true;
+            if (nTriangles == 2)
+            {
+                const tTVPPointD* srcpt = textures[0].second;
+                affineQuad =
+                    IsAffineQuad(srcpt[0], srcpt[1], srcpt[2], srcpt[5]) &&
+                    IsAffineQuad(pttar[0], pttar[1], pttar[2], pttar[5]);
+            }
+            if (affineQuad)
+            {
+                if (nTriangles == 2 &&
+                    TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                                       textures, false))
+                    return;
+                if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
+                                   nTriangles * 3, nTriangles, false, textures))
+                    return;
+            }
         }
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";
@@ -1474,13 +1496,25 @@ public:
     {
         if (textures.size() == 1 && textures[0].second && pttar)
         {
-            if (nQuads == 1 &&
-                TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
-                                   textures, true))
-                return;
-            if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
-                               nQuads * 4, nQuads, true, textures))
-                return;
+            bool affineQuads = true;
+            for (int q = 0; q < nQuads && affineQuads; ++q)
+            {
+                const tTVPPointD* srcpt = textures[0].second + q * 4;
+                const tTVPPointD* dstpt = pttar + q * 4;
+                affineQuads =
+                    IsAffineQuad(srcpt[0], srcpt[1], srcpt[2], srcpt[3]) &&
+                    IsAffineQuad(dstpt[0], dstpt[1], dstpt[2], dstpt[3]);
+            }
+            if (affineQuads)
+            {
+                if (nQuads == 1 &&
+                    TryOperateRectQuad(method, target, reftar, rcclip, pttar, textures[0].second,
+                                       textures, true))
+                    return;
+                if (TryOperateMesh(method, target, rcclip, pttar, textures[0].second,
+                                   nQuads * 4, nQuads, true, textures))
+                    return;
+            }
         }
         ++GPUFallbackCount;
         const std::string methodName = method ? method->GetName() : "(null)";

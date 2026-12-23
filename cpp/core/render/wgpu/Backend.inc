@@ -269,6 +269,42 @@ public:
         }
     }
 
+    bool ProbeWindowTextureFallback(WindowTexture& m, TVPSceneProbeStats& stats)
+    {
+        if (!m.texture || m.width <= 0 || m.height <= 0 || !wg::IsReady())
+            return false;
+        const uint64_t scratch =
+            wg::TargetCreate((uint32_t)m.width, (uint32_t)m.height);
+        if (!scratch)
+            return false;
+        KrLayerOpCmd cmd{};
+        cmd.dst = scratch;
+        cmd.src = m.texture;
+        cmd.dst_rect[2] = (uint32_t)m.width;
+        cmd.dst_rect[3] = (uint32_t)m.height;
+        cmd.src_rect[2] = (uint32_t)m.width;
+        cmd.src_rect[3] = (uint32_t)m.height;
+        cmd.mode = 0; // Copy
+        cmd.opacity = 1.0f;
+        bool ok = wg::LayerOp(cmd);
+        if (ok)
+        {
+            const size_t pitch = (size_t)m.width * 4u;
+            const size_t bytes = pitch * (size_t)m.height;
+            if (probeReadback.size() < bytes)
+                probeReadback.resize(bytes);
+            ok = wg::TargetReadTopDown(scratch, probeReadback.data(), bytes, (uint32_t)pitch);
+            if (ok)
+            {
+                SampleSceneProbe(probeReadback.data(), (int)pitch, m.width, m.height, stats);
+                m.probeMirror.assign(probeReadback.begin(), probeReadback.begin() + bytes);
+                m.probeMirrorValid = true;
+            }
+        }
+        wg::TargetDestroy(scratch);
+        return ok;
+    }
+
     bool UpdateWindowTexture(
         void* handle, const uint8_t* src, int w, int h, int pitch, int x, int y, int dw, int dh)
         override
@@ -384,12 +420,23 @@ public:
                 continue;
             }
             m.aliasTarget = 0;
-            ResetProbe(m);
-            m.probeMirror.clear();
-            m.probeMirrorValid = false;
             if (hasFallback)
+            {
+                ResetProbe(m);
+                m.probeMirror.clear();
+                m.probeMirrorValid = false;
                 UpdateProbeMirror(m, fallbackPixels, m.width, m.height, fallbackPitch, 0, 0,
                                   m.width, m.height);
+            }
+            else
+            {
+                // GPU copy preserved the displayed pixels, so existing probe
+                // statistics remain valid. Drop the stale CPU mirror; a later
+                // probe can rebuild it from the fallback window texture.
+                m.probeMirror.clear();
+                m.probeMirrorValid = false;
+                m.probeFrame = 0;
+            }
         }
         return ok;
     }
@@ -414,11 +461,19 @@ public:
                     m.hasProbeStats = true;
                 }
             }
-            if (!m.hasProbeStats && m.aliasTarget == 0 && m.probeMirrorValid &&
-                m.probeMirror.size() == size_t(m.width) * 4 * size_t(m.height) && ProbeEnabled())
+            if (!m.hasProbeStats && m.aliasTarget == 0 && ProbeEnabled())
             {
-                SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height, m.probeStats);
-                m.hasProbeStats = true;
+                if (m.probeMirrorValid &&
+                    m.probeMirror.size() == size_t(m.width) * 4 * size_t(m.height))
+                {
+                    SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height,
+                                     m.probeStats);
+                    m.hasProbeStats = true;
+                }
+                else if (ProbeWindowTextureFallback(m, m.probeStats))
+                {
+                    m.hasProbeStats = true;
+                }
             }
 
             if (!m.hasProbeStats)

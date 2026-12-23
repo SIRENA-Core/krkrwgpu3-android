@@ -285,9 +285,18 @@ tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLineForWrite(
     return TJS_S_OK;
 }
 
-void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite()
+void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite(tjs_int destLeft,
+                                                           tjs_int destTop,
+                                                           tjs_int width,
+                                                           tjs_int height)
 {
     if (!Bitmap)
+        return;
+    const tjs_int bw = (tjs_int)Bitmap->GetWidth();
+    const tjs_int bh = (tjs_int)Bitmap->GetHeight();
+    // Only a full-destination overwrite can discard unsynchronized GPU pixels.
+    // Partial transition updates must keep the remaining pixels intact.
+    if (destLeft != 0 || destTop != 0 || width < bw || height < bh)
         return;
     Bitmap->Independ();
     iTVPTexture2D* tex = Bitmap->GetTexture();
