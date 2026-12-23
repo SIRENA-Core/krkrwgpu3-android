@@ -90,6 +90,9 @@ DrawDeviceD3D::~DrawDeviceD3D()
     Modules.clear();
     for (auto& mi : Managers)
     {
+        if (Backend && mi.ScratchTexture)
+            Backend->DestroyTexture(mi.ScratchTexture);
+        mi.ScratchTexture = nullptr;
         if (mi.Manager)
             mi.Manager->Release();
     }
@@ -136,6 +139,9 @@ void DrawDeviceD3D::RemoveLayerManager(iTVPLayerManager* manager)
     {
         if (it->Manager == manager)
         {
+            if (Backend && it->ScratchTexture)
+                Backend->DestroyTexture(it->ScratchTexture);
+            it->ScratchTexture = nullptr;
             it->Manager->Release();
             Managers.erase(it);
             break;
@@ -578,66 +584,98 @@ void DrawDeviceD3D::RenderFrame()
         return;
     }
 
-
-    // 清屏
-    Backend->SetTarget(CompositeTarget);
-    Backend->ClearTarget(true);
-
-    // 合成顺序（对应 KAG 非 D3D 的表裏双页机制，见 docs/drawdevice-d3d.md）：
-    //   - Back 平面 D3D 层 = "裏"画面（world.basePlane==1，转场期间世界层所在）。
-    //     非 D3D 语义：裏（back.base）平时隐藏（initBaseVisible 置
-    //     back.base.visible=false），仅在转场期间作为转场源参与合成；
-    //     因此这里只在本设备转场进行中绘制 Back 平面层。
-    //   - LayerManager（DrawBuffer） = 表画面的普通 Layer 树（软渲染合成），
-    //     画在世界层之上（消息/UI 高于世界层，对应非 D3D 的 absolute 层序）；
-    //     DrawBuffer 透明区域露出世界层。
-    //   - Front/Both 平面 D3D 层 = "表"画面（world.basePlane==0，平时世界层所在）。
-    std::vector<D3DLayer*> backLayers, frontLayers;
-    for (auto* l : D3DLayers)
+    // 读取各 primary Layer 的 D3D 排序属性（与 D3DLayer 共用）
+    struct PrimaryProps
     {
-        if (!l)
-            continue;
-        if (l->getDrawPlane() == D3DLayer::DrawPlaneBack)
-            backLayers.push_back(l);
-        else
-            frontLayers.push_back(l);
-    }
-    auto sortByIndex = [](std::vector<D3DLayer*>& v) {
-        std::stable_sort(v.begin(), v.end(),
-                         [](D3DLayer* a, D3DLayer* b) { return a->getFrontIndex() < b->getFrontIndex(); });
+        tjs_int frontIndex = 0;
+        tjs_int backIndex = 0;
+        tjs_int drawPlane = 0;
+        tjs_int type = 0;
+        tjs_int opacity = 255;
+        tjs_int offsetX = 0;
+        tjs_int offsetY = 0;
+        bool visible = true;
     };
-    sortByIndex(backLayers);
-    sortByIndex(frontLayers);
-
-    // 只合成主 layer manager（layerManagerIndex，脚本可设；默认 0）。
-    // 其它 manager 属于子窗口/辅助窗口，非 D3D 模式下不参与主窗口显示，
-    // 若一并合成会以空白白底覆盖主画面。
-   
-    // 表/裏页面由 LayerDrawIndex 在 1 <-> 2 之间翻转：
-    //   - 平时绘制 LayerDrawIndex 指向的当前页面；
-    //   - startTransition() 已把开始转场前的完整当前画面保存到 PrevCompositeTarget；
-    //   - 转场进行中，当前帧必须先绘制“下一页”（LayerDrawIndex 的另一侧），
-    //     再把 PrevCompositeTarget 以 1-progress 叠上去。
-    // 如果转场中仍绘制 LayerDrawIndex 本身，画面会一直停在旧页，直到 stopTransition()
-    // 翻转索引后才瞬间变成新页，看不到过渡。
-    tjs_int activeLayerDrawIndex = LayerDrawIndex;
-    if (TransitionActive)
-        activeLayerDrawIndex = (LayerDrawIndex == 1 ? 2 : 1);
-
-    // 先画 D3D 世界层，再在其上合成 LayerManager DrawBuffer（消息/UI）。
-    // DrawBuffer 透明区域露出世界层。Back 平面不是“旧画面源”——旧画面已经在
-    // PrevCompositeTarget 里；转场期间也应按 activeLayerDrawIndex 绘制下一页。
-    for (auto* l : frontLayers)
+    auto readProp = [](iTJSDispatch2* obj, const tjs_char* name, tTJSVariant& out) -> bool {
+        if (!obj)
+            return false;
+        tTJSVariant v;
+        tjs_error er = obj->PropGet(TJS_MEMBERMUSTEXIST, name, nullptr, &v, obj);
+        if (TJS_FAILED(er))
+            return false;
+        out = v;
+        return true;
+    };
+    auto readInt = [&](iTJSDispatch2* obj, const tjs_char* name, tjs_int def) -> tjs_int {
+        tTJSVariant v;
+        if (!readProp(obj, name, v) || v.Type() == tvtVoid)
+            return def;
+        return (tjs_int)v;
+    };
+    auto readBool = [&](iTJSDispatch2* obj, const tjs_char* name, bool def) -> bool {
+        tTJSVariant v;
+        if (!readProp(obj, name, v) || v.Type() == tvtVoid)
+            return def;
+        return v.operator bool();
+    };
+    std::vector<PrimaryProps> primaryProps(Managers.size());
+    bool useD3DOrderedComposition = false;
+    for (size_t i = 0; i < Managers.size(); ++i)
     {
-        if (!l || !l->IsVisible())
-            continue;
-        DrawD3DLayerPictures(this, CompositeTarget, l, (float)OffsetX, (float)OffsetY);
-        l->RenderEmoteListeners();
-        l->DrawEmoteTarget(CompositeTarget);
+        PrimaryProps p;
+        iTJSDispatch2* owner =
+            Managers[i].Primary ? Managers[i].Primary->GetOwnerNoAddRef() : nullptr;
+        if (owner)
+        {
+            p.frontIndex = readInt(owner, TJS_N("frontIndex"), 0);
+            p.backIndex = readInt(owner, TJS_N("backIndex"), 0);
+            p.drawPlane = readInt(owner, TJS_N("drawPlane"), 0) & 3;
+            p.type = readInt(owner, TJS_N("type"), 0);
+            p.opacity = readInt(owner, TJS_N("drawOpacity"), 255);
+            p.offsetX = readInt(owner, TJS_N("offsetX"), 0);
+            p.offsetY = readInt(owner, TJS_N("offsetY"), 0);
+            p.visible = readBool(owner, TJS_N("drawvisible"), true);
+        }
+        else
+        {
+            p.visible = false;
+        }
+        if (p.drawPlane != 0)
+            useD3DOrderedComposition = true;
+        primaryProps[i] = p;
     }
-    if (activeLayerDrawIndex == 2)
+
+    if (!useD3DOrderedComposition)
     {
-        for (auto* l : backLayers)
+        // 旧路径兼容：脚本未给 primary Layer 设置 drawPlane/frontIndex/backIndex 属性时，
+        // 继续按 LayerDrawIndex / layerManagerIndex 选择单个 LayerManager 合成。
+        Backend->SetTarget(CompositeTarget);
+        Backend->ClearTarget(true);
+
+        std::vector<D3DLayer*> backLayers, frontLayers;
+        for (auto* l : D3DLayers)
+        {
+            if (!l)
+                continue;
+            if (l->getDrawPlane() == D3DLayer::DrawPlaneBack)
+                backLayers.push_back(l);
+            else
+                frontLayers.push_back(l);
+        }
+        auto sortByIndex = [](std::vector<D3DLayer*>& v) {
+            std::stable_sort(v.begin(), v.end(),
+                             [](D3DLayer* a, D3DLayer* b) {
+                                 return a->getFrontIndex() < b->getFrontIndex();
+                             });
+        };
+        sortByIndex(backLayers);
+        sortByIndex(frontLayers);
+
+        tjs_int activeLayerDrawIndex = LayerDrawIndex;
+        if (TransitionActive)
+            activeLayerDrawIndex = (LayerDrawIndex == 1 ? 2 : 1);
+
+        for (auto* l : frontLayers)
         {
             if (!l || !l->IsVisible())
                 continue;
@@ -645,30 +683,197 @@ void DrawDeviceD3D::RenderFrame()
             l->RenderEmoteListeners();
             l->DrawEmoteTarget(CompositeTarget);
         }
-    }
-    // EmotePlayer 属于其所属的 D3DLayer，由 D3DLayer 在对应平面绘制。
-    if (activeLayerDrawIndex >= 1 && activeLayerDrawIndex < (tjs_int)Managers.size())
-    {
-        ComposeLayerManager(activeLayerDrawIndex, CompositeTarget);
-    }
-    if (LayerManagerIndex == 3 && LayerManagerIndex < Managers.size())
-    {
-        ComposeLayerManager(LayerManagerIndex, CompositeTarget);
+        if (activeLayerDrawIndex == 2)
+        {
+            for (auto* l : backLayers)
+            {
+                if (!l || !l->IsVisible())
+                    continue;
+                DrawD3DLayerPictures(this, CompositeTarget, l, (float)OffsetX, (float)OffsetY);
+                l->RenderEmoteListeners();
+                l->DrawEmoteTarget(CompositeTarget);
+            }
+        }
+        if (activeLayerDrawIndex >= 1 && activeLayerDrawIndex < (tjs_int)Managers.size())
+            ComposeLayerManager(activeLayerDrawIndex, CompositeTarget);
+        if (LayerManagerIndex == 3 && LayerManagerIndex < Managers.size())
+            ComposeLayerManager(LayerManagerIndex, CompositeTarget);
+
+        if (TransitionActive && PrevCompositeTarget && TransitionProgress < 1.0f)
+        {
+            void* prevTex = Backend->GetTargetTexture(PrevCompositeTarget);
+            if (prevTex)
+            {
+                float opa = 1.0f - TransitionProgress;
+                Backend->SetTarget(CompositeTarget);
+                Backend->ClearTarget(false);
+                Backend->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, opa, nullptr);
+                Backend->LayerDrawRect(prevTex, 0, 0, (float)Width, (float)Height);
+            }
+        }
+        if (TransitionActive && TransitionProgress >= 1.0f)
+            stopTransition();
+        return;
     }
 
-    // 转场交叉淡化：结果 = prev*(1-p) + next*p。
-    // 这里 next 已经完整绘入 CompositeTarget；再叠加 prev*(1-p)，视觉上等价于
-    // 从开始快照逐渐露出下一页。
-    if (TransitionActive && PrevCompositeTarget && TransitionProgress < 1.0f)
+    // D3D 排序合成：primary LayerManager 与 D3DLayer 都是 D3D 条目，
+    // 按 drawPlane 位（1=Front,2=Back,3=Both）与 frontIndex/backIndex 排序。
+    struct RenderItem
     {
-        void* prevTex = Backend->GetTargetTexture(PrevCompositeTarget);
-        if (prevTex)
+        bool manager = false;
+        int managerIndex = -1;
+        D3DLayer* layer = nullptr;
+        tjs_int frontIndex = 0;
+        tjs_int backIndex = 0;
+        tjs_int drawPlane = 0;
+        bool visible = false;
+    };
+    std::vector<RenderItem> items;
+    items.reserve(Managers.size() + D3DLayers.size());
+    for (size_t i = 0; i < Managers.size(); ++i)
+    {
+        if (!Managers[i].Primary)
+            continue;
+        RenderItem it;
+        it.manager = true;
+        it.managerIndex = (int)i;
+        it.frontIndex = primaryProps[i].frontIndex;
+        it.backIndex = primaryProps[i].backIndex;
+        it.drawPlane = primaryProps[i].drawPlane;
+        it.visible = primaryProps[i].visible;
+        items.push_back(it);
+    }
+    for (auto* l : D3DLayers)
+    {
+        if (!l)
+            continue;
+        RenderItem it;
+        it.layer = l;
+        it.frontIndex = l->getFrontIndex();
+        it.backIndex = l->getBackIndex();
+        it.drawPlane = l->getDrawPlane() & 3;
+        it.visible = l->IsVisible();
+        items.push_back(it);
+    }
+    std::vector<RenderItem> frontItems = items;
+    std::vector<RenderItem> backItems = items;
+    std::stable_sort(frontItems.begin(), frontItems.end(),
+                     [](const RenderItem& a, const RenderItem& b) {
+                         return a.frontIndex < b.frontIndex;
+                     });
+    std::stable_sort(backItems.begin(), backItems.end(),
+                     [](const RenderItem& a, const RenderItem& b) {
+                         return a.backIndex < b.backIndex;
+                     });
+
+    auto prepareManager = [&](int mi) {
+        auto& info = Managers[(size_t)mi];
+        if (!info.Manager)
+            return;
+        tTVPLayerManager* lm = dynamic_cast<tTVPLayerManager*>(info.Manager);
+        if (!lm)
+            return;
+        lm->SetHoldAlpha(false);
+        tTVPBaseTexture* buf = lm->GetOrCreateDrawBuffer();
+        if (!buf)
+            return;
+        tjs_int pw = buf->GetWidth(), ph = buf->GetHeight();
+        buf->Fill(tTVPRect(0, 0, pw, ph), 0x00000000);
+        info.Manager->RequestInvalidation(tTVPRect(0, 0, pw, ph));
+        info.Manager->UpdateToDrawDevice();
+        iTVPTexture2D* tex = buf->GetTexture();
+        if (!tex)
+            return;
+        tjs_uint8* data = nullptr;
+        tjs_int pitch = 0;
+        tex->GetTextureData(&data, pitch);
+        if (!data || pw <= 0 || ph <= 0)
+            return;
+        if (!info.ScratchTexture || info.ScratchTextureWidth != pw ||
+            info.ScratchTextureHeight != ph)
         {
-            float opa = 1.0f - TransitionProgress;
-            Backend->SetTarget(CompositeTarget);
-            Backend->ClearTarget(false);
-            Backend->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, opa, nullptr);
-            Backend->LayerDrawRect(prevTex, 0, 0, (float)Width, (float)Height);
+            if (info.ScratchTexture)
+                Backend->DestroyTexture(info.ScratchTexture);
+            info.ScratchTexture = Backend->CreateTexture((int)pw, (int)ph);
+            info.ScratchTextureWidth = pw;
+            info.ScratchTextureHeight = ph;
+        }
+        if (info.ScratchTexture)
+            Backend->UpdateTexture(info.ScratchTexture, data, (int)pw, (int)ph, pitch);
+    };
+    tjs_int activeMask = TransitionActive ? 3 : 1;
+    for (const auto& it : items)
+    {
+        if (!it.manager || !it.visible)
+            continue;
+        if ((it.drawPlane & activeMask) == 0)
+            continue;
+        prepareManager(it.managerIndex);
+    }
+
+    auto drawItem = [&](const RenderItem& it, void* target) {
+        if (!it.visible)
+            return;
+        if (it.manager)
+        {
+            auto& info = Managers[(size_t)it.managerIndex];
+            if (!info.ScratchTexture)
+                return;
+            const PrimaryProps& p = primaryProps[(size_t)it.managerIndex];
+            tjs_int opa = p.opacity;
+            if (opa < 0)
+                opa = 0;
+            if (opa > 255)
+                opa = 255;
+            int blend = MapLayerTypeToBlendMode(p.type);
+            DrawQuadTo(target, info.ScratchTexture, (float)p.offsetX, (float)p.offsetY,
+                       (float)info.ScratchTextureWidth, (float)info.ScratchTextureHeight,
+                       blend, (float)opa / 255.0f);
+        }
+        else if (it.layer)
+        {
+            DrawD3DLayerPictures(this, target, it.layer, (float)OffsetX, (float)OffsetY);
+            it.layer->RenderEmoteListeners();
+            it.layer->DrawEmoteTarget(target);
+        }
+    };
+
+    if (TransitionActive && PrevCompositeTarget)
+    {
+        Backend->SetTarget(CompositeTarget);
+        Backend->ClearTarget(true);
+        Backend->SetTarget(PrevCompositeTarget);
+        Backend->ClearTarget(true);
+
+        for (const auto& it : frontItems)
+        {
+            if ((it.drawPlane & 1) != 0)
+                drawItem(it, PrevCompositeTarget);
+        }
+        for (const auto& it : backItems)
+        {
+            if ((it.drawPlane & 2) != 0)
+                drawItem(it, CompositeTarget);
+        }
+        void* frontTex = Backend->GetTargetTexture(PrevCompositeTarget);
+        if (frontTex)
+        {
+            float opa = (float)TransState;
+            if (opa < 0.0f)
+                opa = 0.0f;
+            if (opa > 1.0f)
+                opa = 1.0f;
+            DrawQuadTo(CompositeTarget, frontTex, 0.0f, 0.0f, (float)Width, (float)Height, 0, opa);
+        }
+    }
+    else
+    {
+        Backend->SetTarget(CompositeTarget);
+        Backend->ClearTarget(true);
+        for (const auto& it : frontItems)
+        {
+            if ((it.drawPlane & 1) != 0)
+                drawItem(it, CompositeTarget);
         }
     }
     if (TransitionActive && TransitionProgress >= 1.0f)

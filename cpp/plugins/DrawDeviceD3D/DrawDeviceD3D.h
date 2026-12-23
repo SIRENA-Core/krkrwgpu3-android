@@ -125,7 +125,7 @@ public:
 private:
     tjs_int FrontIndex = 0;
     tjs_int BackIndex = 0;
-    tjs_int DrawPlane = 0; // 当前项目 DrawPlaneBoth=0 默认语义
+    tjs_int DrawPlane = 1; // DrawPlaneFront
 };
 
 // 设备实例解析：脚本传入的设备对象可以是 DrawDeviceD3D 或 D3D
@@ -144,6 +144,9 @@ class DrawDeviceD3D : public iTVPDrawDevice
     {
         iTVPLayerManager* Manager = nullptr;
         tTJSNI_BaseLayer* Primary = nullptr;
+        void* ScratchTexture = nullptr;
+        tjs_int ScratchTextureWidth = 0;
+        tjs_int ScratchTextureHeight = 0;
     };
     std::vector<ManagerInfo> Managers;
 
@@ -353,14 +356,14 @@ public:
 };
 
 //---------------------------------------------------------------------------
-// D3DLayer —— 脚本可继承的 GPU 绘制层（DrawPlaneBoth=0/Front=1/Back=2）
+// D3DLayer —— 脚本可继承的 GPU 绘制层（DrawPlaneFront=1/Back=2/Both=3）
 //---------------------------------------------------------------------------
 class D3DLayer : public D3DLayerObject
 {
 public:
-    static const tjs_int DrawPlaneBoth = 0;
     static const tjs_int DrawPlaneFront = 1;
     static const tjs_int DrawPlaneBack = 2;
+    static const tjs_int DrawPlaneBoth = 3;
 
     DrawDeviceD3D* Device = nullptr;
     iTJSDispatch2* ScriptObject = nullptr; // 脚本对象（onUpdate 驱动用，AddRef）
