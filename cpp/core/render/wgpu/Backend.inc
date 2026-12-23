@@ -217,7 +217,7 @@ public:
             delete static_cast<WindowTexture*>(handle);
             return;
         }
-        TVPSoftwareRenderBackend::DestroyTarget(handle);
+        TVPSoftwareRenderBackend::DestroyWindowTexture(handle);
     }
 
     static bool ProbeEnabled()

@@ -158,6 +158,8 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect& destrect,
     // Do not reallocate DrawBuffer when bmp aliases it (InternalDrawNoCache_CPU).
     if (!DrawBuffer || bmp != DrawBuffer)
         EnsureDrawBufferSize(w, h);
+    if (!DrawBuffer)
+        return;
 
     DrawBuffer->Blt(destrect.left, destrect.top, bmp, cliprect, type, opacity, HoldAlpha);
     AddDrawBufferUpdateRect(destrect);

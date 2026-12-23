@@ -2245,8 +2245,12 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage)
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetSizeAndImageBuffer(tTVPBitmap* bmp)
 {
+    if (!bmp)
+        TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
     // create a new bitmap and copy existing bitmap
     iTVPTexture2D* newbitmap = GetRenderManager()->CreateTexture2D(bmp);
+    if (!newbitmap)
+        TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
     Bitmap->Release();
     Bitmap = newbitmap;
     FontChanged = true;

@@ -103,6 +103,7 @@ class TVPWindowLayer : public iWindowLayer
     int LayerWidth = 0, LayerHeight = 0;
     bool spriteNeedsFullUpload = false;
     bool lastPresentedByAlias = false;
+    bool retryUpdateRequested = false;
 
     friend class TVPWindowManagerOverlay;
 
@@ -520,6 +521,19 @@ public:
 
     bool NeedsFullDrawBufferUpload() const override { return spriteNeedsFullUpload; }
 
+    void RequestUploadRetry()
+    {
+        spriteNeedsFullUpload = true;
+        krkrwgpu3::TVPRequestPresent();
+        // Present alone does not run DrawDevice::Show(); post one window update
+        // so the failed full upload is actually retried on the next delivery.
+        if (!retryUpdateRequested && TJSNativeInstance)
+        {
+            retryUpdateRequested = true;
+            TJSNativeInstance->RequestUpdate();
+        }
+    }
+
     virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) override
     {
         if (!tex)
@@ -532,7 +546,10 @@ public:
                 spriteNeedsFullUpload = true;
             }
             if (pSprite->texture.gpuTexture == 0)
+            {
+                RequestUploadRetry();
                 return;
+            }
         }
 
         {
@@ -560,6 +577,7 @@ public:
                 {
                     lastPresentedByAlias = true;
                     spriteNeedsFullUpload = false;
+                    retryUpdateRequested = false;
                 }
                 else
                 {
@@ -577,21 +595,20 @@ public:
                         {
                             lastPresentedByAlias = false;
                             spriteNeedsFullUpload = false;
+                            retryUpdateRequested = false;
                         }
                         else
                         {
                             // Keep the upload dirty and retry a full frame on the
                             // next update instead of silently losing this content.
-                            spriteNeedsFullUpload = true;
-                            krkrwgpu3::TVPRequestPresent();
+                            RequestUploadRetry();
                         }
                     }
                     else
                     {
                         // Source readback failed; retry a full upload on the next
                         // presentation instead of leaving a stale partial frame.
-                        spriteNeedsFullUpload = true;
-                        krkrwgpu3::TVPRequestPresent();
+                        RequestUploadRetry();
                     }
                     if (isNeedFree)
                         free(picData);
