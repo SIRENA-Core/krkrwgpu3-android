@@ -994,13 +994,34 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
 
         tTVPWgpuTexture2D* source = nullptr;
         tTVPWgpuTexture2D* source2 = nullptr;
+        std::unique_ptr<tTVPWgpuTexture2D> tempSource;
+        std::unique_ptr<tTVPWgpuTexture2D> tempSource2;
         uint64_t srcId = 0;
         uint64_t src2Id = 0;
         tTVPRect srcRect = rctar;
         tTVPRect src2Rect = rctar;
+        auto wrapSoftwareSource = [](iTVPTexture2D* raw)
+            -> std::unique_ptr<tTVPWgpuTexture2D> {
+            if (!raw)
+                return nullptr;
+            const TVPTextureFormat::e format = raw->GetFormat();
+            if (format != TVPTextureFormat::RGBA && format != TVPTextureFormat::RGB)
+                return nullptr;
+            const int rw = raw->GetWidth(), rh = raw->GetHeight();
+            const void* pixels = raw->GetPixelData();
+            if (rw <= 0 || rh <= 0 || !pixels)
+                return nullptr;
+            return std::make_unique<tTVPWgpuTexture2D>(pixels, raw->GetPitch(), rw, rh, format);
+        };
         if (info.expectedSources >= 1)
         {
-            source = dynamic_cast<tTVPWgpuTexture2D*>(textures[0].first);
+            iTVPTexture2D* rawSource = textures[0].first;
+            source = dynamic_cast<tTVPWgpuTexture2D*>(rawSource);
+            if (!source)
+            {
+                tempSource = wrapSoftwareSource(rawSource);
+                source = tempSource.get();
+            }
             if (!source || source->GetFormat() != TVPTextureFormat::RGBA)
                 return false;
             srcRect = textures[0].second;
@@ -1011,7 +1032,13 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
         }
         if (info.expectedSources >= 2)
         {
-            source2 = dynamic_cast<tTVPWgpuTexture2D*>(textures[1].first);
+            iTVPTexture2D* rawSource2 = textures[1].first;
+            source2 = dynamic_cast<tTVPWgpuTexture2D*>(rawSource2);
+            if (!source2)
+            {
+                tempSource2 = wrapSoftwareSource(rawSource2);
+                source2 = tempSource2.get();
+            }
             if (!source2 || source2->GetFormat() != TVPTextureFormat::RGBA)
                 return false;
             src2Rect = textures[1].second;
