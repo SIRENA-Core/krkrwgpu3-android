@@ -382,11 +382,14 @@ void DrawDeviceD3D::DrawQuadTo(void* target,
     {
         // 仿射四边形：走网格路径（Layer 合成仅支持矩形）
         float tw = (float)Width, th = (float)Height;
+        // wgpu 目标由窗口直接采样（sampleTargetAsWindow），物理行序为自上而下；
+        // DrawMesh 的 NDC 约定以 y=-1 为顶，因此 wgpu 上需翻转 Y。
+        const float ySign = Backend->Capabilities().sampleTargetAsWindow ? -1.0f : 1.0f;
         float v[16] = {
-            cx0 / tw * 2.f, cy0 / th * 2.f, 0.f, 0.f, //
-            cx1 / tw * 2.f, cy1 / th * 2.f, 1.f, 0.f, //
-            cx2 / tw * 2.f, cy2 / th * 2.f, 1.f, 1.f, //
-            cx3 / tw * 2.f, cy3 / th * 2.f, 0.f, 1.f, //
+            cx0 / tw * 2.f, ySign * cy0 / th * 2.f, 0.f, 0.f, //
+            cx1 / tw * 2.f, ySign * cy1 / th * 2.f, 1.f, 0.f, //
+            cx2 / tw * 2.f, ySign * cy2 / th * 2.f, 1.f, 1.f, //
+            cx3 / tw * 2.f, ySign * cy3 / th * 2.f, 0.f, 1.f, //
         };
         uint16_t idx[] = {0, 1, 2, 2, 3, 0};
         Backend->SetBlendMode(LayerToMeshBlendMode(lbm), nullptr);
@@ -493,6 +496,9 @@ static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* lay
         if (sw <= 0.0f || sh <= 0.0f)
             continue;
         float tw = (float)dev->GetWidth(), th = (float)dev->GetHeight();
+        // wgpu 目标的物理行序为自上而下；DrawMesh 的 NDC 约定以 y=-1 为顶，
+        // 需要翻转 Y 才能让图片在直接采样呈现的合成目标里正向落位。
+        const float ySign = backend->Capabilities().sampleTargetAsWindow ? -1.0f : 1.0f;
 
         backend->SetTarget(target);
         backend->ClearTarget(false);
@@ -514,10 +520,10 @@ static void DrawD3DLayerPictures(DrawDeviceD3D* dev, void* target, D3DLayer* lay
             float cx3 = m[0] * l + m[4] * b + m[12];
             float cy3 = m[1] * l + m[5] * b + m[13];
             float v[16] = {
-                cx0 / tw * 2.f, cy0 / th * 2.f, u0, v0, //
-                cx1 / tw * 2.f, cy1 / th * 2.f, u1, v0, //
-                cx2 / tw * 2.f, cy2 / th * 2.f, u1, v1, //
-                cx3 / tw * 2.f, cy3 / th * 2.f, u0, v1, //
+                cx0 / tw * 2.f, ySign * cy0 / th * 2.f, u0, v0, //
+                cx1 / tw * 2.f, ySign * cy1 / th * 2.f, u1, v0, //
+                cx2 / tw * 2.f, ySign * cy2 / th * 2.f, u1, v1, //
+                cx3 / tw * 2.f, ySign * cy3 / th * 2.f, u0, v1, //
             };
             uint16_t idx[] = {0, 1, 2, 2, 3, 0};
             backend->SetBlendMode(LayerToMeshBlendMode(lbm), nullptr);
@@ -659,17 +665,10 @@ void DrawDeviceD3D::RenderFrame()
         if (prevTex)
         {
             float opa = 1.0f - TransitionProgress;
-            float v[16] = {
-                -1.f, -1.f, 0.f, 0.f, //
-                1.f,  -1.f, 1.f, 0.f, //
-                1.f,  1.f, 1.f, 1.f, //
-                -1.f, 1.f, 0.f, 1.f, //
-            };
-            uint16_t idx[] = {0, 1, 2, 2, 3, 0};
             Backend->SetTarget(CompositeTarget);
             Backend->ClearTarget(false);
-            Backend->SetBlendMode(0, nullptr);
-            Backend->DrawMesh(v, 4, idx, 6, prevTex, opa);
+            Backend->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, opa, nullptr);
+            Backend->LayerDrawRect(prevTex, 0, 0, (float)Width, (float)Height);
         }
     }
     if (TransitionActive && TransitionProgress >= 1.0f)
@@ -1280,7 +1279,12 @@ void D3DLayer::DrawEmoteTarget(void* target)
         return;
     Device->GetBackend()->SetTarget(target);
     Device->GetBackend()->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, 1.0f, nullptr);
-    Device->GetBackend()->LayerDrawRect(tex, 0, 0, (float)Device->GetWidth(), (float)Device->GetHeight());
+    // wgpu 上 EmoteTarget 由 DrawMesh 以 y=-1 为顶绘制，物理存储为上下颠倒；
+    // 采样时翻转 V，才能在直接呈现的合成目标里正向显示。
+    const bool flipV = Device->GetBackend()->Capabilities().sampleTargetAsWindow;
+    Device->GetBackend()->LayerDrawRect(tex, 0, 0, (float)Device->GetWidth(),
+                                        (float)Device->GetHeight(), 0.0f,
+                                        flipV ? 1.0f : 0.0f, 1.0f, flipV ? 0.0f : 1.0f);
 }
 
 void D3DLayer::finalize()
