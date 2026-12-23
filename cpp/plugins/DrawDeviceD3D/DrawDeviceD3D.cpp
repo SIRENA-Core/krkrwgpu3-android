@@ -1488,12 +1488,9 @@ void D3DLayer::DrawEmoteTarget(void* target)
         return;
     Device->GetBackend()->SetTarget(target);
     Device->GetBackend()->LayerSetBlend(krkrwgpu3::iTVPRenderBackend::LBM_ALPHA, 1.0f, nullptr);
-    // wgpu 上 EmoteTarget 由 DrawMesh 以 y=-1 为顶绘制，物理存储为上下颠倒；
-    // 采样时翻转 V，才能在直接呈现的合成目标里正向显示。
-    const bool flipV = Device->GetBackend()->Capabilities().sampleTargetAsWindow;
+    // EmoteTarget 已按 meshNDCYUp 以自上而下方向存储，按原 V 方向采样。
     Device->GetBackend()->LayerDrawRect(tex, 0, 0, (float)Device->GetWidth(),
-                                        (float)Device->GetHeight(), 0.0f,
-                                        flipV ? 1.0f : 0.0f, 1.0f, flipV ? 0.0f : 1.0f);
+                                        (float)Device->GetHeight());
 }
 
 void D3DLayer::finalize()
