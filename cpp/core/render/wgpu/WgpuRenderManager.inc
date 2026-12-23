@@ -218,30 +218,40 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         return GetDirtySnapshot(x0, y0, x1, y1, version);
     }
 
-    void AllocateCPU()
+    void ComputePitch()
     {
         const size_t pxSize = (size_t)PixelSize();
         if (Width <= 0 || Height <= 0 || (size_t)Width > (size_t)INT_MAX / pxSize)
         {
             Pitch = 0;
-            std::vector<tjs_uint8>().swap(Pixels);
-            ClearDirty();
             return;
         }
         const size_t pitchBytes = (size_t)Width * pxSize;
         if ((size_t)Height > SIZE_MAX / pitchBytes)
         {
             Pitch = 0;
-            std::vector<tjs_uint8>().swap(Pixels);
-            ClearDirty();
             return;
         }
-        const size_t totalBytes = pitchBytes * (size_t)Height;
         Pitch = (int)pitchBytes;
+    }
+
+    bool AllocateCPU()
+    {
+        ComputePitch();
+        if (Pitch <= 0)
+        {
+            _totalVMemSize -= Pixels.size();
+            std::vector<tjs_uint8>().swap(Pixels);
+            ClearDirty();
+            return false;
+        }
+        const size_t totalBytes = (size_t)Pitch * (size_t)Height;
+        _totalVMemSize -= Pixels.size();
         if (Pixels.capacity() > totalBytes * 2u && Pixels.capacity() > 64u * 1024u)
             std::vector<tjs_uint8>().swap(Pixels);
         Pixels.assign(totalBytes, 0);
-        MarkFullDirty();
+        _totalVMemSize += Pixels.size();
+        return true;
     }
 
     void ReleaseGpuTarget()
@@ -276,7 +286,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
     {
         if (GpuTarget == 0)
             return true;
-        if (GPUChanged && !SyncCPU())
+        if ((GPUChanged || Pixels.empty()) && !SyncCPU())
             return false;
         if (HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(GpuTarget))
         {
@@ -304,26 +314,42 @@ public:
                                      TJSIntegerToString((int)format));
         if (Format == TVPTextureFormat::RGB)
             Format = TVPTextureFormat::RGBA;
-        AllocateCPU();
-        if (pixel && !Pixels.empty() && w > 0 && h > 0)
+        if (pixel)
         {
-            const auto* src = static_cast<const tjs_uint8*>(pixel);
-            if (format == TVPTextureFormat::RGB)
+            if (AllocateCPU() && w > 0 && h > 0)
             {
-                for (unsigned int y = 0; y < h; ++y)
-                    TVPConvert24BitTo32Bit(
-                        reinterpret_cast<tjs_uint32*>(Pixels.data() + (size_t)y * Pitch),
-                        src + static_cast<std::ptrdiff_t>(y) * pitch, w);
+                const auto* src = static_cast<const tjs_uint8*>(pixel);
+                if (format == TVPTextureFormat::RGB)
+                {
+                    for (unsigned int y = 0; y < h; ++y)
+                        TVPConvert24BitTo32Bit(
+                            reinterpret_cast<tjs_uint32*>(Pixels.data() + (size_t)y * Pitch),
+                            src + static_cast<std::ptrdiff_t>(y) * pitch, w);
+                }
+                else
+                {
+                    const size_t rowBytes = (size_t)w * (size_t)PixelSize();
+                    for (unsigned int y = 0; y < h; ++y)
+                        std::memcpy(Pixels.data() + (size_t)y * Pitch,
+                                    src + static_cast<std::ptrdiff_t>(y) * pitch, rowBytes);
+                }
+                MarkFullDirty();
+                CPUChanged.store(true, std::memory_order_relaxed);
+                GPUChanged.store(false, std::memory_order_relaxed);
             }
             else
             {
-                const size_t rowBytes = (size_t)w * (size_t)PixelSize();
-                for (unsigned int y = 0; y < h; ++y)
-                    std::memcpy(Pixels.data() + (size_t)y * Pitch,
-                                src + static_cast<std::ptrdiff_t>(y) * pitch, rowBytes);
+                ClearDirty();
+                CPUChanged.store(false, std::memory_order_relaxed);
             }
         }
-        _totalVMemSize += Pixels.size();
+        else
+        {
+            ComputePitch();
+            ClearDirty();
+            CPUChanged.store(false, std::memory_order_relaxed);
+            GPUChanged.store(false, std::memory_order_relaxed);
+        }
     }
 
     ~tTVPWgpuTexture2D() override
@@ -338,7 +364,7 @@ public:
                GpuEpoch == krkrwgpu3::wg::PresenterEpoch();
     }
 
-    bool IsGpuDirty() const { return GPUChanged; }
+    bool IsGpuDirty() const { return GPUChanged || Pixels.empty(); }
 
     // Allocates GPU target without uploading CPU shadow (for full GPU overwrite).
     uint64_t EnsureGpuTargetForOverwrite(const tTVPWgpuTexture2D* pin0 = nullptr,
@@ -372,6 +398,11 @@ public:
                 return 0;
             GpuEpoch = epoch;
             cache.LinkFront(this, needed);
+            if (Pixels.empty() && !krkrwgpu3::wg::TargetClear(GpuTarget, 0))
+            {
+                ReleaseGpuTarget();
+                return 0;
+            }
         }
         else
         {
@@ -412,7 +443,26 @@ public:
             GpuEpoch = epoch;
             freshlyCreated = true;
             cache.LinkFront(this, needed);
-            MarkCPUFullDirty();
+            if (!Pixels.empty())
+            {
+                MarkCPUFullDirty();
+            }
+            else
+            {
+                if (!krkrwgpu3::wg::TargetClear(GpuTarget, 0))
+                {
+                    ReleaseGpuTarget();
+                    return 0;
+                }
+                std::lock_guard<std::mutex> lock(DirtyMutex);
+                CPUChanged.store(false, std::memory_order_relaxed);
+                GPUChanged.store(false, std::memory_order_relaxed);
+                DirtyX0 = Width;
+                DirtyY0 = Height;
+                DirtyX1 = 0;
+                DirtyY1 = 0;
+                ++DirtyVersion;
+            }
         }
         else
         {
@@ -495,7 +545,68 @@ public:
     bool SyncCPU()
     {
         std::lock_guard<std::mutex> syncLock(SyncMutex);
-        if (!GPUChanged || Format != TVPTextureFormat::RGBA)
+        if (Format != TVPTextureFormat::RGBA)
+        {
+            if (Pixels.empty() && !AllocateCPU())
+                return false;
+            std::lock_guard<std::mutex> lock(DirtyMutex);
+            CPUChanged.store(false, std::memory_order_relaxed);
+            GPUChanged.store(false, std::memory_order_relaxed);
+            return true;
+        }
+        if (Pixels.empty())
+        {
+            bool live = HasLiveGpuTarget();
+            if (!live && GpuTarget != 0)
+            {
+                if (krkrwgpu3::wg::IsReady() &&
+                    GpuEpoch == krkrwgpu3::wg::PresenterEpoch())
+                    krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
+                if (InLru)
+                    TVPGetWgpuGpuCache().Unlink(this);
+                GpuTarget = 0;
+                GpuEpoch = 0;
+                GpuBytes = 0;
+            }
+            if (!AllocateCPU())
+                return false;
+            if (live)
+            {
+                const uint64_t readbackBegin = TVPGetRoughTickCount();
+                const bool readbackOk = krkrwgpu3::wg::TargetReadTopDown(
+                    GpuTarget, Pixels.data(), Pixels.size(), (uint32_t)Pitch);
+                const uint64_t readbackEnd = TVPGetRoughTickCount();
+                const uint64_t readbackMs = readbackEnd - readbackBegin;
+                static uint64_t lastSlowReadbackLog = 0;
+                if (!readbackOk ||
+                    (readbackMs >= 50 && readbackEnd - lastSlowReadbackLog >= 1000))
+                {
+                    if (readbackOk)
+                        lastSlowReadbackLog = readbackEnd;
+                    TVPAddImportantLog(ttstr(TJS_N("wgpu readback ")) +
+                                       ttstr((tjs_int)Width) + TJS_N("x") +
+                                       ttstr((tjs_int)Height) +
+                                       (readbackOk ? TJS_N(" ok ") : TJS_N(" failed ")) +
+                                       ttstr((tjs_int)readbackMs) + TJS_N("ms"));
+                }
+                if (!readbackOk)
+                {
+                    _totalVMemSize -= Pixels.size();
+                    std::vector<tjs_uint8>().swap(Pixels);
+                    return false;
+                }
+            }
+            std::lock_guard<std::mutex> lock(DirtyMutex);
+            CPUChanged.store(false, std::memory_order_relaxed);
+            GPUChanged.store(false, std::memory_order_relaxed);
+            DirtyX0 = Width;
+            DirtyY0 = Height;
+            DirtyX1 = 0;
+            DirtyY1 = 0;
+            ++DirtyVersion;
+            return true;
+        }
+        if (!GPUChanged)
             return true;
         if (!HasLiveGpuTarget())
         {
@@ -526,12 +637,6 @@ public:
                 std::lock_guard<std::mutex> lock(DirtyMutex);
                 GPUChanged.store(false, std::memory_order_relaxed);
             }
-            return true;
-        }
-        if (Pixels.empty())
-        {
-            std::lock_guard<std::mutex> lock(DirtyMutex);
-            GPUChanged.store(false, std::memory_order_relaxed);
             return true;
         }
         int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
@@ -585,13 +690,25 @@ public:
     bool IsStatic() override { return false; }
     bool IsOpaque() override { return false; }
 
-    bool IsCPUResident() const override { return !GPUChanged; }
+    bool IsCPUResident() const override { return !GPUChanged && !Pixels.empty(); }
     void* GetTextureHandle() override
     {
         return reinterpret_cast<void*>(static_cast<uintptr_t>(GetGpuTarget()));
     }
     void MarkCPUModified() override
     {
+        if (Pixels.empty())
+        {
+            // Full-write callers discard the old image before overwriting every
+            // pixel; allocate a fresh shadow without reading the GPU back.
+            if (!AllocateCPU())
+                return;
+            std::lock_guard<std::mutex> lock(DirtyMutex);
+            MarkFullDirtyLocked();
+            CPUChanged.store(true, std::memory_order_relaxed);
+            GPUChanged.store(false, std::memory_order_relaxed);
+            return;
+        }
         MarkCPUFullDirty();
     }
     void InvalidateCPUCache() override
@@ -627,15 +744,15 @@ public:
     }
     uint32_t GetPoint(int x, int y) override
     {
-        if (Pixels.empty() || x < 0 || y < 0 || x >= (int)Width || y >= (int)Height)
+        if (x < 0 || y < 0 || x >= (int)Width || y >= (int)Height)
             return 0;
         if (Format == TVPTextureFormat::Gray)
         {
-            if (!SyncCPU())
+            if (!SyncCPU() || Pixels.empty())
                 return 0;
             return Pixels[(size_t)y * (size_t)Pitch + (size_t)x];
         }
-        if (!GPUChanged)
+        if (!Pixels.empty() && !GPUChanged)
             return reinterpret_cast<const uint32_t*>(Pixels.data() + (size_t)y * (size_t)Pitch)[x];
         // Hit tests and pixel getters often read one pixel from a GPU-resident
         // layer; avoid syncing the entire CPU shadow for a single sample.
@@ -645,7 +762,7 @@ public:
             if (krkrwgpu3::wg::TargetReadPixel(GpuTarget, (uint32_t)x, (uint32_t)y, color))
                 return color;
         }
-        if (!SyncCPU())
+        if (!SyncCPU() || Pixels.empty())
             return 0;
         return reinterpret_cast<const uint32_t*>(Pixels.data() + (size_t)y * (size_t)Pitch)[x];
     }
@@ -666,7 +783,7 @@ public:
                 int pitch,
                 const tTVPRect& rc) override
     {
-        if (!pixel || Pixels.empty())
+        if (!pixel)
             return;
         const bool rgbToRgba = (format == TVPTextureFormat::RGB && Format == TVPTextureFormat::RGBA);
         if (!rgbToRgba && format != Format)
@@ -685,7 +802,12 @@ public:
             (dstLeft == 0 && dstTop == 0 && copyWidth == (int)Width && copyHeight == (int)Height);
         if (!fullOverwrite)
         {
-            if (!SyncCPU())
+            if (!SyncCPU() || Pixels.empty())
+                return;
+        }
+        else if (Pixels.empty())
+        {
+            if (!AllocateCPU())
                 return;
         }
         const int srcBpp = (format == TVPTextureFormat::RGB)
@@ -722,9 +844,11 @@ public:
         ReleaseGpuTarget();
         Width = w;
         Height = h;
-        AllocateCPU();
-        _totalVMemSize += Pixels.size();
-        MarkCPUFullDirty();
+        std::vector<tjs_uint8>().swap(Pixels);
+        ComputePitch();
+        ClearDirty();
+        CPUChanged.store(false, std::memory_order_relaxed);
+        GPUChanged.store(false, std::memory_order_relaxed);
     }
     bool GetTextureData(void* picData, tjs_int& pic_pitch) override
     {

@@ -15,6 +15,7 @@
 #include "wgpu/Output.h"
 #endif
 #include "TVPApplication.h"
+#include "TVPEvent.h"
 #include "RenderManager.h"
 #include "WindowIntf.h"
 #include "MainWindowLayer.h"
@@ -339,6 +340,8 @@ void HostOnEnterBackground(void*)
 {
     inBackground.store(true);
     ++outputGeneration;
+    if (applicationEntered)
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_DEACTIVATE);
 }
 
 void HostOnEnterForeground(void*)
