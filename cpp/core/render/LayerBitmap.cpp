@@ -2235,7 +2235,7 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage)
             newbitmap = GetRenderManager()->CreateTexture2D(nullptr, 0, w, h, Bitmap->GetFormat());
 
         if (!newbitmap)
-            return;
+            TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
         Bitmap->Release();
         Bitmap = newbitmap;
 
@@ -2355,7 +2355,7 @@ void tTVPNativeBaseBitmap::Independ()
     iTVPTexture2D* newb =
         GetRenderManager()->CreateTexture2D(Bitmap->GetWidth(), Bitmap->GetHeight(), Bitmap);
     if (!newb)
-        return;
+        TVPThrowExceptionMessage(TJS_N("Failed to make bitmap independent"));
     Bitmap->Release();
     Bitmap = newb;
     FontChanged = true; // informs internal font information is invalidated
@@ -2377,9 +2377,12 @@ void tTVPNativeBaseBitmap::Recreate()
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp)
 {
-    Bitmap->Release();
-    Bitmap = GetRenderManager()->CreateTexture2D(
+    iTVPTexture2D* newb = GetRenderManager()->CreateTexture2D(
         nullptr, 0, w, h, bpp == 8 ? TVPTextureFormat::Gray : TVPTextureFormat::RGBA);
+    if (!newb)
+        TVPThrowExceptionMessage(TJS_N("Failed to recreate bitmap"));
+    Bitmap->Release();
+    Bitmap = newb;
     FontChanged = true; // informs internal font information is invalidated
 }
 

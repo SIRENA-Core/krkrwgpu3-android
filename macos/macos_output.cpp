@@ -99,13 +99,13 @@ void ClearOutputView()
 
 uint64_t Prepare(bool startup)
 {
+    std::lock_guard<std::mutex> lock(mutex);
     if (startup)
     {
         error = false;
         lastError = nullptr;
         lastErrorText.clear();
     }
-    std::lock_guard<std::mutex> lock(mutex);
     commands.clear();
     if (surface && generation != 0)
     {
@@ -212,6 +212,7 @@ void Failed()
 
 bool TrimCaches()
 {
+    std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_presenter_trim_caches(presenter);
 }
 

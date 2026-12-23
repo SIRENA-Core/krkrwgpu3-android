@@ -698,9 +698,12 @@ void DrawDeviceD3D::PresentToWindow()
         uint8_t* pixels = Backend->LockTarget(CompositeTarget, pitch);
         if (pixels)
         {
-            Backend->UpdateWindowTexture(WindowTexture, pixels, Width, Height, pitch, 0, 0, Width,
-                                         Height);
+            const bool uploaded = Backend->UpdateWindowTexture(WindowTexture, pixels, Width,
+                                                               Height, pitch, 0, 0, Width,
+                                                               Height);
             Backend->UnlockTarget(CompositeTarget);
+            if (!uploaded)
+                return;
         }
         else
             return;

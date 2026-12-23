@@ -148,6 +148,10 @@ void Close()
     submitted = 0;
     commands.clear();
     current.reset();
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        startupWake = false;
+    }
     error = false;
 }
 
@@ -220,7 +224,7 @@ const char* LastError()
 
 uint64_t Generation()
 {
-    return current ? current->id : 0;
+    return surface && current ? current->id : 0;
 }
 
 bool IsReady()
@@ -437,6 +441,7 @@ void SetFailNextTextureUploadForTest(int count)
 
 bool InitHeadlessForTest()
 {
+    commands.clear();
     if (!presenter)
     {
         presenter = krwg_presenter_create();

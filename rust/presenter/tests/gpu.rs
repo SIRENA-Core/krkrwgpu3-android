@@ -1242,3 +1242,89 @@ fn gpu_generated_mask_stays_aligned() {
     }
     assert_eq!(result, [[255, 255, 0, 0], [255, 255, 0, 0], [0, 0, 255, 255]]);
 }
+
+#[test]
+fn layer_op_src2_self_alias_uses_src2_rect_origin() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let dst = r.create_target(4, 4);
+    let src = r.create_texture(4, 4);
+    let mut dst_px = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let p = &mut dst_px[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+            p[0] = (x * 40 + 10) as u8;
+            p[1] = (y * 40 + 10) as u8;
+            p[2] = 0;
+            p[3] = 255;
+        }
+    }
+    assert!(r.upload_target_rect(dst, 0, 0, 4, 4, 16, &dst_px));
+    assert!(r.upload_texture(src, 0, 0, 4, 4, 16, &[0, 0, 255, 255].repeat(16)));
+    assert!(r.layer_op(&LayerOp {
+        dst,
+        src,
+        src2: dst,
+        dst_rect: [0, 0, 2, 2],
+        src_rect: [0, 0, 2, 2],
+        src2_rect: [1, 1, 2, 2],
+        mode: 28, // ConstAlphaBlend_SD_a: mix(src, src2, opacity)
+        flags: 0,
+        opacity: 0.5,
+        fill_color: [0.0; 4],
+        src3: 0,
+        src3_rect: [0; 4],
+        param0: 0,
+        param1: 0,
+    }));
+    let mut out = vec![0u8; 4 * 4 * 4];
+    assert!(r.read_target_top_down(dst, &mut out, 16));
+    // dst(0,0) should mix src(0,0) with dst(1,1), not dst(0,0).
+    let g = out[1] as i32;
+    assert!((g - 25).abs() <= 2, "green={g} out={out:?}");
+}
+
+#[test]
+fn orthogonal_snapshot_requirements_flush_instead_of_dropping_frame() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let a = r.create_target(4096, 1);
+    let b = r.create_target(1, 4096);
+    let src = r.create_texture(1, 1);
+    assert!(r.upload_texture(src, 0, 0, 1, 1, 4, &[255, 255, 255, 255]));
+    for (dst, rect) in [(a, [0u32, 0, 4096, 1]), (b, [0u32, 0, 1, 4096])] {
+        assert!(r.layer_op(&LayerOp {
+            dst,
+            src,
+            src2: 0,
+            dst_rect: rect,
+            src_rect: [0, 0, 1, 1],
+            src2_rect: [0; 4],
+            mode: 20, // AlphaBlend_d: needs destination snapshot
+            flags: 0,
+            opacity: 0.5,
+            fill_color: [0.0; 4],
+            src3: 0,
+            src3_rect: [0; 4],
+            param0: 0,
+            param1: 0,
+        }));
+    }
+    assert!(r.flush_and_poll().is_ok());
+}
+
+#[test]
+fn read_target_rect_rejects_zero_extent() {
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, &queue);
+    let target = r.create_target(4, 4);
+    let mut out = vec![0u8; 4 * 4 * 4];
+    assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 0, &mut out, 16));
+    assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 1, &mut out, 16));
+}

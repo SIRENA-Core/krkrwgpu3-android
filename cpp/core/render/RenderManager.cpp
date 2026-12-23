@@ -19,9 +19,11 @@
 #if defined(KR_ENABLE_WGPU)
 #include "TVPCompositor.h"
 #include "wgpu/Output.h"
+#include <atomic>
 #include <climits>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <vector>
 #endif
 
@@ -4940,8 +4942,8 @@ public:
             if (isSrcRect)
                 do
                 {
-                    tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[2].x, dstpt[2].y);
-                    tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[2].x, srcpt[2].y);
+                    tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[3].x, dstpt[3].y);
+                    tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[3].x, srcpt[3].y);
                     if (dstrect.left > dstrect.right || dstrect.top > dstrect.bottom ||
                         refrect.left > refrect.right || refrect.top > refrect.bottom)
                         break;

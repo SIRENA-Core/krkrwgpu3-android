@@ -122,6 +122,9 @@ public:
         (void)fallbackPitch;
         return true;
     }
+    // Force-detach a window alias before destroying the target, even when the
+    // content-preserving copy failed. The window falls back to its texture.
+    virtual void ClearWindowAlias(uint64_t resourceId) { (void)resourceId; }
 
     virtual void* CreateTarget(int width, int height) = 0;
     virtual void DestroyTarget(void* target) = 0;
@@ -352,5 +355,6 @@ bool TVPInvalidateWindowAlias(uint64_t resourceId,
                               int fallbackWidth = 0,
                               int fallbackHeight = 0,
                               int fallbackPitch = 0);
+void TVPClearWindowAlias(uint64_t resourceId);
 void TVPClearAllTexture();
 } // namespace krkrwgpu3

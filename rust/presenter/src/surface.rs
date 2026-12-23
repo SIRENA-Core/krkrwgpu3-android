@@ -688,14 +688,22 @@ pub unsafe extern "C" fn krwg_present_layers(
     let frame = match s.surface.get_current_texture() {
         CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
         CurrentSurfaceTexture::Timeout => {
-            let _ = p.renderer.flush_and_poll();
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
             return 0;
         }
         // Occluded is a normal transient state (fullscreen/minimize/covered
         // window). Flush any offscreen work and signal it separately so hosts
         // skip the frame without counting a failed present.
         CurrentSurfaceTexture::Occluded => {
-            let _ = p.renderer.flush_and_poll();
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
             return -3;
         }
         CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
@@ -705,12 +713,16 @@ pub unsafe extern "C" fn krwg_present_layers(
             let scope = p.device.push_error_scope(ErrorFilter::Validation);
             s.surface.configure(&p.device, &s.config);
             let configure_error = block_on(scope.pop());
-            let _ = p.renderer.flush_and_poll();
             if let Some(error) = configure_error {
                 set_last_error(format!(
                     "surface reconfigure failed: {}",
                     summarize_wgpu_error(&error)
                 ));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
                 p.failed.store(true, Ordering::Release);
                 return -1;
             }

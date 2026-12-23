@@ -47,7 +47,8 @@ public:
     bool EvictForAllocation(size_t neededBytes,
                             const tTVPWgpuTexture2D* pin0 = nullptr,
                             const tTVPWgpuTexture2D* pin1 = nullptr,
-                            const tTVPWgpuTexture2D* pin2 = nullptr);
+                            const tTVPWgpuTexture2D* pin2 = nullptr,
+                            const tTVPWgpuTexture2D* pin3 = nullptr);
     void TrimToBudget(size_t targetBytes, size_t targetCount, bool evictDirty = true);
     void OnCompact(tjs_int level) override;
 };
@@ -71,8 +72,10 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
     tTVPWgpuTexture2D* LruPrev = nullptr;
     tTVPWgpuTexture2D* LruNext = nullptr;
     bool InLru = false;
-    bool CPUChanged = true;
-    bool GPUChanged = false;
+    std::atomic<bool> CPUChanged{true};
+    std::atomic<bool> GPUChanged{false};
+    std::mutex SyncMutex;
+    mutable std::mutex DirtyMutex;
     int DirtyX0 = 0;
     int DirtyY0 = 0;
     int DirtyX1 = 0;
@@ -82,6 +85,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
 
     void MarkFullDirty()
     {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
         DirtyX0 = 0;
         DirtyY0 = 0;
         DirtyX1 = Width;
@@ -90,6 +94,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
 
     void ClearDirty()
     {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
         DirtyX0 = Width;
         DirtyY0 = Height;
         DirtyX1 = 0;
@@ -104,6 +109,7 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         y1 = std::max(0, std::min(y1, (int)Height));
         if (x0 >= x1 || y0 >= y1)
             return;
+        std::lock_guard<std::mutex> lock(DirtyMutex);
         if (DirtyX0 >= DirtyX1 || DirtyY0 >= DirtyY1)
         {
             DirtyX0 = x0;
@@ -118,6 +124,16 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
             DirtyX1 = std::max(DirtyX1, x1);
             DirtyY1 = std::max(DirtyY1, y1);
         }
+    }
+
+    bool GetDirtyRect(int& x0, int& y0, int& x1, int& y1) const
+    {
+        std::lock_guard<std::mutex> lock(DirtyMutex);
+        x0 = DirtyX0;
+        y0 = DirtyY0;
+        x1 = DirtyX1;
+        y1 = DirtyY1;
+        return x0 < x1 && y0 < y1;
     }
 
     void AllocateCPU()
@@ -154,7 +170,8 @@ class tTVPWgpuTexture2D : public iTVPTexture2D
         {
             if (krkrwgpu3::wg::IsReady() && GpuEpoch == krkrwgpu3::wg::PresenterEpoch())
             {
-                krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
+                if (!krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget))
+                    krkrwgpu3::TVPClearWindowAlias(GpuTarget);
                 krkrwgpu3::wg::TargetDestroy(GpuTarget);
             }
             GpuTarget = 0;
@@ -270,7 +287,7 @@ public:
             const size_t needed = (size_t)Width * (size_t)Height * 4u;
             auto& cache = TVPGetWgpuGpuCache();
             cache.EnsureHookRegistered();
-            if (!cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2))
+            if (!cache.EvictForAllocation(needed, this, pin0, pin1, pin2))
                 return 0;
             GpuTarget = krkrwgpu3::wg::TargetCreate((uint32_t)Width, (uint32_t)Height);
             if (GpuTarget == 0)
@@ -311,7 +328,7 @@ public:
             const size_t needed = (size_t)Width * (size_t)Height * 4u;
             auto& cache = TVPGetWgpuGpuCache();
             cache.EnsureHookRegistered();
-            if (!cache.EvictForAllocation(needed, this, pin0, pin1 ? pin1 : pin2))
+            if (!cache.EvictForAllocation(needed, this, pin0, pin1, pin2))
                 return 0;
             GpuTarget = krkrwgpu3::wg::TargetCreate((uint32_t)Width, (uint32_t)Height);
             if (GpuTarget == 0)
@@ -329,11 +346,13 @@ public:
         }
         if (CPUChanged && !GPUChanged)
         {
-            const int x0 = std::max(0, std::min(DirtyX0, (int)Width));
-            const int y0 = std::max(0, std::min(DirtyY0, (int)Height));
-            const int x1 = std::max(0, std::min(DirtyX1, (int)Width));
-            const int y1 = std::max(0, std::min(DirtyY1, (int)Height));
-            if (x1 > x0 && y1 > y0 && !Pixels.empty())
+            int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+            const bool hasDirty = GetDirtyRect(dx0, dy0, dx1, dy1);
+            const int x0 = std::max(0, std::min(dx0, (int)Width));
+            const int y0 = std::max(0, std::min(dy0, (int)Height));
+            const int x1 = std::max(0, std::min(dx1, (int)Width));
+            const int y1 = std::max(0, std::min(dy1, (int)Height));
+            if (hasDirty && x1 > x0 && y1 > y0 && !Pixels.empty())
             {
                 const uint32_t dw = (uint32_t)(x1 - x0);
                 const uint32_t dh = (uint32_t)(y1 - y0);
@@ -369,13 +388,21 @@ public:
 
     bool SyncCPU()
     {
+        std::lock_guard<std::mutex> syncLock(SyncMutex);
         if (!GPUChanged || Format != TVPTextureFormat::RGBA)
             return true;
         if (!HasLiveGpuTarget())
         {
+            const bool staleEpoch =
+                GpuTarget != 0 &&
+                (!krkrwgpu3::wg::IsReady() ||
+                 GpuEpoch != krkrwgpu3::wg::PresenterEpoch());
             if (GpuTarget != 0)
             {
-                krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
+                // Only a still-live target in the current presenter may touch
+                // the window alias; stale numeric IDs may be reused.
+                if (krkrwgpu3::wg::IsReady() && GpuEpoch == krkrwgpu3::wg::PresenterEpoch())
+                    krkrwgpu3::TVPInvalidateWindowAlias(GpuTarget);
                 if (InLru)
                     TVPGetWgpuGpuCache().Unlink(this);
                 GpuTarget = 0;
@@ -383,6 +410,13 @@ public:
                 GpuBytes = 0;
             }
             GPUChanged = false;
+            if (staleEpoch)
+            {
+                // The presenter was reset and the GPU shadow is gone; ensure
+                // the CPU shadow is re-uploaded if a new target is created.
+                CPUChanged = true;
+                MarkFullDirty();
+            }
             return true;
         }
         if (Pixels.empty())
@@ -390,12 +424,15 @@ public:
             GPUChanged = false;
             return true;
         }
-        const int x0 = std::max(0, std::min(DirtyX0, (int)Width));
-        const int y0 = std::max(0, std::min(DirtyY0, (int)Height));
-        const int x1 = std::max(0, std::min(DirtyX1, (int)Width));
-        const int y1 = std::max(0, std::min(DirtyY1, (int)Height));
-        const bool fullRect = x0 >= x1 || y0 >= y1 || (x0 == 0 && y0 == 0 && x1 == (int)Width &&
-                                                       y1 == (int)Height);
+        int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+        const bool hasDirty = GetDirtyRect(dx0, dy0, dx1, dy1);
+        const int x0 = std::max(0, std::min(dx0, (int)Width));
+        const int y0 = std::max(0, std::min(dy0, (int)Height));
+        const int x1 = std::max(0, std::min(dx1, (int)Width));
+        const int y1 = std::max(0, std::min(dy1, (int)Height));
+        const bool fullRect = !hasDirty || x0 >= x1 || y0 >= y1 ||
+                              (x0 == 0 && y0 == 0 && x1 == (int)Width &&
+                               y1 == (int)Height);
         const uint64_t readbackBegin = TVPGetRoughTickCount();
         bool readbackOk;
         if (fullRect)
@@ -449,7 +486,19 @@ public:
         GPUChanged = false;
         MarkFullDirty();
     }
-    void InvalidateCPUCache() override { MarkGPUChanged(); }
+    void InvalidateCPUCache() override
+    {
+        if (Format == TVPTextureFormat::RGBA)
+        {
+            MarkGPUChanged();
+        }
+        else
+        {
+            CPUChanged = true;
+            GPUChanged = false;
+            MarkFullDirty();
+        }
+    }
 
     const void* GetScanLineForRead(tjs_uint line) override
     {
@@ -662,10 +711,11 @@ void tTVPWgpuGpuCache::Touch(tTVPWgpuTexture2D* tex)
 bool tTVPWgpuGpuCache::EvictForAllocation(size_t neededBytes,
                                           const tTVPWgpuTexture2D* pin0,
                                           const tTVPWgpuTexture2D* pin1,
-                                          const tTVPWgpuTexture2D* pin2)
+                                          const tTVPWgpuTexture2D* pin2,
+                                          const tTVPWgpuTexture2D* pin3)
 {
     auto isProtected = [&](const tTVPWgpuTexture2D* t) {
-        return t == pin0 || t == pin1 || t == pin2 ||
+        return t == pin0 || t == pin1 || t == pin2 || t == pin3 ||
                (t->HasLiveGpuTarget() && krkrwgpu3::TVPIsWindowAliasedTarget(t->GpuTarget));
     };
     auto overBudget = [&]() {
@@ -887,7 +937,7 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
             if (wgpuRule && wgpuRule->GetFormat() == TVPTextureFormat::RGBA)
             {
                 rulePin = wgpuRule;
-                src3Id = wgpuRule->GetGpuTarget(target, source);
+                src3Id = wgpuRule->GetGpuTarget(target, source, source2);
             }
             else
             {
@@ -923,15 +973,14 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
                                                                     rh, rf);
                 }
                 rulePin = tempRule.get();
-                src3Id = tempRule->GetGpuTarget(target, source);
+                src3Id = tempRule->GetGpuTarget(target, source, source2);
             }
             if (!src3Id)
                 return false;
         }
         if (source)
         {
-            srcId = source->GetGpuTarget(target, source2 ? source2 : rulePin,
-                                          source2 ? rulePin : nullptr);
+            srcId = source->GetGpuTarget(target, source2, rulePin);
             if (!srcId)
                 return false;
         }
@@ -946,9 +995,9 @@ class tTVPWgpuRenderManager : public tTVPSoftwareRenderManager
                                    rctar.right == (tjs_int)target->GetWidth() &&
                                    rctar.bottom == (tjs_int)target->GetHeight() &&
                                    target != source && target != source2;
-        const uint64_t dstId = fullOverwrite
-                                   ? target->EnsureGpuTargetForOverwrite(source, source2, rulePin)
-                                   : target->GetGpuTarget(source, source2, rulePin);
+        const uint64_t dstId =
+            fullOverwrite ? target->EnsureGpuTargetForOverwrite(source, source2, rulePin)
+                          : target->GetGpuTarget(source, source2, rulePin);
         if (!dstId)
             return false;
 
@@ -1160,8 +1209,8 @@ public:
                      isDoubleEqual(dstpt[1].x, dstpt[3].x) &&
                      isDoubleEqual(dstpt[0].x, dstpt[2].x) &&
                      isDoubleEqual(dstpt[2].y, dstpt[3].y);
-            dstrect = tTVPRect(dstpt[0].x, dstpt[0].y, dstpt[2].x, dstpt[2].y);
-            refrect = tTVPRect(srcpt[0].x, srcpt[0].y, srcpt[2].x, srcpt[2].y);
+            dstrect = tTVPRect(dstpt[0].x, dstpt[0].y, dstpt[3].x, dstpt[3].y);
+            refrect = tTVPRect(srcpt[0].x, srcpt[0].y, srcpt[3].x, srcpt[3].y);
         }
         else
         {
@@ -1203,7 +1252,7 @@ public:
         const tjs_int rw = refrect.get_width();
         const tjs_int rh = refrect.get_height();
         if (dw <= 0 || dh <= 0)
-            return true;
+            return false;
         if (rcdest.left > dstrect.left)
             refrect.left += (float)rw / dw * (rcdest.left - dstrect.left);
         if (rcdest.right < dstrect.right)

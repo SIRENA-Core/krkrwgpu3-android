@@ -299,6 +299,8 @@ void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite(tjs_int destLeft,
     if (destLeft != 0 || destTop != 0 || width < bw || height < bh)
         return;
     Bitmap->Independ();
+    if (!Bitmap->IsIndependent())
+        return;
     iTVPTexture2D* tex = Bitmap->GetTexture();
     if (tex && !tex->IsCPUResident())
         tex->MarkCPUModified();

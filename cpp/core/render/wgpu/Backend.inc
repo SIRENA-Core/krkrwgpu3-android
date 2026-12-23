@@ -11,6 +11,8 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
         uint32_t probeFrame = 0;
         std::vector<uint8_t> probeMirror;
         bool probeMirrorValid = false;
+        bool probeNeedsRefresh = false;
+        bool probeFallbackFailed = false;
     };
     std::unordered_map<void*, WindowTexture> windows;
     std::vector<uint8_t> probeReadback;
@@ -178,7 +180,7 @@ public:
     RenderCapabilities Capabilities() const override
     {
 #if defined(KR_WGPU_GPU_MESH)
-        return {false, true, true, false};
+        return {false, false, true, false};
 #else
         return {false, false, false, true};
 #endif
@@ -262,6 +264,8 @@ public:
         // a static final frame cannot keep stale stats.
         m.hasProbeStats = false;
         m.probeFrame = 0;
+        m.probeNeedsRefresh = false;
+        m.probeFallbackFailed = false;
         if (ProbeEnabled() && m.probeMirrorValid)
         {
             SampleSceneProbe(m.probeMirror.data(), static_cast<int>(dstPitch), w, h, m.probeStats);
@@ -299,6 +303,8 @@ public:
                 SampleSceneProbe(probeReadback.data(), (int)pitch, m.width, m.height, stats);
                 m.probeMirror.assign(probeReadback.begin(), probeReadback.begin() + bytes);
                 m.probeMirrorValid = true;
+                m.probeNeedsRefresh = false;
+                m.probeFallbackFailed = false;
             }
         }
         wg::TargetDestroy(scratch);
@@ -314,13 +320,18 @@ public:
             x < 0 || y < 0 || dw <= 0 || dh <= 0 || x > w - dw || y > h - dh || pitch / 4 < dw)
             return false;
         auto& m = it->second;
-        const size_t span = size_t(pitch) * (size_t)(dh - 1) + (size_t)dw * 4;
+        const bool fullFrame = (x == 0 && y == 0 && dw == w && dh == h);
+        // When detaching an alias with a partial upload, first preserve the
+        // currently displayed target content in the window texture.
+        if (m.aliasTarget != 0 && !fullFrame)
+        {
+            if (!m.texture || !wg::TargetCopyToTexture(m.aliasTarget, m.texture))
+                return false;
+        }
+        const size_t span = size_t(pitch) * (size_t)(dh - 1) + size_t(dw) * 4;
         if (!wg::TextureUpload(m.texture, (uint32_t)x, (uint32_t)y, (uint32_t)dw, (uint32_t)dh,
                                (uint32_t)pitch, src, span))
-        {
-            wg::Failed();
             return false;
-        }
         // Only drop the alias after the CPU fallback upload has actually landed.
         if (m.aliasTarget != 0)
         {
@@ -329,6 +340,8 @@ public:
             m.probeMirror.clear();
             m.probeMirror.shrink_to_fit();
             m.probeMirrorValid = false;
+            m.probeNeedsRefresh = false;
+            m.probeFallbackFailed = false;
         }
         UpdateProbeMirror(m, src, w, h, pitch, x, y, dw, dh);
         return true;
@@ -358,6 +371,8 @@ public:
             ResetProbe(it->second);
             it->second.probeMirror.clear();
             it->second.probeMirrorValid = false;
+            it->second.probeNeedsRefresh = false;
+            it->second.probeFallbackFailed = false;
             return false;
         }
         const uint64_t nextAlias = static_cast<uint64_t>(sourceTexture);
@@ -368,6 +383,8 @@ public:
             it->second.probeMirror.clear();
             it->second.probeMirror.shrink_to_fit();
             it->second.probeMirrorValid = false;
+            it->second.probeNeedsRefresh = false;
+            it->second.probeFallbackFailed = false;
         }
         TVPRequestPresent();
         return true;
@@ -430,15 +447,35 @@ public:
             }
             else
             {
-                // GPU copy preserved the displayed pixels, so existing probe
-                // statistics remain valid. Drop the stale CPU mirror; a later
-                // probe can rebuild it from the fallback window texture.
+                // GPU copy preserved the displayed pixels; keep current stats
+                // valid but mark them for a fallback-texture refresh so stale
+                // alias samples are updated on the next probe.
                 m.probeMirror.clear();
                 m.probeMirrorValid = false;
                 m.probeFrame = 0;
+                m.probeNeedsRefresh = true;
+                m.probeFallbackFailed = false;
             }
         }
         return ok;
+    }
+
+    void ClearWindowAlias(uint64_t resourceId) override
+    {
+        if (resourceId == 0)
+            return;
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            if (m.aliasTarget != resourceId)
+                continue;
+            m.aliasTarget = 0;
+            ResetProbe(m);
+            m.probeMirror.clear();
+            m.probeMirrorValid = false;
+            m.probeNeedsRefresh = false;
+            m.probeFallbackFailed = false;
+        }
     }
 
     bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override
@@ -461,18 +498,39 @@ public:
                     m.hasProbeStats = true;
                 }
             }
-            if (!m.hasProbeStats && m.aliasTarget == 0 && ProbeEnabled())
+            if (m.aliasTarget == 0 && ProbeEnabled())
             {
-                if (m.probeMirrorValid &&
+                if (m.probeNeedsRefresh && !m.probeFallbackFailed)
+                {
+                    m.probeNeedsRefresh = false;
+                    if (ProbeWindowTextureFallback(m, m.probeStats))
+                    {
+                        m.hasProbeStats = true;
+                        m.probeFallbackFailed = false;
+                    }
+                    else
+                    {
+                        m.probeFallbackFailed = true;
+                    }
+                }
+                if (!m.hasProbeStats && m.probeMirrorValid &&
                     m.probeMirror.size() == size_t(m.width) * 4 * size_t(m.height))
                 {
                     SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height,
                                      m.probeStats);
                     m.hasProbeStats = true;
                 }
-                else if (ProbeWindowTextureFallback(m, m.probeStats))
+                else if (!m.hasProbeStats && !m.probeMirrorValid && !m.probeFallbackFailed)
                 {
-                    m.hasProbeStats = true;
+                    if (ProbeWindowTextureFallback(m, m.probeStats))
+                    {
+                        m.hasProbeStats = true;
+                        m.probeFallbackFailed = false;
+                    }
+                    else
+                    {
+                        m.probeFallbackFailed = true;
+                    }
                 }
             }
 
@@ -546,6 +604,11 @@ public:
     {
         if (QueueGpuWindowTexture(handle, x, y, w, h, 1))
             return;
+        if (windows.find(handle) != windows.end())
+        {
+            Draw(handle, x, y, w, h, 1);
+            return;
+        }
         const float rect[4] = {x / width, y / height, w / width, h / height};
         auto* image = FindTexture(handle);
         if (!image || !UploadOverlay(image->pixels.data(), image->width, image->height,
@@ -623,6 +686,7 @@ public:
         if (maskTarget == handle)
             maskTarget = nullptr;
         InvalidateWindowAlias(it->second.id);
+        ClearWindowAlias(it->second.id);
         wg::TargetDestroy(it->second.id);
         gpuTargets.erase(it);
         delete static_cast<GpuTarget*>(handle);
@@ -634,6 +698,7 @@ public:
         {
             currentTarget = handle;
             targetIsGpu = true;
+            TVPSoftwareRenderBackend::SetTarget(nullptr);
             return;
         }
         currentTarget = nullptr;
@@ -664,7 +729,7 @@ public:
         const size_t size = size_t(pitch) * target->height;
         if (target->readback.size() != size)
             target->readback.resize(size);
-        if (!wg::TargetRead(target->id, target->readback.data(), size, (uint32_t)pitch))
+        if (!wg::TargetReadTopDown(target->id, target->readback.data(), size, (uint32_t)pitch))
             return nullptr;
         return target->readback.data();
     }
@@ -696,8 +761,8 @@ public:
             pitch / 4 < w)
             return wg::Failed();
         const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
-        if (!wg::TargetUpload(target->id, (uint32_t)w, (uint32_t)h, (uint32_t)pitch, pixels,
-                              span))
+        if (!wg::TargetUploadRect(target->id, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
+                                  pixels, span))
             wg::Failed();
     }
 
@@ -769,6 +834,7 @@ public:
         if (gpuTargets.find(handle) != gpuTargets.end())
         {
             maskTarget = handle;
+            TVPSoftwareRenderBackend::SetMask(nullptr);
             return;
         }
         maskTarget = nullptr;

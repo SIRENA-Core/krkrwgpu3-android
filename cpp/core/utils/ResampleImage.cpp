@@ -458,7 +458,7 @@ public:
     };
 
     /** 縦方向の拡大縮小処理 */
-    inline void samplingVertical(int y,
+    inline bool samplingVertical(int y,
                                  tjs_uint32* dstbits,
                                  int dstheight,
                                  int srcwidth,
@@ -475,7 +475,8 @@ public:
         {
             for (int x = 0; x < srcwidth; x++)
                 *dstbits++ = 0;
-            return;
+            wstarty += len;
+            return false;
         }
         const tjs_uint32* srctop = srcline + srcrect.left;
         tjs_int stride = src->GetPitchBytes() / (int)sizeof(tjs_uint32);
@@ -514,6 +515,7 @@ public:
             dstbits++;
         }
         wstarty = weighty;
+        return true;
     }
 
     /** 横方向の拡大縮小処理 */
@@ -800,8 +802,9 @@ void ResamplerFunc(void* p)
     {
         for (int y = param->start_; y < param->end_; y++)
         {
-            param->sampler_->samplingVertical(y, workbits, dstheight, srcwidth, src, srcrect,
-                                              wstarty);
+            if (!param->sampler_->samplingVertical(y, workbits, dstheight, srcwidth, src,
+                                                   srcrect, wstarty))
+                return;
             param->sampler_->samplingHorizontal(dstbits, param->clip_->offsetx_,
                                                 param->clip_->width_, workbits);
             dstbits += dststride;

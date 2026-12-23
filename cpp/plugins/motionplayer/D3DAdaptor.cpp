@@ -93,6 +93,8 @@ namespace motion {
                 layer->GetMainImagePixelBufferForFullWrite());
             const tjs_int srcPitch = _targetTexture->GetPitch();
             const auto dstPitch = layer->GetMainImagePixelBufferPitch();
+            if(!src || !dst)
+                return;
             if(srcPitch == dstPitch) {
                 // The native expression multiplies in signed 32-bit and only
                 // then converts the result to size_t.

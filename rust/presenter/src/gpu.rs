@@ -877,7 +877,7 @@ impl Renderer {
     }
 
     fn alloc_id(&mut self) -> Option<u64> {
-        if self.resources.len() >= MAX_RESOURCES {
+        if self.resources.len() + self.retired.len() >= MAX_RESOURCES {
             return None;
         }
         let id = self.next_id;
@@ -972,6 +972,84 @@ impl Renderer {
         })
     }
 
+    fn grow_snapshot(
+        device: &Device,
+        layout: &BindGroupLayout,
+        sampler: &Sampler,
+        slot: &mut Option<Image>,
+        w: u32,
+        h: u32,
+    ) -> Result<bool, &'static str> {
+        if w == 0 || h == 0 {
+            return Ok(false);
+        }
+        let needs_new = slot
+            .as_ref()
+            .is_none_or(|s| s.texture.width() < w || s.texture.height() < h);
+        if !needs_new {
+            return Ok(false);
+        }
+        let (nw, nh) = if let Some(existing) = slot.as_ref() {
+            let cw = existing.texture.width().max(w);
+            let ch = existing.texture.height().max(h);
+            if u64::from(cw) * u64::from(ch) * 4 <= MAX_SNAPSHOT_BYTES {
+                (cw, ch)
+            } else {
+                if u64::from(w) * u64::from(h) * 4 > MAX_SNAPSHOT_BYTES {
+                    return Err("snapshot too large");
+                }
+                (w, h)
+            }
+        } else {
+            if u64::from(w) * u64::from(h) * 4 > MAX_SNAPSHOT_BYTES {
+                return Err("snapshot too large");
+            }
+            (w, h)
+        };
+        *slot = Some(create_image(
+            device,
+            layout,
+            sampler,
+            nw,
+            nh,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        )?);
+        Ok(true)
+    }
+
+    fn mesh_snapshot_overflow(&self, w: u32, h: u32) -> bool {
+        let (mut mw, mut mh) = (w, h);
+        for d in &self.frame.draws {
+            if d.needs_snapshot() {
+                mw = mw.max(d.target_w as u32);
+                mh = mh.max(d.target_h as u32);
+            }
+        }
+        u64::from(mw) * u64::from(mh) * 4 > MAX_SNAPSHOT_BYTES
+    }
+
+    fn layer_op_dst_snapshot_overflow(&self, w: u32, h: u32) -> bool {
+        let (mut mw, mut mh) = (w, h);
+        for op in &self.frame.layer_ops {
+            if op.needs_dst_snapshot {
+                mw = mw.max(op.dst_rect[2]);
+                mh = mh.max(op.dst_rect[3]);
+            }
+        }
+        u64::from(mw) * u64::from(mh) * 4 > MAX_SNAPSHOT_BYTES
+    }
+
+    fn layer_op_src_snapshot_overflow(&self, w: u32, h: u32) -> bool {
+        let (mut mw, mut mh) = (w, h);
+        for op in &self.frame.layer_ops {
+            if op.self_alias_src || op.self_alias_src2 {
+                mw = mw.max(op.src_rect[2]);
+                mh = mh.max(op.src_rect[3]);
+            }
+        }
+        u64::from(mw) * u64::from(mh) * 4 > MAX_SNAPSHOT_BYTES
+    }
+
     /// Total size of the retained scratch snapshot textures, in bytes.
     pub fn cached_snapshot_bytes(&self) -> u64 {
         Self::snapshot_bytes(&self.layer_snapshot)
@@ -989,6 +1067,8 @@ impl Renderer {
         if had_layer_snapshot {
             self.layer_op_bind_cache.clear();
         }
+        // Compact/memory-pressure also releases the reusable readback staging buffer.
+        self.readback_buf = None;
     }
 
     fn trim_large_snapshots(&mut self) {
@@ -1053,6 +1133,13 @@ impl Renderer {
     }
 
     fn release_retired(&mut self) {
+        if self.retired.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = self.retired.keys().copied().collect();
+        for id in ids {
+            self.evict_resource_caches(id);
+        }
         self.retired.clear();
     }
 
@@ -1329,11 +1416,19 @@ impl Renderer {
             _ => 0,
         };
         let needs_snap = matches!(layer_code, 101..=106 | 108 | 110 | 200 | 201 | 204 | 205);
+        let target_dims = self
+            .resources
+            .get(&draw.target)
+            .filter(|t| t.target)
+            .map(|t| (t.width, t.height));
+        let snapshot_overflow = needs_snap
+            && target_dims.is_some_and(|(w, h)| self.mesh_snapshot_overflow(w, h));
         if self.frame.draws.len() >= MAX_DRAWS
             || self.frame.cmds.len() >= MAX_COMMANDS
             || self.frame.vertices.len() + draw.vertices.len() > MAX_FRAME_VERTICES
             || self.frame.indices.len() + draw.indices.len() > MAX_FRAME_INDICES
             || (needs_snap && self.frame.copy_ops >= MAX_BATCH_COPIES)
+            || snapshot_overflow
         {
             if self.flush_frame().is_err() {
                 return false;
@@ -1539,6 +1634,12 @@ impl Renderer {
         }
         let self_alias_src = needs_src && op.src == op.dst;
         let self_alias_src2 = needs_src2 && op.src2 == op.dst;
+        if self_alias_src
+            && self_alias_src2
+            && (op.src_rect[0] != op.src2_rect[0] || op.src_rect[1] != op.src2_rect[1])
+        {
+            return false;
+        }
         if needs_dst_snapshot
             && u64::from(op.dst_rect[2]) * u64::from(op.dst_rect[3]) * 4 > MAX_SNAPSHOT_BYTES
         {
@@ -1551,9 +1652,15 @@ impl Renderer {
         }
         let copy_increment = usize::from(needs_dst_snapshot)
             + usize::from(self_alias_src || self_alias_src2);
+        let dst_snapshot_overflow = needs_dst_snapshot
+            && self.layer_op_dst_snapshot_overflow(op.dst_rect[2], op.dst_rect[3]);
+        let src_snapshot_overflow = (self_alias_src || self_alias_src2)
+            && self.layer_op_src_snapshot_overflow(op.src_rect[2], op.src_rect[3]);
         if self.frame.cmds.len() >= MAX_COMMANDS
             || self.frame.layer_ops.len() >= MAX_BATCH_LAYER_OPS
             || (copy_increment > 0 && self.frame.copy_ops + copy_increment > MAX_BATCH_COPIES)
+            || dst_snapshot_overflow
+            || src_snapshot_overflow
         {
             if self.flush_frame().is_err() {
                 return false;
@@ -1754,31 +1861,18 @@ impl Renderer {
                 .fold((0, 0), |(w, h): (u32, u32), d| {
                     (w.max(d.target_w as u32), h.max(d.target_h as u32))
                 });
-            if w > 0
-                && self
-                    .layer_snapshot
-                    .as_ref()
-                    .is_none_or(|s| s.texture.width() < w || s.texture.height() < h)
-            {
-                let nw = self
-                    .layer_snapshot
-                    .as_ref()
-                    .map_or(w, |s| s.texture.width().max(w));
-                let nh = self
-                    .layer_snapshot
-                    .as_ref()
-                    .map_or(h, |s| s.texture.height().max(h));
-                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
-                    return Err("snapshot too large");
-                }
-                self.layer_snapshot = Some(create_image(
+            if w > 0 {
+                let mut snap = self.layer_snapshot.take();
+                let grow = Self::grow_snapshot(
                     &self.device,
                     &self.texture_layout,
                     &self.sampler,
-                    nw,
-                    nh,
-                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                )?);
+                    &mut snap,
+                    w,
+                    h,
+                );
+                self.layer_snapshot = snap;
+                grow?;
             }
             if self.bind_cache.len() > MAX_BIND_CACHE {
                 self.bind_cache.clear();
@@ -1858,32 +1952,20 @@ impl Renderer {
                 .fold((0u32, 0u32), |(w, h), op| {
                     (w.max(op.dst_rect[2]), h.max(op.dst_rect[3]))
                 });
-            if dst_sw > 0
-                && self
-                    .layer_op_dst_snapshot
-                    .as_ref()
-                    .is_none_or(|s| s.texture.width() < dst_sw || s.texture.height() < dst_sh)
-            {
-                let nw = self
-                    .layer_op_dst_snapshot
-                    .as_ref()
-                    .map_or(dst_sw, |s| s.texture.width().max(dst_sw));
-                let nh = self
-                    .layer_op_dst_snapshot
-                    .as_ref()
-                    .map_or(dst_sh, |s| s.texture.height().max(dst_sh));
-                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
-                    return Err("snapshot too large");
-                }
-                self.layer_op_dst_snapshot = Some(create_image(
+            if dst_sw > 0 {
+                let mut snap = self.layer_op_dst_snapshot.take();
+                let grow = Self::grow_snapshot(
                     &self.device,
                     &self.texture_layout,
                     &self.sampler,
-                    nw,
-                    nh,
-                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                )?);
-                self.layer_op_bind_cache.clear();
+                    &mut snap,
+                    dst_sw,
+                    dst_sh,
+                );
+                self.layer_op_dst_snapshot = snap;
+                if grow? {
+                    self.layer_op_bind_cache.clear();
+                }
             }
             let (src_sw, src_sh) = frame
                 .layer_ops
@@ -1892,32 +1974,20 @@ impl Renderer {
                 .fold((0u32, 0u32), |(w, h), op| {
                     (w.max(op.src_rect[2]), h.max(op.src_rect[3]))
                 });
-            if src_sw > 0
-                && self
-                    .layer_op_src_snapshot
-                    .as_ref()
-                    .is_none_or(|s| s.texture.width() < src_sw || s.texture.height() < src_sh)
-            {
-                let nw = self
-                    .layer_op_src_snapshot
-                    .as_ref()
-                    .map_or(src_sw, |s| s.texture.width().max(src_sw));
-                let nh = self
-                    .layer_op_src_snapshot
-                    .as_ref()
-                    .map_or(src_sh, |s| s.texture.height().max(src_sh));
-                if u64::from(nw) * u64::from(nh) * 4 > MAX_SNAPSHOT_BYTES {
-                    return Err("snapshot too large");
-                }
-                self.layer_op_src_snapshot = Some(create_image(
+            if src_sw > 0 {
+                let mut snap = self.layer_op_src_snapshot.take();
+                let grow = Self::grow_snapshot(
                     &self.device,
                     &self.texture_layout,
                     &self.sampler,
-                    nw,
-                    nh,
-                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                )?);
-                self.layer_op_bind_cache.clear();
+                    &mut snap,
+                    src_sw,
+                    src_sh,
+                );
+                self.layer_op_src_snapshot = snap;
+                if grow? {
+                    self.layer_op_bind_cache.clear();
+                }
             }
             let src_snap_dims = self
                 .layer_op_src_snapshot
@@ -2235,19 +2305,24 @@ impl Renderer {
                             .image
                             .texture;
                         let src_snap = &self.layer_op_src_snapshot.as_ref().unwrap().texture;
+                        let copy_rect = if first_op.self_alias_src {
+                            first_op.src_rect
+                        } else {
+                            first_op.src2_rect
+                        };
                         encoder.copy_texture_to_texture(
                             TexelCopyTextureInfo {
                                 origin: Origin3d {
-                                    x: first_op.src_rect[0],
-                                    y: first_op.src_rect[1],
+                                    x: copy_rect[0],
+                                    y: copy_rect[1],
                                     z: 0,
                                 },
                                 ..src_tex.as_image_copy()
                             },
                             src_snap.as_image_copy(),
                             Extent3d {
-                                width: first_op.src_rect[2],
-                                height: first_op.src_rect[3],
+                                width: copy_rect[2],
+                                height: copy_rect[3],
                                 depth_or_array_layers: 1,
                             },
                         );
@@ -2322,6 +2397,9 @@ impl Renderer {
         dst: &mut [u8],
         pitch: u32,
     ) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
         self.read_target_impl(id, x, y, width, height, dst, pitch, false)
     }
 

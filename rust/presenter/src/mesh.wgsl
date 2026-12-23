@@ -66,8 +66,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
     if ((u.flags & 1u) != 0u) {
         // Layer targets and GPU-drawn masks share the same top-down row order;
-        // sample the mask at the framebuffer pixel without flipping Y.
-        var mask_value = textureLoad(mask_texture, vec2i(in.position.xy), 0).a;
+        // normalize by target size so differently-sized masks still scale.
+        let mask_uv = in.position.xy / u.target_size;
+        var mask_value = textureSampleLevel(mask_texture, source_sampler, mask_uv, 0.0).a;
         if (u.mask_inverted != 0u) {
             mask_value = 1.0 - mask_value;
         }
@@ -77,6 +78,9 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         color = vec4f(u.uniform_color.rgb, u.uniform_color.a * color.a);
     }
     color = color * u.modulation;
+    // Alpha test follows the modulated source alpha (including opacity), before
+    // constant-alpha / force-opaque blend flags rewrite color.a.
+    let test_alpha = color.a * u.opacity;
     if ((u.flags & 8u) != 0u) {
         color.a = 1.0;
     }
@@ -90,7 +94,7 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     if ((u.flags & 4u) != 0u) {
         color = vec4f(color.rgb * color.a, color.a);
     }
-    if (u.alpha_threshold > 0.0 && color.a < u.alpha_threshold) {
+    if (u.alpha_threshold > 0.0 && test_alpha < u.alpha_threshold) {
         discard;
     }
     // Motion PsAdd/PsSub read the destination snapshot through mask_texture

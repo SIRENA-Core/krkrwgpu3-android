@@ -75,6 +75,7 @@ void krwg_target_destroy(struct KrPresenter* presenter, uint64_t target);
 // Clear a target to rgba bytes (r in bits 0..7, g 8..15, b 16..23, a 24..31).
 bool krwg_target_clear(struct KrPresenter* presenter, uint64_t target, uint32_t rgba);
 // Copy the full target contents into a texture resource (GPU->GPU, no CPU readback).
+// Target and texture must share the same top-down physical row order.
 bool krwg_target_copy_to_texture(struct KrPresenter* presenter, uint64_t target, uint64_t texture);
 
 // Batched GPU 2D layer operation on top-down RGBA8 targets (R6C).
@@ -83,14 +84,14 @@ struct KrLayerOpCmd
 {
     uint64_t dst;
     uint64_t src;     // 0 for fill / remove-opacity
-    uint64_t src2;    // 0 except 2-source crossfade (ConstAlphaBlend_SD*)
+    uint64_t src2;    // 0 except 2-source modes (ConstAlphaBlend_SD*, UnivTransBlend*)
     uint32_t dst_rect[4]; // x, y, w, h in dst pixels
     uint32_t src_rect[4]; // x, y, w, h in src/src2 pixels (may differ from dst_rect for stretch)
     uint32_t mode;    // layer_op.wgsl mode ID
     uint32_t flags;   // bit0: linear filtering (for stretch); bits 1..31 reserved (0)
     float opacity;    // 0..1
     float fill_color[4]; // RGBA 0..1
-    uint64_t src3;    // rule texture for universal transitions (0 otherwise)
+    uint64_t src3;    // rule texture for universal transitions (modes 45..47; 0 otherwise)
     uint32_t src3_rect[4]; // x, y, w, h in src3 pixels
     int32_t param0;   // universal transition phase
     int32_t param1;   // universal transition vague
@@ -114,11 +115,14 @@ struct KrMeshCmd
                     //   2 LEQUAL REPLACE, 3 ALWAYS REPLACE
                     // bits 4..11 stencil reference value
                     // bits 12..19 stencil write mask (maskRef, used by modes 2/3)
-                    // bits 20..27 alpha test threshold (0 = off; modulated alpha*255 < threshold discarded)
+                    // bits 20..27 alpha test threshold (0 = off; modulated source alpha * opacity * 255 < threshold discarded)
                     // bit 28: stencil-clear command (clears target stencil only; no mesh draw)
                     // bits 29..31 reserved (must be 0)
     uint32_t blend; // 0/3 alpha, 1/4 mul, 21 uniform color, 30 PMA normal, 31 PMA add, 32 PMA mul
                     // 40 motion Alpha, 41 motion AlphaAdd, 42 PsAdd, 43 PsSub, 44 PsMul, 45 PsScreen
+                    // 50 Replace, 51 ReplaceColor, 52 ConstAlphaHda, 53 ConstAlpha, 54 Add,
+                    // 55 PremulAll, 56 AdditiveAlphaHda, 57 ReplaceOpaque, 58 ConstAlphaA,
+                    // 59 AdditiveAlphaA, 61 AlphaBlendD, 62 ConstAlphaBlendD
     float opacity;
     float modulation[4];
     float uniform_color[4];

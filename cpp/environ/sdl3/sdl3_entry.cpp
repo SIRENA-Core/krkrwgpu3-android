@@ -779,7 +779,10 @@ krkrwgpu3::EngineResult krkrwgpu3::StartEngine(int argc, char* argv[])
             TVPSettings.renderer = "software";
         }
         else
+        {
             SDL_Log("KR wgpu ready: Vulkan");
+            TVPActivateWgpuRenderManager();
+        }
     }
 #endif
 #ifdef KR_ENABLE_VULKAN
@@ -1162,6 +1165,7 @@ void krkrwgpu3::DestroyEngine()
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Application cleanup failed");
         }
     }
+    TVPSetRenderManager(nullptr);
     krkrwgpu3::TVPShutdownRenderBackend();
 #ifdef KR_ENABLE_VULKAN
     if (TVPSettings.renderer == "vulkan")

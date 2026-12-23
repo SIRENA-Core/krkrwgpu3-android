@@ -1007,6 +1007,8 @@ namespace motion::internal::render_detail {
                 dstLayer->GetMainImagePixelBufferForWrite());
             srcPitch = srcTexture->GetPitch();
             dstPitch = dstLayer->GetMainImagePixelBufferPitch();
+            if (!srcPixels || !dstPixels)
+                return;
             srcPixels += srcY * srcPitch + srcX * 4;
             dstPixels += dstY * dstPitch + dstX * 4;
         } else {

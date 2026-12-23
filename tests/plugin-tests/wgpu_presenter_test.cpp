@@ -38,6 +38,7 @@ struct HeadlessWgpuScope
     {
         krkrwgpu3::wg::SetFailNextTargetReadForTest(0);
         krkrwgpu3::wg::SetFailNextTextureUploadForTest(0);
+        krkrwgpu3::TVPSetUnderlayPresentHook(nullptr);
         TVPSetRenderManager(nullptr);
         krkrwgpu3::TVPShutdownRenderBackend();
         krkrwgpu3::wg::Close();
@@ -1410,6 +1411,10 @@ TEST_CASE("wgpu partial wave transition preserves untouched pixels", "[wgpu][tra
     RegisterWaveTransHandlerProvider();
     auto* provider = TVPFindTransHandlerProvider(TJS_N("wave"));
     REQUIRE(provider != nullptr);
+    const tjs_char* providerName = nullptr;
+    REQUIRE(provider->GetName(&providerName) == TJS_S_OK);
+    REQUIRE(providerName != nullptr);
+    CHECK(ttstr(providerName) == TJS_N("wave"));
     iTVPBaseTransHandler* handler = nullptr;
     REQUIRE(provider->StartTransition(&options, nullptr, ltOpaque, 16, 16, 16, 16,
                                       nullptr, nullptr, &handler) == TJS_S_OK);
@@ -1426,6 +1431,7 @@ TEST_CASE("wgpu partial wave transition preserves untouched pixels", "[wgpu][tra
     provider->Release();
     UnregisterWaveTransHandlerProvider();
     CHECK(dst.GetPoint(12, 12) == 0xffabcdef);
+    CHECK(dst.GetPoint(1, 1) != 0xffabcdef);
 }
 
 TEST_CASE("wgpu scene probe survives alias compact", "[wgpu][probe]")
@@ -1444,6 +1450,13 @@ TEST_CASE("wgpu scene probe survives alias compact", "[wgpu][probe]")
     backend->ProbeSceneTexture(sp.texture.swTexture, stats);
     REQUIRE(stats.clearRatio == 1.0f);
     TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+    backend->ProbeSceneTexture(sp.texture.swTexture, stats);
+    CHECK(stats.clearRatio == 1.0f);
+    // A partial update after compact invalidates the mirror and must exercise
+    // the fallback window-texture readback path.
+    std::vector<uint32_t> pixels(64 * 64, PackRGBA(170, 80, 80, 0));
+    REQUIRE(krkrwgpu3::TVPUpdateTexture(&sp, reinterpret_cast<uint8_t*>(pixels.data()),
+                                        64, 64, 256, 0, 0, 4, 4));
     backend->ProbeSceneTexture(sp.texture.swTexture, stats);
     CHECK(stats.clearRatio == 1.0f);
     krkrwgpu3::TVPSetUnderlayPresentHook(nullptr);
@@ -1480,4 +1493,101 @@ TEST_CASE("wgpu perspective trapezoid matches software at interior", "[wgpu][geo
     const int a = sample(sw);
     const int b = sample(gpu);
     CHECK(std::abs(a - b) <= 8);
+}
+
+TEST_CASE("wgpu axis-aligned perspective quad draws and matches software",
+          "[wgpu][geometry][mesh]")
+{
+    HeadlessWgpuScope scope;
+    auto* sw = TVPGetSoftwareRenderManager();
+    auto* gpu = TVPGetRenderManager(TJS_N("wgpu"));
+    constexpr int W = 16, H = 16;
+    std::vector<uint32_t> pattern(W * H);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            pattern[y * W + x] = PackRGBA((x * 13 + 7) & 255, (y * 17 + 11) & 255,
+                                          ((x + y) * 9) & 255, 255);
+    auto sample = [&](iTVPRenderManager* mgr) {
+        auto* src = mgr->CreateTexture2D(pattern.data(), W * 4, W, H, TVPTextureFormat::RGBA);
+        auto* dst = mgr->CreateTexture2D(nullptr, 0, W, H, TVPTextureFormat::RGBA);
+        FillRectOp(mgr, dst, 0, 0, W, H, PackRGBA(0, 0, 0, 255));
+        auto* method = mgr->GetRenderMethod("PerspectiveAlphaBlend_a");
+        method->SetParameterOpa(method->EnumParameterID("opacity"), 255);
+        tTVPPointD from[4] = {{0, 0}, {W, 0}, {0, H}, {W, H}};
+        tTVPPointD to[4] = {{2, 2}, {14, 2}, {2, 14}, {14, 14}};
+        tRenderTexQuadArray::Element elems[1] = {{src, from}};
+        mgr->OperatePerspective(method, 1, dst, nullptr, tTVPRect(0, 0, W, H), to,
+                                tRenderTexQuadArray(elems, 1));
+        const bool cpuResident = dst->IsCPUResident();
+        const uint32_t center = dst->GetPoint(8, 8);
+        const uint32_t corner = dst->GetPoint(1, 1);
+        src->Release();
+        dst->Release();
+        return std::pair<uint32_t, std::pair<bool, uint32_t>>{center, {cpuResident, corner}};
+    };
+    auto swRes = sample(sw);
+    auto gpuRes = sample(gpu);
+    CHECK_FALSE(gpuRes.second.first);
+    CHECK(gpuRes.first != PackRGBA(0, 0, 0, 255));
+    CHECK(gpuRes.second.second == PackRGBA(0, 0, 0, 255));
+    for (int ch = 0; ch < 4; ++ch)
+    {
+        const int a = (swRes.first >> (ch * 8)) & 255;
+        const int b = (gpuRes.first >> (ch * 8)) & 255;
+        CHECK(std::abs(a - b) <= 3);
+    }
+}
+
+TEST_CASE("wgpu backend CPU-uploaded mask aligns with GPU target", "[wgpu][probe][mesh]")
+{
+    HeadlessWgpuScope scope;
+    auto* backend = krkrwgpu3::TVPGetRenderBackend();
+    REQUIRE(backend != nullptr);
+    void* target = backend->CreateTarget(4, 4);
+    void* source = backend->CreateTexture(1, 1);
+    void* mask = backend->CreateTarget(4, 4);
+    REQUIRE(target != nullptr);
+    REQUIRE(source != nullptr);
+    REQUIRE(mask != nullptr);
+    const uint32_t white = PackRGBA(255, 255, 255, 255);
+    backend->UpdateTexture(source, reinterpret_cast<const uint8_t*>(&white), 1, 1, 4);
+    std::vector<uint32_t> maskPixels(16, PackRGBA(255, 255, 255, 0));
+    for (int x = 0; x < 4; ++x)
+    {
+        maskPixels[0 * 4 + x] = PackRGBA(255, 255, 255, 255);
+        maskPixels[1 * 4 + x] = PackRGBA(255, 255, 255, 255);
+    }
+    backend->UpdateTargetTexture(mask, reinterpret_cast<const uint8_t*>(maskPixels.data()), 4, 4,
+                                 16);
+    const float verts[16] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1, 1, -1, 1, 1};
+    const uint16_t indices[6] = {0, 1, 2, 1, 3, 2};
+    auto run = [&](bool inverted) {
+        backend->SetTarget(target);
+        backend->ClearTarget(true);
+        backend->SetBlendMode(0);
+        backend->SetMask(mask);
+        backend->SetMaskInverted(inverted);
+        backend->DrawMesh(verts, 4, indices, 6, source, 1.0f, nullptr);
+        int pitch = 0;
+        uint8_t* out = backend->LockTarget(target, pitch);
+        REQUIRE(out != nullptr);
+        auto alpha = [&](int x, int y) {
+            return (reinterpret_cast<const uint32_t*>(out + y * pitch)[x] >> 24) & 255;
+        };
+        const int top = alpha(0, 0);
+        const int bottom = alpha(0, 3);
+        backend->UnlockTarget(target);
+        return std::pair<int, int>{top, bottom};
+    };
+    auto normal = run(false);
+    CHECK(normal.first == 255);
+    CHECK(normal.second == 0);
+    auto inverted = run(true);
+    CHECK(inverted.first == 0);
+    CHECK(inverted.second == 255);
+    backend->SetMask(nullptr);
+    backend->SetTarget(nullptr);
+    backend->DestroyTarget(mask);
+    backend->DestroyTarget(target);
+    backend->DestroyTexture(source);
 }

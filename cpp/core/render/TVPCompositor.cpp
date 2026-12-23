@@ -3340,6 +3340,12 @@ bool TVPInvalidateWindowAlias(uint64_t resourceId,
                                                           fallbackPitch);
 }
 
+void TVPClearWindowAlias(uint64_t resourceId)
+{
+    if (TVPCurrentRenderBackend && resourceId != 0)
+        TVPCurrentRenderBackend->ClearWindowAlias(resourceId);
+}
+
 // 清理素材
 void TVPDestroyTexture(TVPSprite* sp)
 {

@@ -518,12 +518,22 @@ public:
         RecalcPaintBox();
     }
 
+    bool NeedsFullDrawBufferUpload() const override { return spriteNeedsFullUpload; }
+
     virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) override
     {
         if (!tex)
             return;
         if (pSprite->texture.gpuTexture == 0)
-            return;
+        {
+            if (pSprite->width > 0 && pSprite->height > 0)
+            {
+                krkrwgpu3::TVPCreateTexture(*pSprite);
+                spriteNeedsFullUpload = true;
+            }
+            if (pSprite->texture.gpuTexture == 0)
+                return;
+        }
 
         {
             bool textureResized = false;
@@ -573,7 +583,15 @@ public:
                             // Keep the upload dirty and retry a full frame on the
                             // next update instead of silently losing this content.
                             spriteNeedsFullUpload = true;
+                            krkrwgpu3::TVPRequestPresent();
                         }
+                    }
+                    else
+                    {
+                        // Source readback failed; retry a full upload on the next
+                        // presentation instead of leaving a stale partial frame.
+                        spriteNeedsFullUpload = true;
+                        krkrwgpu3::TVPRequestPresent();
                     }
                     if (isNeedFree)
                         free(picData);
