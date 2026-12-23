@@ -92,6 +92,7 @@ set(MACOS_COMPILE_DEFINITIONS
     KR_WGPU_GPU_MESH=1
     KR_ENABLE_RUST=1
     KR_RUST_SCHEDULER=1
+    KR_CXDEC_RUST=1
     _KRKRWGPU3_USE_FFMPEG=1)
 
 target_include_directories(krkrwgpu3_macos_core PRIVATE ${MACOS_INCLUDE_DIRS})
@@ -108,6 +109,8 @@ target_compile_definitions(krkrwgpu3_macos PRIVATE ${MACOS_COMPILE_DEFINITIONS})
 
 # Build the Rust runtime+presenter staticlib for macOS arm64.
 set(MAC_PRESENTER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter)
+file(GLOB_RECURSE MAC_CXDEC_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/rust/src/cxdec/*.rs")
 set(MAC_CARGO_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/cargo-presenter)
 set(MAC_PRESENTER_LIB ${MAC_CARGO_TARGET_DIR}/release/libkr_presenter.a)
 find_program(MAC_CARGO cargo REQUIRED)
@@ -130,6 +133,7 @@ add_custom_command(OUTPUT ${MAC_PRESENTER_LIB}
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/scheduler.rs
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/event.rs
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/clock.rs
+        ${MAC_CXDEC_SOURCES}
     VERBATIM)
 add_custom_target(mac_presenter_build DEPENDS ${MAC_PRESENTER_LIB})
 add_dependencies(krkrwgpu3_macos mac_presenter_build)
