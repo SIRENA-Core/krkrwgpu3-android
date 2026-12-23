@@ -390,7 +390,7 @@ namespace {
                 return false;
             }
             auto *dst = static_cast<std::uint8_t *>(
-                GetMainImagePixelBufferForWrite());
+                GetMainImagePixelBufferForFullWrite());
             if(!dst) {
                 return false;
             }

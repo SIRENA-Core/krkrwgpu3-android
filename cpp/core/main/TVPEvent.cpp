@@ -1,4 +1,5 @@
 #include "tjsCommHead.h"
+#include <algorithm>
 #include "TVPEvent.h"
 
 #include "TVPSystem.h"
@@ -157,6 +158,18 @@ public:
 std::vector<tTVPBaseInputEvent*> TVPInputEventQueue;
 std::vector<tTVPEvent*> TVPEventQueue;
 std::vector<tTVPWinUpdateEvent> TVPWinUpdateEventQueue;
+static std::vector<tTJSNI_BaseWindow*> TVPDeferredWindowUpdateQueue;
+static void TVPAddDeferredWindowUpdate(tTJSNI_BaseWindow* window)
+{
+    if (!window)
+        return;
+    for (tTJSNI_BaseWindow* pending : TVPDeferredWindowUpdateQueue)
+    {
+        if (pending == window)
+            return;
+    }
+    TVPDeferredWindowUpdateQueue.push_back(window);
+}
 bool TVPExclusiveEventPosted = false;  // true if exclusive event is posted
 tjs_uint64 TVPEventSequenceNumber = 0; // event sequence number
 tjs_uint64 TVPEventSequenceNumberToProcess = 0;
@@ -628,7 +641,12 @@ void TVPPostWindowUpdate(tTJSNI_BaseWindow* window)
                 {
                     count++;
                     if (count == 2)
+                    {
+                        // Keep one retry for the next delivery instead of
+                        // losing it when this delivery loop clears the queue.
+                        TVPAddDeferredWindowUpdate(window);
                         return;
+                    }
                 }
             }
         }
@@ -648,6 +666,10 @@ void TVPPostWindowUpdate(tTJSNI_BaseWindow* window)
 void TVPRemoveWindowUpdate(tTJSNI_BaseWindow* window)
 {
     // removes all window update events from queue.
+    TVPDeferredWindowUpdateQueue.erase(
+        std::remove(TVPDeferredWindowUpdateQueue.begin(), TVPDeferredWindowUpdateQueue.end(),
+                    window),
+        TVPDeferredWindowUpdateQueue.end());
     if (TVPWinUpdateEventQueue.size())
     {
         std::vector<tTVPWinUpdateEvent>::iterator i;
@@ -680,11 +702,24 @@ void TVPDeliverWindowUpdateEvents()
     catch (...)
     {
         TVPWinUpdateEventQueue.clear();
+        TVPDeferredWindowUpdateQueue.clear();
         TVPWindowUpdateEventsDelivering = false;
         throw;
     }
     TVPWinUpdateEventQueue.clear();
     TVPWindowUpdateEventsDelivering = false;
+    if (!TVPDeferredWindowUpdateQueue.empty())
+    {
+        std::vector<tTJSNI_BaseWindow*> deferred;
+        deferred.swap(TVPDeferredWindowUpdateQueue);
+        for (tTJSNI_BaseWindow* window : deferred)
+        {
+            if (window)
+                TVPWinUpdateEventQueue.emplace_back(window);
+        }
+        if (!TVPWinUpdateEventQueue.empty())
+            TVPInvokeEvents();
+    }
 }
 //---------------------------------------------------------------------------
 

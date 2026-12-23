@@ -40,7 +40,7 @@ public:
     virtual void BeginFrame(int winWidth, int winHeight) = 0;
     virtual void EndFrame() = 0;
     virtual void* CreateWindowTexture(int width, int height) = 0;
-    virtual void UpdateWindowTexture(void* handle,
+    virtual bool UpdateWindowTexture(void* handle,
                                      const uint8_t* buff,
                                      int width,
                                      int height,
@@ -104,6 +104,27 @@ public:
     {
         return false;
     }
+    virtual bool IsWindowAliasedTarget(uint64_t resourceId) const
+    {
+        (void)resourceId;
+        return false;
+    }
+    virtual bool InvalidateWindowAlias(uint64_t resourceId,
+                                       const uint8_t* fallbackPixels = nullptr,
+                                       int fallbackWidth = 0,
+                                       int fallbackHeight = 0,
+                                       int fallbackPitch = 0)
+    {
+        (void)resourceId;
+        (void)fallbackPixels;
+        (void)fallbackWidth;
+        (void)fallbackHeight;
+        (void)fallbackPitch;
+        return true;
+    }
+    // Force-detach a window alias before destroying the target, even when the
+    // content-preserving copy failed. The window falls back to its texture.
+    virtual void ClearWindowAlias(uint64_t resourceId) { (void)resourceId; }
 
     virtual void* CreateTarget(int width, int height) = 0;
     virtual void DestroyTarget(void* target) = 0;
@@ -118,14 +139,14 @@ public:
     // 直接更新目标内容（整幅上传；用于 GPU 纹理的像素上传）。
     // GL 走 glTexSubImage2D，Vulkan 走 staging buffer + copy，
     // 软渲染直接写缓冲。调用后目标内容立即可作为采样/回读源。
-    virtual void UpdateTargetTexture(void* target,
+    virtual bool UpdateTargetTexture(void* target,
                                      const uint8_t* pixels,
                                      int width,
                                      int height,
                                      int pitch) = 0;
 
     virtual void* CreateTexture(int width, int height) = 0;
-    virtual void UpdateTexture(void* texture,
+    virtual bool UpdateTexture(void* texture,
                                const uint8_t* pixels,
                                int width,
                                int height,
@@ -259,6 +280,8 @@ public:
     // 后端信息采集（GL 的厂商/版本/扩展日志等），无操作默认实现
     virtual void FetchInfo() {}
     virtual void Shutdown() {}
+    // Drop reclaimable scratch buffers owned by the backend on compact.
+    virtual void ReleaseCompactCaches() {}
 };
 
 void TVPInitializeRenderBackend();
@@ -310,7 +333,7 @@ extern uint64_t g_l2dActiveTick;
 void TVPRequestPresent();
 bool TVPConsumePresentRequest();
 void TVPCreateTexture(TVPSprite& sp);
-void TVPUpdateTexture(TVPSprite* sp,
+bool TVPUpdateTexture(TVPSprite* sp,
                       uint8_t* buff,
                       int width,
                       int height,
@@ -328,5 +351,12 @@ bool TVPCopyTexture(TVPSprite* sp,
                     int updateWidth,
                     int updateHeight);
 void TVPDestroyTexture(TVPSprite* sp);
+bool TVPIsWindowAliasedTarget(uint64_t resourceId);
+bool TVPInvalidateWindowAlias(uint64_t resourceId,
+                              const uint8_t* fallbackPixels = nullptr,
+                              int fallbackWidth = 0,
+                              int fallbackHeight = 0,
+                              int fallbackPitch = 0);
+void TVPClearWindowAlias(uint64_t resourceId);
 void TVPClearAllTexture();
 } // namespace krkrwgpu3

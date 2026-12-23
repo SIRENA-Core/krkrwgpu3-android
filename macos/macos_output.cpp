@@ -5,6 +5,7 @@
 #include "macos_output.h"
 #include "krwg.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -21,6 +22,11 @@ int height = 0;
 uint64_t generation = 0;
 uint64_t nextGeneration = 1;
 uint64_t submitted = 0;
+uint64_t presenterEpoch = 0;
+std::atomic<int> failNextTargetRead{0};
+std::atomic<uint32_t> lastTargetReadWidth{0};
+std::atomic<uint32_t> lastTargetReadHeight{0};
+std::atomic<int> failNextTextureUpload{0};
 KrPresenter* presenter = nullptr;
 KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
@@ -93,13 +99,13 @@ void ClearOutputView()
 
 uint64_t Prepare(bool startup)
 {
+    std::lock_guard<std::mutex> lock(mutex);
     if (startup)
     {
         error = false;
         lastError = nullptr;
         lastErrorText.clear();
     }
-    std::lock_guard<std::mutex> lock(mutex);
     commands.clear();
     if (surface && generation != 0)
     {
@@ -120,6 +126,7 @@ uint64_t Prepare(bool startup)
             SetStartupErrorLocked(startup, "presenter create failed", true);
             return 0;
         }
+        ++presenterEpoch;
     }
     surface = krwg_surface_open(presenter, view, static_cast<uint32_t>(width),
                                 static_cast<uint32_t>(height));
@@ -157,6 +164,7 @@ void Close()
     {
         krwg_presenter_destroy(presenter);
         presenter = nullptr;
+        ++presenterEpoch;
     }
     commands.clear();
     generation = 0;
@@ -169,6 +177,18 @@ uint64_t Generation()
 {
     std::lock_guard<std::mutex> lock(mutex);
     return surface ? generation : 0;
+}
+
+bool IsReady()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter != nullptr;
+}
+
+uint64_t PresenterEpoch()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter ? presenterEpoch : 0;
 }
 
 void Queue(uint64_t resource, const float rect[4], uint32_t blend)
@@ -188,6 +208,12 @@ void Failed()
 {
     std::lock_guard<std::mutex> lock(mutex);
     error = true;
+}
+
+bool TrimCaches()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_presenter_trim_caches(presenter);
 }
 
 int Present(uint64_t id)
@@ -224,6 +250,13 @@ bool TextureUpload(uint64_t texture,
                    const uint8_t* data,
                    size_t length)
 {
+    int remaining = failNextTextureUpload.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTextureUpload.compare_exchange_weak(remaining, remaining - 1,
+                                                        std::memory_order_relaxed))
+            return false;
+    }
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_texture_upload(presenter, texture, x, y, w, h, pitch, data,
                                             length);
@@ -253,10 +286,75 @@ bool TargetUpload(uint64_t target,
     return presenter && krwg_target_upload(presenter, target, w, h, pitch, data, length);
 }
 
+bool TargetUploadRect(uint64_t target,
+                      uint32_t x,
+                      uint32_t y,
+                      uint32_t w,
+                      uint32_t h,
+                      uint32_t pitch,
+                      const uint8_t* data,
+                      size_t length)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter &&
+           krwg_target_upload_rect(presenter, target, x, y, w, h, pitch, data, length);
+}
+
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_target_read(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    lastTargetReadWidth.store(0, std::memory_order_relaxed);
+    lastTargetReadHeight.store(0, std::memory_order_relaxed);
+    return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadRectTopDown(uint64_t target,
+                           uint32_t x,
+                           uint32_t y,
+                           uint32_t width,
+                           uint32_t height,
+                           uint8_t* dst,
+                           size_t length,
+                           uint32_t pitch)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    lastTargetReadWidth.store(width, std::memory_order_relaxed);
+    lastTargetReadHeight.store(height, std::memory_order_relaxed);
+    return presenter && krwg_target_read_rect_top_down(presenter, target, x, y, width, height,
+                                                       dst, length, pitch);
+}
+
+bool TargetReadPixel(uint64_t target, uint32_t x, uint32_t y, uint32_t& color)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_target_read_pixel(presenter, target, x, y, &color);
 }
 
 void TargetDestroy(uint64_t target)
@@ -270,6 +368,12 @@ bool TargetClear(uint64_t target, uint32_t rgba)
 {
     std::lock_guard<std::mutex> lock(mutex);
     return presenter && krwg_target_clear(presenter, target, rgba);
+}
+
+bool TargetCopyToTexture(uint64_t target, uint64_t texture)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_target_copy_to_texture(presenter, target, texture);
 }
 
 bool DrawMesh(const KrMeshCmd& cmd,
@@ -293,7 +397,51 @@ bool DrawMesh(const KrMeshCmd& cmd,
         c.modulation[i] = cmd.modulation[i];
         c.uniform_color[i] = cmd.uniform_color[i];
     }
+    c.pad[0] = cmd.pad[0];
+    c.pad[1] = cmd.pad[1];
     return krwg_draw_mesh(presenter, &c, vertices, vertexCount, indices, indexCount);
+}
+
+bool LayerOp(const KrLayerOpCmd& cmd)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return presenter && krwg_layer_op(presenter, &cmd);
+}
+
+void SetFailNextTargetReadForTest(int count)
+{
+    failNextTargetRead.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+void GetLastTargetReadExtentForTest(uint32_t& width, uint32_t& height)
+{
+    width = lastTargetReadWidth.load(std::memory_order_relaxed);
+    height = lastTargetReadHeight.load(std::memory_order_relaxed);
+}
+
+void SetFailNextTextureUploadForTest(int count)
+{
+    failNextTextureUpload.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+bool InitHeadlessForTest()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!presenter)
+    {
+        presenter = krwg_presenter_create();
+        if (!presenter)
+            return false;
+        ++presenterEpoch;
+    }
+    commands.clear();
+    return true;
+}
+
+uint64_t LastQueuedResourceForTest()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return commands.empty() ? 0 : commands.back().resource;
 }
 
 bool CaptureFrame(std::vector<uint8_t>& rgba, int& outW, int& outH)

@@ -101,6 +101,9 @@ class TVPWindowLayer : public iWindowLayer
     tjs_int ActualZoomDenom; // Zooming factor denominator (actual)
     tjs_int ActualZoomNumer; // Zooming factor numerator (actual)
     int LayerWidth = 0, LayerHeight = 0;
+    bool spriteNeedsFullUpload = false;
+    bool lastPresentedByAlias = false;
+    bool retryUpdateRequested = false;
 
     friend class TVPWindowManagerOverlay;
 
@@ -143,6 +146,8 @@ public:
 
     virtual ~TVPWindowLayer()
     {
+        if (_firstWindowLayer == this)
+            _firstWindowLayer = _nextWindow;
         if (_lastWindowLayer == this)
             _lastWindowLayer = _prevWindow;
         if (_nextWindow)
@@ -188,6 +193,11 @@ public:
                 pSprite->height = h;
                 krkrwgpu3::TVPCreateTexture(*pSprite);
                 krkrwgpu3::TVPJoinTexture(pSprite);
+                if (pSprite->texture.swTexture)
+                {
+                    lastPresentedByAlias = false;
+                    spriteNeedsFullUpload = true;
+                }
             }
         }
 
@@ -439,6 +449,8 @@ public:
             pSprite->width = LayerWidth;
             pSprite->height = LayerHeight;
             krkrwgpu3::TVPCreateTexture(*pSprite);
+            spriteNeedsFullUpload = true;
+            lastPresentedByAlias = false;
         }
         pSprite->width = LayerWidth;
         pSprite->height = LayerHeight;
@@ -507,12 +519,39 @@ public:
         RecalcPaintBox();
     }
 
+    bool NeedsFullDrawBufferUpload() const override { return spriteNeedsFullUpload; }
+
+    void RequestUploadRetry()
+    {
+        spriteNeedsFullUpload = true;
+        krkrwgpu3::TVPRequestPresent();
+        // Present alone does not run DrawDevice::Show(); post one window update
+        // so the failed full upload is actually retried on the next delivery.
+        if (!retryUpdateRequested && TJSNativeInstance)
+        {
+            retryUpdateRequested = true;
+            TJSNativeInstance->RequestUpdate();
+        }
+    }
+
     virtual void UpdateDrawBuffer(iTVPTexture2D* tex, const tTVPRect& updateRect) override
     {
+        retryUpdateRequested = false;
         if (!tex)
             return;
         if (pSprite->texture.gpuTexture == 0)
-            return;
+        {
+            if (pSprite->width > 0 && pSprite->height > 0)
+            {
+                krkrwgpu3::TVPCreateTexture(*pSprite);
+                spriteNeedsFullUpload = true;
+            }
+            if (pSprite->texture.gpuTexture == 0)
+            {
+                RequestUploadRetry();
+                return;
+            }
+        }
 
         {
             bool textureResized = false;
@@ -524,7 +563,7 @@ public:
 
             tTVPRect clipped;
             const tTVPRect textureRect(0, 0, pSprite->width, pSprite->height);
-            if (textureResized)
+            if (textureResized || spriteNeedsFullUpload)
                 clipped = textureRect;
             else if (!TVPIntersectRect(&clipped, updateRect, textureRect))
                 clipped.clear();
@@ -535,14 +574,43 @@ public:
                     krkrwgpu3::TVPCopyTexture(pSprite, nativeTexture, pSprite->width,
                                              pSprite->height, clipped.left, clipped.top,
                                              clipped.get_width(), clipped.get_height());
-                if (!copiedOnGPU)
+                if (copiedOnGPU)
                 {
+                    lastPresentedByAlias = true;
+                    spriteNeedsFullUpload = false;
+                    retryUpdateRequested = false;
+                }
+                else
+                {
+                    if (lastPresentedByAlias)
+                        clipped = textureRect;
                     tjs_uint8* picData = nullptr;
-                    tjs_int pic_pitch;
+                    tjs_int pic_pitch = 0;
                     bool isNeedFree = tex->GetTextureData(&picData, pic_pitch);
-                    krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width, pSprite->height,
-                                               pic_pitch, clipped.left, clipped.top,
-                                               clipped.get_width(), clipped.get_height());
+                    if (picData)
+                    {
+                        if (krkrwgpu3::TVPUpdateTexture(pSprite, picData, pSprite->width,
+                                                       pSprite->height, pic_pitch, clipped.left,
+                                                       clipped.top, clipped.get_width(),
+                                                       clipped.get_height()))
+                        {
+                            lastPresentedByAlias = false;
+                            spriteNeedsFullUpload = false;
+                            retryUpdateRequested = false;
+                        }
+                        else
+                        {
+                            // Keep the upload dirty and retry a full frame on the
+                            // next update instead of silently losing this content.
+                            RequestUploadRetry();
+                        }
+                    }
+                    else
+                    {
+                        // Source readback failed; retry a full upload on the next
+                        // presentation instead of leaving a stale partial frame.
+                        RequestUploadRetry();
+                    }
                     if (isNeedFree)
                         free(picData);
                 }

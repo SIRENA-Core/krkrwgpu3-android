@@ -116,9 +116,13 @@ static tjs_error TJS_INTF_METHOD stitchWrappedCopy(tTJSVariant* result,
             : shifts[static_cast<size_t>(modPositive(
                   k, static_cast<tjs_int>(shifts.size())))];
         const auto* srcRow = static_cast<const tjs_uint32*>(
-            srcImage->GetScanLine(s.top + modPositive(k, sh))) + s.left;
+            srcImage->GetScanLine(s.top + modPositive(k, sh)));
         auto* dstRow = static_cast<tjs_uint32*>(
-            dstImage->GetScanLineForWrite(d.top + row)) + d.left;
+            dstImage->GetScanLineForWrite(d.top + row));
+        if(!srcRow || !dstRow)
+            return TJS_E_FAIL;
+        srcRow += s.left;
+        dstRow += d.left;
         for(tjs_int x = 0, sx = modPositive(ox + shift, sw); x < dw;)
         {
             const tjs_int n = std::min(dw - x, sw - sx);

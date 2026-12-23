@@ -704,8 +704,10 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     }
 
     const tjs_uint32* src = (const tjs_uint32*)ref->GetScanLine(0);
-    tjs_int pitch = ref->GetPitchBytes() / sizeof(tjs_uint32);
     const tjs_uint32* srcbottom = (const tjs_uint32*)ref->GetScanLine(h - 1);
+    if (!src || !srcbottom)
+        return false;
+    tjs_int pitch = ref->GetPitchBytes() / sizeof(tjs_uint32);
     tTVPRect scale(-1, -1, -1, -1);
     margin = tTVPRect(-1, -1, -1, -1);
     // tTVPARGB<tjs_uint8> hor, ver;
@@ -776,6 +778,8 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     const tjs_int src_center_step = (src_center_width << 16) / dst_center_width;
 
     tjs_uint32* dst = (tjs_uint32*)GetScanLineForWrite(0);
+    if (!dst)
+        return false;
     tjs_int dpitch = GetPitchBytes() / sizeof(tjs_uint32);
     const tjs_uint32* s1 = src + pitch + 1;
     const tjs_uint32* s2 = src + pitch + scale.right;
@@ -1468,6 +1472,8 @@ void tTVPBaseBitmap::UDFlip(const tTVPRect& rect)
     tjs_int pitch = GetPitchBytes();
     tjs_uint8* l1 = (tjs_uint8*)GetScanLineForWrite(rect.top);
     tjs_uint8* l2 = (tjs_uint8*)GetScanLineForWrite(rect.bottom - 1);
+    if (!l1 || !l2)
+        TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
 
     if (Is32BPP())
     {
@@ -1523,6 +1529,8 @@ void tTVPBaseBitmap::LRFlip(const tTVPRect& rect)
 
     tjs_int pitch = GetPitchBytes();
     tjs_uint8* line = (tjs_uint8*)GetScanLineForWrite(rect.top);
+    if (!line)
+        TVPThrowExceptionMessage(TJS_N("Failed to access bitmap scanline"));
 
     if (Is32BPP())
     {
@@ -2226,6 +2234,8 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage)
         else
             newbitmap = GetRenderManager()->CreateTexture2D(nullptr, 0, w, h, Bitmap->GetFormat());
 
+        if (!newbitmap)
+            TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
         Bitmap->Release();
         Bitmap = newbitmap;
 
@@ -2235,8 +2245,12 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage)
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetSizeAndImageBuffer(tTVPBitmap* bmp)
 {
+    if (!bmp)
+        TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
     // create a new bitmap and copy existing bitmap
     iTVPTexture2D* newbitmap = GetRenderManager()->CreateTexture2D(bmp);
+    if (!newbitmap)
+        TVPThrowExceptionMessage(TJS_N("Failed to resize bitmap"));
     Bitmap->Release();
     Bitmap = newbitmap;
     FontChanged = true;
@@ -2306,12 +2320,12 @@ bool tTVPNativeBaseBitmap::AssignBitmap(const tTVPNativeBaseBitmap& rhs)
 }
 bool tTVPNativeBaseBitmap::AssignTexture(iTVPTexture2D* tex)
 {
-    if (Bitmap == tex)
+    if (!tex || Bitmap == tex)
         return false;
 
+    tex->AddRef();
     Bitmap->Release();
     Bitmap = tex; // CreateTexture2D(bmp);
-    Bitmap->AddRef();
 
     // font information are not copyed
     FontChanged = true; // informs internal font information is invalidated
@@ -2344,6 +2358,8 @@ void tTVPNativeBaseBitmap::Independ()
         return;
     iTVPTexture2D* newb =
         GetRenderManager()->CreateTexture2D(Bitmap->GetWidth(), Bitmap->GetHeight(), Bitmap);
+    if (!newb)
+        TVPThrowExceptionMessage(TJS_N("Failed to make bitmap independent"));
     Bitmap->Release();
     Bitmap = newb;
     FontChanged = true; // informs internal font information is invalidated
@@ -2365,9 +2381,12 @@ void tTVPNativeBaseBitmap::Recreate()
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp)
 {
-    Bitmap->Release();
-    Bitmap = GetRenderManager()->CreateTexture2D(
+    iTVPTexture2D* newb = GetRenderManager()->CreateTexture2D(
         nullptr, 0, w, h, bpp == 8 ? TVPTextureFormat::Gray : TVPTextureFormat::RGBA);
+    if (!newb)
+        TVPThrowExceptionMessage(TJS_N("Failed to recreate bitmap"));
+    Bitmap->Release();
+    Bitmap = newb;
     FontChanged = true; // informs internal font information is invalidated
 }
 

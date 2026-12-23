@@ -88,7 +88,11 @@ void VideoPresentOverlay::OnContinuousCallback(tjs_uint64 tick)
             krkrwgpu3::TVPJoinTexture(pSprite);
         }
         int pitch = pic.width * 4;
-        krkrwgpu3::TVPUpdateTexture(pSprite, pic.rgba, pic.width, pic.height, pitch);
+        if (!krkrwgpu3::TVPUpdateTexture(pSprite, pic.rgba, pic.width, pic.height, pitch))
+        {
+            // Drop the stale overlay texture so the next frame can recreate it.
+            krkrwgpu3::TVPDestroyTexture(pSprite);
+        }
     }
 }
 

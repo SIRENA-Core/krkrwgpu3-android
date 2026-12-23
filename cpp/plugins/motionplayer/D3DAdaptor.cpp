@@ -80,6 +80,8 @@ namespace motion {
 
     void D3DAdaptor::captureCanvas(tTJSVariant layerVariant) {
         auto *layer = tTJSNI_Layer::FromVariant(layerVariant);
+        if(!layer || !_targetTexture)
+            return;
 
         if(motion::render_backend_guess::isCompatSoftware_guess()) {
             const tjs_int width =
@@ -90,9 +92,11 @@ namespace motion {
             const auto *src = static_cast<const std::uint8_t *>(
                 _targetTexture->GetScanLineForRead(0));
             auto *dst = static_cast<std::uint8_t *>(
-                layer->GetMainImagePixelBufferForWrite());
+                layer->GetMainImagePixelBufferForFullWrite());
             const tjs_int srcPitch = _targetTexture->GetPitch();
             const auto dstPitch = layer->GetMainImagePixelBufferPitch();
+            if(!src || !dst)
+                return;
             if(srcPitch == dstPitch) {
                 // The native expression multiplies in signed 32-bit and only
                 // then converts the result to size_t.
@@ -116,7 +120,12 @@ namespace motion {
         // bitmap.  The native capture path deliberately does not make that
         // bitmap independent before selecting its texture as a reuse candidate.
         iTVPTexture2D *replacement = nullptr;
-        auto *candidate = layer->GetMainImage()->GetTexture();
+        auto *mainImage = layer->GetMainImage();
+        if(!mainImage)
+            return;
+        auto *candidate = mainImage->GetTexture();
+        if(!candidate)
+            return;
         if(!candidate->IsStatic() &&
            candidate->GetWidth() == _targetTexture->GetWidth() &&
            candidate->GetHeight() == _targetTexture->GetHeight()) {
@@ -124,10 +133,11 @@ namespace motion {
             replacement = candidate;
         }
 
+        iTVPTexture2D *oldTarget = _targetTexture;
         layer->AssignTexture(_targetTexture);
         // This release is intentionally unconditional. The constructor/GPU
         // replacement path is responsible for maintaining a live target.
-        _targetTexture->Release();
+        oldTarget->Release();
         _targetTexture = replacement;
         if(!_targetTexture) {
             _targetTexture =
@@ -144,7 +154,7 @@ namespace motion {
     }
 
     void D3DAdaptor::clearTargetTexture(tjs_int color) {
-        if(!_clearEnabled) {
+        if(!_clearEnabled || !_targetTexture) {
             return;
         }
 
@@ -178,8 +188,12 @@ namespace motion {
 
     bool D3DAdaptor::copyTargetTextureRows_guess(
         std::uint8_t *dst, tjs_int dstPitch) {
+        if(!dst || !_targetTexture)
+            return false;
         const auto *srcBase = static_cast<const std::uint8_t *>(
             _targetTexture->GetScanLineForRead(0));
+        if(!srcBase)
+            return false;
         const tjs_int srcPitch = _targetTexture->GetPitch();
         tjs_int height = static_cast<tjs_int>(_targetTexture->GetHeight());
         if(dstPitch == srcPitch) {
@@ -205,6 +219,8 @@ namespace motion {
 
     iTVPTexture2D *D3DAdaptor::getRenderTexture_guess(
         iTVPTexture2D *source) {
+        if(!source)
+            return nullptr;
         if(!motion::render_backend_guess::isCompatSoftware_guess()) {
             return source;
         }
@@ -220,6 +236,8 @@ namespace motion {
         auto *manager =
             render_backend_guess::getPrivateOpenGLRenderManager_guess();
         const auto *pixels = source->GetScanLineForRead(0);
+        if(!pixels)
+            return nullptr;
         const auto pitch = source->GetPitch();
         const auto width = source->GetWidth();
         const auto height = source->GetHeight();
@@ -227,6 +245,8 @@ namespace motion {
         auto *copy = manager->CreateTexture2D(
             pixels, pitch, width, height, format,
             RENDER_CREATE_TEXTURE_FLAG_STATIC);
+        if(!copy)
+            return nullptr;
         // The implicit mapped-holder construction is non-null-safe. The
         // factory's creation reference is not released by this caller. If the
         // following node allocation throws, that raw creation reference has no

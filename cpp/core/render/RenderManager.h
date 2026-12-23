@@ -106,6 +106,7 @@ public:
     virtual void SetParameterOpa(int id, int Value){};
     virtual void SetParameterFloatArray(int id, float* Value, int nElem){};
     virtual int GetParameterOpa() const { return 255; }
+    virtual int GetParameterInt(int id) const { return 0; }
     virtual iTVPRenderMethod* SetBlendFuncSeparate(
         int func, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha)
     {
@@ -268,5 +269,7 @@ bool TVPIsSoftwareRenderManager();
 // 切换当前渲染管理器（供插件如 DrawDeviceD3D 注入 GPU 渲染管理器；
 // 传 nullptr 恢复默认软件渲染）
 void TVPSetRenderManager(iTVPRenderManager* mgr);
+// 若启用了 wgpu 且命令行显式传了 -wgpulayer=yes/on/1，则切换到 wgpu 2D 图层渲染管理器
+void TVPActivateWgpuRenderManager();
 // 软件渲染管理器（province image 等固定使用；也供 GPU 管理器做软件回退）
 iTVPRenderManager* TVPGetSoftwareRenderManager();

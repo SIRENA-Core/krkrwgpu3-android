@@ -90,6 +90,10 @@ public:
                           /*out*/ const void** scanline) override;
     tjs_error GetScanLineForWrite(/*in*/ tjs_int line,
                                   /*out*/ void** scanline) override;
+    void DiscardBeforeWrite(tjs_int destLeft,
+                            tjs_int destTop,
+                            tjs_int width,
+                            tjs_int height) override;
     virtual iTVPTexture2D* GetTexture() override;
     virtual iTVPTexture2D* GetTextureForRender() override;
 };

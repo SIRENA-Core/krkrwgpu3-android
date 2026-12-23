@@ -49,7 +49,7 @@ public:
         DestroyTarget(handle);
     }
 
-    void UpdateWindowTexture(void* handle, const uint8_t* src, int w, int h, int pitch,
+    bool UpdateWindowTexture(void* handle, const uint8_t* src, int w, int h, int pitch,
                              int x, int y, int dw, int dh) override
     {
         auto it = windows.find(handle);
@@ -58,14 +58,14 @@ public:
             pitch / 4 < dw)
         {
             vk::Failed();
-            return;
+            return false;
         }
         int stride = 0;
         uint8_t* dst = LockTarget(handle, stride);
         if (!dst)
         {
             vk::Failed();
-            return;
+            return false;
         }
         for (int i = 0; i < dh; ++i)
             std::memcpy(dst + size_t(y+i) * stride + x * 4, src + size_t(i) * pitch, dw * 4);
@@ -75,7 +75,11 @@ public:
         kr_scene::stats.mirrorBytes += int64_t(dw) * dh * 4;
 #endif
         if (!KR_SCENE_TIME(mirror, SDL_UpdateTexture(it->second, &rect, src, pitch)))
+        {
             vk::Failed();
+            return false;
+        }
+        return true;
     }
 
     void DrawWindowTexture(void* handle, float x, float y, float w, float h) override

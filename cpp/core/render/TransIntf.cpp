@@ -21,6 +21,8 @@
 
 #include "tjsNativeLayer.h"
 
+#include <vector>
+
 //---------------------------------------------------------------------------
 // iTVPSimpleOptionProvider implementation
 //---------------------------------------------------------------------------
@@ -266,15 +268,44 @@ tjs_error tTVPScanLineProviderForBaseBitmap::GetPitchBytes(/*out*/ tjs_int* pitc
 tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLine(/*in*/ tjs_int line,
                                                          /*out*/ const void** scanline)
 {
-    *scanline = Bitmap->GetScanLine(line);
+    const void* ptr = Bitmap->GetScanLine(line);
+    if (!ptr)
+        return TJS_E_FAIL;
+    *scanline = ptr;
     return TJS_S_OK;
 }
 tjs_error tTVPScanLineProviderForBaseBitmap::GetScanLineForWrite(
     /*in*/ tjs_int line,
     /*out*/ void** scanline)
 {
-    *scanline = Bitmap->GetScanLineForWrite(line);
+    void* ptr = Bitmap->GetScanLineForWrite(line);
+    if (!ptr)
+        return TJS_E_FAIL;
+    *scanline = ptr;
     return TJS_S_OK;
+}
+
+void tTVPScanLineProviderForBaseBitmap::DiscardBeforeWrite(tjs_int destLeft,
+                                                           tjs_int destTop,
+                                                           tjs_int width,
+                                                           tjs_int height)
+{
+    if (!Bitmap)
+        return;
+    const tjs_int bw = (tjs_int)Bitmap->GetWidth();
+    const tjs_int bh = (tjs_int)Bitmap->GetHeight();
+    // Only a full-destination overwrite can discard unsynchronized GPU pixels.
+    // Partial transition updates must keep the remaining pixels intact.
+    if (destLeft != 0 || destTop != 0 || width < bw || height < bh)
+        return;
+    // The caller overwrites the whole destination, so no old pixel copy or
+    // GPU->CPU readback is needed; allocate a fresh independent bitmap instead.
+    Bitmap->IndependNoCopy();
+    if (!Bitmap->IsIndependent())
+        return;
+    iTVPTexture2D* tex = Bitmap->GetTexture();
+    if (tex && !tex->IsCPUResident())
+        tex->MarkCPUModified();
 }
 
 iTVPTexture2D* tTVPScanLineProviderForBaseBitmap::GetTexture()
@@ -713,6 +744,7 @@ class tTVPUniversalTransHandler : public tTVPCrossFadeTransHandler
 
     tjs_int Vague;
     iTVPScanLineProvider* Rule;
+    iTVPTexture2D* RuleTexture;
     // tjs_uint32 BlendTable[256];
     iTVPRenderMethod* Method;
     tjs_int MethodPhaseID, MethodVagueID;
@@ -728,6 +760,42 @@ public:
         Vague = vague;
         Rule = rule;
         Rule->AddRef();
+        RuleTexture = nullptr;
+        try
+        {
+        // Convert the 8bpp rule graphic to RGBA once per transition so the GPU
+        // manager can upload and reuse it without per-frame conversion.
+        tjs_int rw = 0, rh = 0;
+        if (!TVPIsSoftwareRenderManager() && Rule->GetWidth(&rw) == TJS_S_OK &&
+            Rule->GetHeight(&rh) == TJS_S_OK && rw > 0 && rh > 0)
+        {
+            std::vector<tjs_uint8> rgba((size_t)rw * (size_t)rh * 4u);
+            bool ok = true;
+            for (tjs_int y = 0; y < rh && ok; ++y)
+            {
+                const void* line = nullptr;
+                if (Rule->GetScanLine(y, &line) != TJS_S_OK || !line)
+                {
+                    ok = false;
+                    break;
+                }
+                const tjs_uint8* src = static_cast<const tjs_uint8*>(line);
+                tjs_uint8* dst = rgba.data() + (size_t)y * (size_t)rw * 4u;
+                for (tjs_int x = 0; x < rw; ++x)
+                {
+                    const tjs_uint8 g = src[x];
+                    dst[x * 4 + 0] = g;
+                    dst[x * 4 + 1] = g;
+                    dst[x * 4 + 2] = g;
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            if (ok)
+            {
+                RuleTexture = TVPGetRenderManager()->CreateTexture2D(
+                    rgba.data(), rw * 4, rw, rh, TVPTextureFormat::RGBA);
+            }
+        }
 
         if (TVPIsTypeUsingAlpha(DestLayerType))
         {
@@ -760,9 +828,25 @@ public:
             MethodVagueID = vague_id;
         }
         Method->SetParameterInt(MethodVagueID, vague);
+        }
+        catch (...)
+        {
+            if (RuleTexture)
+            {
+                RuleTexture->Release();
+                RuleTexture = nullptr;
+            }
+            Rule->Release();
+            throw;
+        }
     }
 
-    ~tTVPUniversalTransHandler() { Rule->Release(); }
+    ~tTVPUniversalTransHandler()
+    {
+        if (RuleTexture)
+            RuleTexture->Release();
+        Rule->Release();
+    }
 
     tjs_error StartProcess(tjs_uint64 tick);
     // tTVPCrossFadeTransHandler::blend override
@@ -869,7 +953,7 @@ void tTVPUniversalTransHandler::Blend(tTVPDivisibleData* data)
                                               data->Src2Left + data->Width,
                                               data->Src2Top + data->Height)),
         tRenderTexRectArray::Element(
-            Rule->GetTexture(),
+            RuleTexture ? RuleTexture : Rule->GetTexture(),
             tTVPRect(data->Left, data->Top, data->Left + data->Width, data->Top + data->Height))};
     TVPGetRenderManager()->OperateRect(Method, data->Dest->GetTextureForRender(), nullptr,
                                        tTVPRect(data->DestLeft, data->DestTop,

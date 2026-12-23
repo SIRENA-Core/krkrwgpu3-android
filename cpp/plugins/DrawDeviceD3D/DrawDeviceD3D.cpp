@@ -452,8 +452,8 @@ void DrawDeviceD3D::ComposeLayerManager(int index, void* target)
                 ScratchTexture = Backend->CreateTexture(bufW, bufH);
             if (ScratchTexture)
             {
-                Backend->UpdateTexture(ScratchTexture, data, bufW, bufH, pitch);
-                srcTex = ScratchTexture;
+                if (Backend->UpdateTexture(ScratchTexture, data, bufW, bufH, pitch))
+                    srcTex = ScratchTexture;
             }
         }
     }
@@ -595,6 +595,7 @@ void DrawDeviceD3D::RenderFrame()
         tjs_int offsetX = 0;
         tjs_int offsetY = 0;
         bool visible = true;
+        bool textureReady = false;
     };
     auto readProp = [](iTJSDispatch2* obj, const tjs_char* name, tTJSVariant& out) -> bool {
         if (!obj)
@@ -769,26 +770,26 @@ void DrawDeviceD3D::RenderFrame()
     auto prepareManager = [&](int mi) {
         auto& info = Managers[(size_t)mi];
         if (!info.Manager)
-            return;
+            return false;
         tTVPLayerManager* lm = dynamic_cast<tTVPLayerManager*>(info.Manager);
         if (!lm)
-            return;
+            return false;
         lm->SetHoldAlpha(false);
         tTVPBaseTexture* buf = lm->GetOrCreateDrawBuffer();
         if (!buf)
-            return;
+            return false;
         tjs_int pw = buf->GetWidth(), ph = buf->GetHeight();
         buf->Fill(tTVPRect(0, 0, pw, ph), 0x00000000);
         info.Manager->RequestInvalidation(tTVPRect(0, 0, pw, ph));
         info.Manager->UpdateToDrawDevice();
         iTVPTexture2D* tex = buf->GetTexture();
         if (!tex)
-            return;
+            return false;
         tjs_uint8* data = nullptr;
         tjs_int pitch = 0;
         tex->GetTextureData(&data, pitch);
         if (!data || pw <= 0 || ph <= 0)
-            return;
+            return false;
         if (!info.ScratchTexture || info.ScratchTextureWidth != pw ||
             info.ScratchTextureHeight != ph)
         {
@@ -798,8 +799,8 @@ void DrawDeviceD3D::RenderFrame()
             info.ScratchTextureWidth = pw;
             info.ScratchTextureHeight = ph;
         }
-        if (info.ScratchTexture)
-            Backend->UpdateTexture(info.ScratchTexture, data, (int)pw, (int)ph, pitch);
+        return info.ScratchTexture &&
+               Backend->UpdateTexture(info.ScratchTexture, data, (int)pw, (int)ph, pitch);
     };
     tjs_int activeMask = TransitionActive ? 3 : 1;
     for (const auto& it : items)
@@ -808,7 +809,7 @@ void DrawDeviceD3D::RenderFrame()
             continue;
         if ((it.drawPlane & activeMask) == 0)
             continue;
-        prepareManager(it.managerIndex);
+        primaryProps[(size_t)it.managerIndex].textureReady = prepareManager(it.managerIndex);
     }
 
     auto drawItem = [&](const RenderItem& it, void* target) {
@@ -817,9 +818,9 @@ void DrawDeviceD3D::RenderFrame()
         if (it.manager)
         {
             auto& info = Managers[(size_t)it.managerIndex];
-            if (!info.ScratchTexture)
-                return;
             const PrimaryProps& p = primaryProps[(size_t)it.managerIndex];
+            if (!p.textureReady)
+                return;
             tjs_int opa = p.opacity;
             if (opa < 0)
                 opa = 0;
@@ -902,9 +903,12 @@ void DrawDeviceD3D::PresentToWindow()
         uint8_t* pixels = Backend->LockTarget(CompositeTarget, pitch);
         if (pixels)
         {
-            Backend->UpdateWindowTexture(WindowTexture, pixels, Width, Height, pitch, 0, 0, Width,
-                                         Height);
+            const bool uploaded = Backend->UpdateWindowTexture(WindowTexture, pixels, Width,
+                                                               Height, pitch, 0, 0, Width,
+                                                               Height);
             Backend->UnlockTarget(CompositeTarget);
+            if (!uploaded)
+                return;
         }
         else
             return;
@@ -1550,9 +1554,10 @@ void D3DImage::load(iTJSDispatch2* layerObj)
         tjs_uint8* data = nullptr;
         tjs_int pitch = 0;
         tex->GetTextureData(&data, pitch); // 返回值=是否需要释放，非失败标志
-        if (data)
+        if (data && !Device->GetBackend()->UpdateTexture(Texture, data, w, h, pitch))
         {
-            Device->GetBackend()->UpdateTexture(Texture, data, w, h, pitch);
+            Device->GetBackend()->DestroyTexture(Texture);
+            Texture = nullptr;
         }
     }
 }

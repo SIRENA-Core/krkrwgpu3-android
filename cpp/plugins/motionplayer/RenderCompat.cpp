@@ -760,8 +760,12 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
             backend->DestroyTexture(temporarySource);
             return;
         }
-        backend->UpdateTexture(temporarySource, static_cast<const uint8_t*>(pixels),
-                               sourceW, sourceH, sourceTexture->GetPitch());
+        if (!backend->UpdateTexture(temporarySource, static_cast<const uint8_t*>(pixels),
+                                    sourceW, sourceH, sourceTexture->GetPitch()))
+        {
+            backend->DestroyTexture(temporarySource);
+            return;
+        }
         sourceHandle = temporarySource;
     }
 

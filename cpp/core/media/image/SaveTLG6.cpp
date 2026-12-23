@@ -1178,14 +1178,17 @@ void SaveTLG6(tTJSBinaryStream* stream, const iTVPBaseBitmap* bmp, bool is24)
                         int wp = 0;
                         for (int yy = y; yy < ylim; yy++)
                         {
-                            const unsigned char* sl =
-                                x * stride + c + (const unsigned char*)bmp->GetScanLine(yy);
-                            const unsigned char* usl;
-                            if (yy >= 1)
-                                usl =
-                                    x * stride + c + (const unsigned char*)bmp->GetScanLine(yy - 1);
-                            else
-                                usl = NULL;
+                            const unsigned char* raw =
+                                (const unsigned char*)bmp->GetScanLine(yy);
+                            const unsigned char* rawUpper =
+                                yy >= 1 ? (const unsigned char*)bmp->GetScanLine(yy - 1)
+                                        : nullptr;
+                            if (!raw || (yy >= 1 && !rawUpper))
+                                TVPThrowExceptionMessage(
+                                    TJS_N("Failed to read bitmap scanline"));
+                            const unsigned char* sl = x * stride + c + raw;
+                            const unsigned char* usl =
+                                yy >= 1 ? x * stride + c + rawUpper : NULL;
                             for (int xx = x; xx < xlim; xx++)
                             {
                                 unsigned char pa = xx > 0 ? sl[-stride] : 0;

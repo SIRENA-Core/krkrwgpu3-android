@@ -2979,6 +2979,18 @@ void* tTJSNI_BaseLayer::GetMainImagePixelBufferForWrite()
     return MainImage->GetScanLineForWrite(0);
 }
 //---------------------------------------------------------------------------
+void* tTJSNI_BaseLayer::GetMainImagePixelBufferForFullWrite()
+{
+    if (!MainImage)
+        return NULL;
+    ImageModified = true;
+    MainImage->IndependNoCopy();
+    iTVPTexture2D* tex = MainImage->GetTexture();
+    if (tex && !tex->IsCPUResident())
+        tex->MarkCPUModified();
+    return MainImage->GetScanLineForWrite(0);
+}
+//---------------------------------------------------------------------------
 tjs_int tTJSNI_BaseLayer::GetMainImagePixelBufferPitch() const
 {
     if (!MainImage)
@@ -3212,25 +3224,9 @@ bool tTJSNI_BaseLayer::_HitTestNoVisibleCheck(tjs_int x, tjs_int y)
                 if (HitThreshold <= 0)
                     return true;
 
-                tjs_uint32 cl;
-                if (MainImage->GetBPP() == 32)
-                {
-                    // 经显式回读缓存取像素（GPU 驻留时同一事件内多次命中共享一次回读，
-                    // 避免逐点隐式 GPU→CPU 回读；软件路径零拷贝，行为不变）
-                    cl = 0;
-                    void* pixels = MainImage->GetTexture()->LockCPURead();
-                    if (pixels)
-                    {
-                        tjs_int pitch = MainImage->GetPitchBytes();
-                        cl = ((tjs_uint32*)pixels)[py * (pitch / 4) + px];
-                        MainImage->GetTexture()->UnlockCPU();
-                    }
-                }
-                else
-                {
-                    // 8bpp 掩码纹理：固定软件驻留，GetPoint 零成本
-                    cl = MainImage->GetPoint(px, py);
-                }
+                // GetPoint uses a single-pixel GPU readback when the layer is
+                // GPU-resident instead of syncing the entire layer to CPU.
+                tjs_uint32 cl = MainImage->GetPoint(px, py);
                 if ((tjs_int)(cl >> 24) < HitThreshold)
                     return false;
                 else

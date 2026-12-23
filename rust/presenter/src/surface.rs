@@ -1,5 +1,5 @@
 //! v2 C ABI: a persistent presenter (device, queue, resources) plus independent surfaces.
-use super::gpu::{LayerRef, MeshDraw, Renderer};
+use super::gpu::{LayerOp, LayerRef, MAX_INDICES, MAX_VERTICES, MeshDraw, Renderer};
 use super::Blend;
 use pollster::block_on;
 #[cfg(target_os = "android")]
@@ -91,6 +91,25 @@ pub struct KrMeshCmdFFI {
     pub modulation: [f32; 4],
     pub uniform_color: [f32; 4],
     pub pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrLayerOpCmdFFI {
+    pub dst: u64,
+    pub src: u64,
+    pub src2: u64,
+    pub dst_rect: [u32; 4],
+    pub src_rect: [u32; 4],
+    pub mode: u32,
+    pub flags: u32,
+    pub opacity: f32,
+    pub fill_color: [f32; 4],
+    pub src3: u64,
+    pub src3_rect: [u32; 4],
+    pub param0: i32,
+    pub param1: i32,
+    pub src2_rect: [u32; 4],
 }
 
 #[repr(C)]
@@ -218,6 +237,22 @@ pub unsafe extern "C" fn krwg_presenter_destroy(ptr: *mut Presenter) {
     if !ptr.is_null() {
         drop(unsafe { Box::from_raw(ptr) });
     }
+}
+
+// Release scratch snapshot textures and poll completed GPU work. Hosts call
+// this on memory-pressure/compact events so scratch VRAM is not retained when
+// the application is backgrounded or the system asks for memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_presenter_trim_caches(ptr: *mut Presenter) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    p.renderer.release_snapshots();
+    if p.device.poll(PollType::Poll).is_err() {
+        set_last_error("presenter trim cache poll failed");
+        return false;
+    }
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -402,6 +437,29 @@ pub unsafe extern "C" fn krwg_target_upload(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_upload_rect(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    pitch: u32,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if data.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    p.renderer
+        .upload_target_rect(target, x, y, w, h, pitch, bytes)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn krwg_target_read(
     ptr: *mut Presenter,
     target: u64,
@@ -417,6 +475,115 @@ pub unsafe extern "C" fn krwg_target_read(
     }
     let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
     p.renderer.read_target(target, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_top_down(
+    ptr: *mut Presenter,
+    target: u64,
+    dst: *mut u8,
+    len: usize,
+    pitch: u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if dst.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    p.renderer.read_target_top_down(target, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_rect_top_down(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    dst: *mut u8,
+    len: usize,
+    pitch: u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if dst.is_null() || len == 0 || target == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    p.renderer
+        .read_target_rect_top_down(target, x, y, width, height, bytes, pitch)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_read_pixel(
+    ptr: *mut Presenter,
+    target: u64,
+    x: u32,
+    y: u32,
+    out: *mut u32,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if target == 0 || out.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(pixel) = p.renderer.read_target_pixel(target, x, y) else {
+        return false;
+    };
+    unsafe {
+        *out = pixel;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_layer_op(
+    ptr: *mut Presenter,
+    cmd: *const KrLayerOpCmdFFI,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if cmd.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let raw = unsafe { *cmd };
+    p.renderer.layer_op(&LayerOp {
+        dst: raw.dst,
+        src: raw.src,
+        src2: raw.src2,
+        dst_rect: raw.dst_rect,
+        src_rect: raw.src_rect,
+        mode: raw.mode,
+        flags: raw.flags,
+        opacity: raw.opacity,
+        fill_color: raw.fill_color,
+        src3: raw.src3,
+        src3_rect: raw.src3_rect,
+        param0: raw.param0,
+        param1: raw.param1,
+        src2_rect: raw.src2_rect,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn krwg_target_copy_to_texture(
+    ptr: *mut Presenter,
+    target: u64,
+    texture: u64,
+) -> bool {
+    let Some(p) = (unsafe { ptr.as_mut() }) else {
+        return false;
+    };
+    if target == 0 || texture == 0 || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    p.renderer.copy_target_to_texture(target, texture)
 }
 
 #[unsafe(no_mangle)]
@@ -451,12 +618,44 @@ pub unsafe extern "C" fn krwg_draw_mesh(
     let Some(p) = (unsafe { ptr.as_mut() }) else {
         return false;
     };
-    if cmd.is_null()
-        || vertices.is_null()
+    if cmd.is_null() || p.failed.load(Ordering::Acquire) {
+        return false;
+    }
+    let cmd = unsafe { *cmd };
+    let scissor = {
+        let w = cmd.pad[1] & 0xffff;
+        let h = cmd.pad[1] >> 16;
+        if w == 0 || h == 0 {
+            None
+        } else {
+            Some([cmd.pad[0] & 0xffff, cmd.pad[0] >> 16, w, h])
+        }
+    };
+    let stencil_clear = cmd.flags & (1 << 28) != 0;
+    if stencil_clear {
+        // ClearStencil needs no mesh vertices/indices; keep the documented
+        // contract usable with null pointers and zero counts.
+        let draw = MeshDraw {
+            target: cmd.target,
+            texture: cmd.texture,
+            mask: cmd.mask,
+            flags: cmd.flags,
+            blend: cmd.blend,
+            opacity: cmd.opacity,
+            modulation: cmd.modulation,
+            uniform_color: cmd.uniform_color,
+            vertices: &[],
+            indices: &[],
+            scissor,
+        };
+        return p.renderer.draw_mesh(&draw);
+    }
+    if vertices.is_null()
         || indices.is_null()
         || vertex_count == 0
         || index_count == 0
-        || p.failed.load(Ordering::Acquire)
+        || vertex_count > MAX_VERTICES
+        || index_count > MAX_INDICES
     {
         return false;
     }
@@ -466,7 +665,6 @@ pub unsafe extern "C" fn krwg_draw_mesh(
     let Ok(index_len) = usize::try_from(index_count) else {
         return false;
     };
-    let cmd = unsafe { *cmd };
     let vertices = unsafe { std::slice::from_raw_parts(vertices, vertex_len) };
     let indices = unsafe { std::slice::from_raw_parts(indices, index_len) };
     let draw = MeshDraw {
@@ -480,6 +678,7 @@ pub unsafe extern "C" fn krwg_draw_mesh(
         uniform_color: cmd.uniform_color,
         vertices,
         indices,
+        scissor,
     };
     p.renderer.draw_mesh(&draw)
 }
@@ -521,15 +720,70 @@ pub unsafe extern "C" fn krwg_present_layers(
     }
     let frame = match s.surface.get_current_texture() {
         CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
-        CurrentSurfaceTexture::Timeout => return 0,
-        CurrentSurfaceTexture::Outdated => {
-            s.surface.configure(&p.device, &s.config);
+        CurrentSurfaceTexture::Timeout => {
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
+                return -1;
+            }
             return 0;
+        }
+        // Occluded is a normal transient state (fullscreen/minimize/covered
+        // window). Flush any offscreen work and signal it separately so hosts
+        // skip the frame without counting a failed present.
+        CurrentSurfaceTexture::Occluded => {
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
+                return -1;
+            }
+            return -3;
+        }
+        CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+            // Surface must be reconfigured (size/format change or lost swapchain).
+            // Capture validation failures so a persistently broken configuration
+            // reports an error instead of looping forever on -4.
+            let scope = p.device.push_error_scope(ErrorFilter::Validation);
+            s.surface.configure(&p.device, &s.config);
+            let configure_error = block_on(scope.pop());
+            if let Some(error) = configure_error {
+                set_last_error(format!(
+                    "surface reconfigure failed: {}",
+                    summarize_wgpu_error(&error)
+                ));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if let Err(error) = p.renderer.flush_and_poll() {
+                set_last_error(format!("offscreen flush failed: {error}"));
+                p.failed.store(true, Ordering::Release);
+                return -1;
+            }
+            if p.failed.load(Ordering::Acquire) {
+                if error_detail().is_none() {
+                    set_last_error("presenter failed during offscreen flush");
+                }
+                return -1;
+            }
+            return -4;
         }
         _ => return -1,
     };
     let view = frame.texture.create_view(&Default::default());
-    if p.renderer.draw_layers(s.format, &view, &refs).is_err() {
+    if let Err(error) = p.renderer.draw_layers(s.format, &view, &refs) {
+        set_last_error(format!("present layers failed: {error}"));
         return -1;
     }
     s.last_layers = unsafe { std::slice::from_raw_parts(layers, count) }.to_vec();

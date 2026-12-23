@@ -485,6 +485,9 @@ public:
 
     const void* GetMainImagePixelBuffer() const;
     void* GetMainImagePixelBufferForWrite();
+    // Same as GetMainImagePixelBufferForWrite, but the caller guarantees it will
+    // overwrite every pixel; stale GPU content is discarded instead of read back.
+    void* GetMainImagePixelBufferForFullWrite();
     tjs_int GetMainImagePixelBufferPitch() const;
     const void* GetProvinceImagePixelBuffer() const;
     void* GetProvinceImagePixelBufferForWrite();
