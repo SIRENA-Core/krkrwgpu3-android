@@ -444,8 +444,9 @@ public:
                     return 0;
                 }
             }
-            // A concurrent CPU writer may have expanded the dirty rect while
-            // the snapshot was being uploaded; keep the flag set in that case.
+            // If dirty metadata changed while the snapshot was being uploaded,
+            // keep the pending flag/dirty rect so the next target access retries.
+            // CPU pixel buffers themselves are serialized by the engine main thread.
             FinishGpuUpload(dirtyVersion);
         }
         return GpuTarget;

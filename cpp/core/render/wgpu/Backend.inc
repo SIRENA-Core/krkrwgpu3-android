@@ -533,7 +533,7 @@ public:
             }
             if (m.aliasTarget == 0 && ProbeEnabled())
             {
-                if (m.probeNeedsRefresh)
+                if (m.probeNeedsRefresh && m.probeFallbackCooldown == 0)
                 {
                     m.probeNeedsRefresh = false;
                     if (ProbeWindowTextureFallback(m, m.probeStats))
@@ -543,6 +543,9 @@ public:
                     }
                     else
                     {
+                        // Retry the refresh after the cooldown even if old
+                        // stats are still marked valid from before detach.
+                        m.probeNeedsRefresh = true;
                         m.probeFallbackCooldown = 30;
                     }
                 }

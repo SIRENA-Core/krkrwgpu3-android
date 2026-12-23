@@ -1716,9 +1716,14 @@ public:
                         int ty = (int)(tv_row * texH_1 + 0.5f);
                         tx = std::max(0, std::min(tx, texW_1));
                         ty = std::max(0, std::min(ty, texH_1));
-                        const bool maskPass =
-                            !maskRow || ((((maskRow[px] >> 24) & 0xFF) >= 128) != MaskInverted);
-                        if (maskPass)
+                        float maskValue = 1.0f;
+                        if (maskRow)
+                        {
+                            maskValue = (float)((maskRow[px] >> 24) & 0xFF) / 255.0f;
+                            if (MaskInverted)
+                                maskValue = 1.0f - maskValue;
+                        }
+                        if (maskValue > 0.0f)
                         {
                             const ColorRGBA texel = texData[(size_t)ty * texW + tx];
                             bool keep = true;
@@ -1752,6 +1757,13 @@ public:
                                 else
                                 {
                                     ColorRGBA src = texel;
+                                    if (maskRow)
+                                    {
+                                        src.r = static_cast<uint8_t>(src.r * maskValue + 0.5f);
+                                        src.g = static_cast<uint8_t>(src.g * maskValue + 0.5f);
+                                        src.b = static_cast<uint8_t>(src.b * maskValue + 0.5f);
+                                        src.a = static_cast<uint8_t>(src.a * maskValue + 0.5f);
+                                    }
                                     src.r = static_cast<uint8_t>(src.r * modulation[0] + 0.5f);
                                     src.g = static_cast<uint8_t>(src.g * modulation[1] + 0.5f);
                                     src.b = static_cast<uint8_t>(src.b * modulation[2] + 0.5f);

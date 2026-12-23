@@ -11,7 +11,7 @@
 | 旧 A/B 双库 | 已冻结 | 仅供本地兼容回归与历史 `tyn-arm64-*` Release；不扩展、不接入 CI |
 | macOS Metal 宿主 | 第二平台 | Cocoa/AppKit、CoreAudio、`CAMetalLayer` + wgpu Metal；不依赖 SDL/OpenGL，不含 Live2D/Cubism 与 `krkrgles` |
 
-原生 C/D 不安装或链接 SDL3、glad、EGL、GLESv2/v3，`-render` 仅开放 `wgpu`（C 组）与 `software`；[script/check-native.py](script/check-native.py) 与 [script/test-native-guards.sh](script/test-native-guards.sh) 会拒绝 SDL/GL 依赖和动态符号。wgpu 2D 图层 GPU 合成默认不激活，需显式传入 `-wgpulayer=yes`（或 `on`/`1`）开启；未传入时保持软件图层合成，wgpu 呈现后端不受影响。`KR_WGPU_GPU_MESH=OFF` 保留旧 CPU 网格路径用于对照验证。legacy A/B 的冻结目录与休眠开关（`KR_RUST_LOOP`、`KR_ENABLE_VULKAN`、`USE_FFMPEG=OFF`、`android_video.cpp`）见[旧目录架构与弃用清理方案](docs/旧目录架构与弃用清理方案.md)。
+原生 C/D 不安装或链接 SDL3、glad、EGL、GLESv2/v3，`-render` 仅开放 `wgpu`（C 组）与 `software`；[script/check-native.py](script/check-native.py) 与 [script/test-native-guards.sh](script/test-native-guards.sh) 会拒绝 SDL/GL 依赖和动态符号。wgpu 2D 图层 GPU 合成默认不激活，需显式传入 `-wgpulayer=yes`（或 `on`/`1`）开启；未传入时保持软件图层合成，wgpu 呈现后端不受影响。`KR_WGPU_GPU_MESH=OFF` 关闭旧合成器的 GPU 网格/遮罩/目标转发路径用于对照验证（启用 `-wgpulayer=yes` 时新图层管理器仍使用 Rust GPU 网格）。legacy A/B 的冻结目录与休眠开关（`KR_RUST_LOOP`、`KR_ENABLE_VULKAN`、`USE_FFMPEG=OFF`、`android_video.cpp`）见[旧目录架构与弃用清理方案](docs/旧目录架构与弃用清理方案.md)。
 
 ## CI 发布与 TYN 版本锁定
 

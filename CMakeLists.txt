@@ -90,7 +90,7 @@ endif()
 
 option(KR_ENABLE_VULKAN "Legacy A/B: experimental SDL3 Vulkan compositor (frozen/unverified)" OFF)
 option(KR_ENABLE_WGPU "Experimental arm64 wgpu compositor for the native output host (OFF builds software-only group D)" OFF)
-option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering (OFF keeps legacy CPU path)" ON)
+option(KR_WGPU_GPU_MESH "wgpu GPU mesh/mask/target rendering in the legacy compositor (OFF keeps its CPU path)" ON)
 set(KR_WGPU_ACTIVE OFF)
 if(KR_ENABLE_WGPU AND ANDROID_ABI STREQUAL "arm64-v8a")
     if(KR_ENABLE_VULKAN)

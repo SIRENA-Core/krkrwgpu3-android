@@ -443,7 +443,7 @@ TEST_CASE("wgpu window texture upload failure is propagated and recoverable",
     krkrwgpu3::TVPDestroyTexture(&sprite);
 }
 
-TEST_CASE("wgpu 2D layer manager matches C++ software manager across all 45 modes",
+TEST_CASE("wgpu 2D layer manager matches C++ software manager across all layer modes",
           "[wgpu][layer][modes]")
 {
     HeadlessWgpuScope scope;

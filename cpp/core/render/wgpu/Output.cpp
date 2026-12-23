@@ -149,12 +149,15 @@ void Close()
     submitted = 0;
     commands.clear();
     std::shared_ptr<Window> oldCurrent;
+    std::shared_ptr<Window> oldPending;
     {
         std::lock_guard<std::mutex> guard(mutex);
         oldCurrent.swap(current);
+        oldPending.swap(pending);
         startupWake = false;
     }
     oldCurrent.reset();
+    oldPending.reset();
     error = false;
 }
 
