@@ -5,6 +5,7 @@
 #include "ncbind/ncbind.hpp"
 
 #include "TVPStorage.h"
+#include "TextStream.h"
 
 #define NCB_MODULE_NAME TJS_N("json.dll")
 
@@ -650,55 +651,32 @@ public:
 
 class IFileReader : public IReader
 {
-
-    /// 入力バッファ
     ttstr buf;
-    /// 入力ストリーム
-    iTJSTextReadStream* stream;
-
     tjs_uint64 pos;
-    bool eofFlag;
 
 public:
     IFileReader(tTJSVariantString* filename, tjs_int codepage)
     {
-        stream = new JSONTextReadStream(filename, codepage);
-        pos = 0;
-        eofFlag = false;
-    }
-
-    virtual void close()
-    {
-        if (stream)
+        iTJSTextReadStream* stream = TVPCreateTextStreamForRead(
+            ttstr(filename), codepage ? TJS_N("utf-8") : TJS_N(""));
+        try
+        {
+            stream->Read(buf, 0);
+        }
+        catch (...)
         {
             stream->Destruct();
-            stream = NULL;
+            throw;
         }
+        stream->Destruct();
+        pos = 0;
     }
 
-    ~IFileReader() { close(); }
+    virtual void close() {}
 
-    int getc()
-    {
-        if (pos < buf.length())
-        {
-            return buf.c_str()[pos++];
-        }
-        else
-        {
-            if (!stream || eofFlag)
-            {
-                return EOF;
-            }
-            else
-            {
-                pos = 0;
-                buf.Clear();
-                eofFlag = stream->Read(buf, 1024) < 1024;
-                return getc();
-            }
-        }
-    }
+    ~IFileReader() {}
+
+    int getc() { return pos < buf.length() ? buf.c_str()[pos++] : EOF; }
 
     void ungetc()
     {
@@ -1077,7 +1055,8 @@ public:
             return TJS_E_BADPARAMCOUNT;
 
         tTJSVariantString* filename = param[0]->AsStringNoAddRef();
-        bool utf8 = numparams >= 2 ? (int*)param[1] != 0 : false;
+        bool utf8 = numparams >= 2 && param[1]->Type() != tvtVoid &&
+                    static_cast<tjs_int>(*param[1]) != 0;
 
         IFileReader reader(filename, utf8);
         eval(reader, result);
