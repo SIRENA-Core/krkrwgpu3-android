@@ -18,6 +18,7 @@
 //---------------------------------------------------------------------------
 
 #include "ncbind/ncbind.hpp"
+#include "Platform.h"
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -318,30 +319,93 @@ CB_RET_INT(onHScrollCB, 0)
 CB_RET_INT(onVScrollCB, 0)
 CB_RET_INT(onSizeCB, 0)
 
-// messageBox：若 System.inform 存在则调用之，否则返回 0
+// messageBox：通过宿主弹窗 TVPShowSimpleMessageBox 显示消息并映射为 Win32
+// IDOK/IDCANCEL/IDABORT/IDRETRY/IDIGNORE/IDYES/IDNO 返回码；取消/失败返回 0。
 // 注意：游戏脚本以 **类级静态调用** 方式使用（如 voicemode.tjs 的
-// WIN32Dialog.messageBox(text, MB_YESNO|MB_ICONINFORMATION)），因此必须注册为
+// WIN32Dialog.messageBox(text, MB_YESNO|MB_ICONINFORMATION) 或 Yuzusoft 的
+// WIN32Dialog.messageBox(hwnd, text, caption, flags)），因此必须注册为
 // TJS_STATICMEMBER；按实例方法注册会因类对象无原生适配器而抛
 // "Invalid object context"（TJS_E_NATIVECLASSCRASH）。
 static tjs_error messageBoxCB(tTJSVariant* result, tjs_int numparams, tTJSVariant** param, WIN32Dialog*)
 {
-    iTJSDispatch2* global = TVPGetScriptDispatch();
-    if (global)
+    ttstr text;
+    ttstr caption;
+    tjs_int flags = 0;
+
+    // 两种调用形态：
+    //  1. Yuzusoft / Win32 API 风格：messageBox(hwnd, text, caption, flags)
+    //     （hwnd 为对象、void 或整数，第一个参数不是文本）
+    //  2. 旧兼容形态：messageBox(text, flags, caption)
+    const bool hwndStyle = numparams >= 2 && param[0] && param[0]->Type() != tvtString;
+    if (hwndStyle)
     {
-        tTJSVariant sys;
-        if (TJS_SUCCEEDED(global->PropGet(TJS_MEMBERMUSTEXIST, TJS_N("System"), nullptr, &sys, global)))
-        {
-            iTJSDispatch2* sysObj = sys.AsObjectNoAddRef();
-            if (sysObj)
-            {
-                tTJSVariant vmsg(numparams >= 1 ? ttstr(*param[0]) : ttstr(TJS_N("")));
-                tTJSVariant* args[] = { &vmsg };
-                sysObj->FuncCall(TJS_MEMBERMUSTEXIST, TJS_N("inform"), nullptr, nullptr, 1, args, sysObj);
-            }
-        }
-        global->Release();
+        if (param[1] && param[1]->Type() != tvtVoid)
+            text = ttstr(*param[1]);
+        if (numparams >= 3 && param[2] && param[2]->Type() != tvtVoid)
+            caption = ttstr(*param[2]);
+        if (numparams >= 4 && param[3] && param[3]->Type() != tvtVoid &&
+            param[3]->Type() != tvtObject)
+            flags = (tjs_int)*param[3];
     }
-    if (result) *result = (tjs_int)0;
+    else
+    {
+        if (numparams >= 1 && param[0] && param[0]->Type() != tvtVoid)
+            text = ttstr(*param[0]);
+        if (numparams >= 2 && param[1] && param[1]->Type() != tvtVoid &&
+            param[1]->Type() != tvtObject)
+            flags = (tjs_int)*param[1];
+        if (numparams >= 3 && param[2] && param[2]->Type() != tvtVoid &&
+            param[2]->Type() != tvtObject)
+            caption = ttstr(*param[2]);
+    }
+
+    const int type = flags & 0x0F; // MB_TYPEMASK
+    std::vector<ttstr> buttons;
+    std::vector<tjs_int> buttonRetCodes;
+    if (type == 4) // MB_YESNO
+    {
+        buttons.emplace_back(TJS_N("是"));
+        buttons.emplace_back(TJS_N("否"));
+        buttonRetCodes = {6, 7}; // IDYES, IDNO
+    }
+    else if (type == 3) // MB_YESNOCANCEL
+    {
+        buttons.emplace_back(TJS_N("是"));
+        buttons.emplace_back(TJS_N("否"));
+        buttons.emplace_back(TJS_N("取消"));
+        buttonRetCodes = {6, 7, 2}; // IDYES, IDNO, IDCANCEL
+    }
+    else if (type == 1) // MB_OKCANCEL
+    {
+        buttons.emplace_back(TJS_N("确定"));
+        buttons.emplace_back(TJS_N("取消"));
+        buttonRetCodes = {1, 2}; // IDOK, IDCANCEL
+    }
+    else if (type == 5) // MB_RETRYCANCEL
+    {
+        buttons.emplace_back(TJS_N("重试"));
+        buttons.emplace_back(TJS_N("取消"));
+        buttonRetCodes = {4, 2}; // IDRETRY, IDCANCEL
+    }
+    else if (type == 2) // MB_ABORTRETRYIGNORE
+    {
+        buttons.emplace_back(TJS_N("中止"));
+        buttons.emplace_back(TJS_N("重试"));
+        buttons.emplace_back(TJS_N("忽略"));
+        buttonRetCodes = {3, 4, 5}; // IDABORT, IDRETRY, IDIGNORE
+    }
+    else
+    {
+        buttons.emplace_back(TJS_N("确定"));
+        buttonRetCodes = {1}; // IDOK
+    }
+
+    const int code = TVPShowSimpleMessageBox(text, caption, buttons);
+    tjs_int ret = 0;
+    if (code >= 0 && static_cast<size_t>(code) < buttonRetCodes.size())
+        ret = buttonRetCodes[static_cast<size_t>(code)];
+    if (result)
+        *result = (tjs_int)ret;
     return TJS_S_OK;
 }
 
