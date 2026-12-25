@@ -6,6 +6,7 @@ set(PLUGIN_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/alphamovie-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/psbfile-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/textrender-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cxdec_compat_plugins.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/layerExAlpha-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-ttstr-hash-test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-dll.cpp
