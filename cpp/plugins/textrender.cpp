@@ -645,10 +645,18 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                 case '%':
                     p += chLen;
                     chLen = utf8_char_len(p);
-                    if (chLen != 1)
+                    if (chLen == 0)
                     {
                         TVPThrowExceptionMessage(TJS_N("TextRenderBase::render() failed to "
                                                        "parse: expected character, found EOF"));
+                    }
+                    if (chLen != 1)
+                    {
+                        TVPThrowExceptionMessage(
+                            TJS_N("TextRenderBase::render() failed to "
+                                  "parse: expected any of 'fbiseBSrCRLpdwD0123456789', found "
+                                  "'%1'"),
+                            ttstr(p, chLen));
                     }
                     switch (*p)
                     {
@@ -888,10 +896,15 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                 case '\\':
                     p += chLen;
                     chLen = utf8_char_len(p);
-                    if (chLen != 1)
+                    if (chLen == 0)
                     {
                         TVPThrowExceptionMessage(TJS_N("TextRenderBase::render() failed to "
                                                        "parse: expected character, found EOF"));
+                    }
+                    if (chLen != 1)
+                    {
+                        hasget = false;
+                        break;
                     }
                     switch (*p)
                     {
@@ -936,7 +949,6 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
                         }
                         if (chLen == 1 && *p == ']')
                             break;
-                        break;
                         ruby += ttstr(p, chLen);
                     }
                     // TODO: implement ruby
