@@ -47,6 +47,7 @@ set(KRKRWGPU3_PLUGINS_SRC
     ${KRKRWGPU3_PLUGINS_PATH}/getSample.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/gfxEffect.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/gfxFire.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/glitchEffect.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/json.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/LayerExAreaAverage.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/LayerExBase.cpp

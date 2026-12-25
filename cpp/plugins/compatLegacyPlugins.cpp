@@ -303,6 +303,163 @@ tjs_error TJS_INTF_METHOD makeBitmapFromProvinceCompat(
     return setGlyphOctetResult(result, width, height, glyph);
 }
 
+// Scripts.makeColorTable(arr): 读取最多 256 项 32-bit 颜色，返回 1028 字节（257*4）Octet，
+// 与 msdfrender.dll (0x10004800) 的表长度与零初始化语义一致。
+tjs_error TJS_INTF_METHOD makeColorTableCompat(tTJSVariant *result,
+                                               tjs_int numparams,
+                                               tTJSVariant **param,
+                                               iTJSDispatch2 *) {
+    if(result)
+        result->Clear();
+    if(numparams < 1 || !param || !param[0] || param[0]->Type() != tvtObject)
+        return TJS_E_BADPARAMCOUNT;
+
+    tTJSVariantClosure closure = param[0]->AsObjectClosureNoAddRef();
+    if(!closure.Object)
+        return TJS_E_INVALIDPARAM;
+
+    tjs_uint32 table[257] = {};
+    for(tjs_int i = 0; i < 256; ++i) {
+        tTJSVariant elem;
+        if(TJS_SUCCEEDED(closure.PropGetByNum(0, i, &elem, nullptr)) &&
+           elem.Type() != tvtVoid) {
+            table[i] = static_cast<tjs_uint32>(elem.AsInteger());
+        }
+    }
+
+    if(result) {
+        *result = tTJSVariant(reinterpret_cast<const tjs_uint8 *>(table),
+                              static_cast<tjs_uint>(sizeof(table)));
+    }
+    return TJS_S_OK;
+}
+
+// Layer.copyGlyphByColorTable:
+// 兼容两种调用顺序：
+//   1. msdfrender.dll 实测顺序：(colorTableOctet, dstX, dstY, width, height, glyphOctet)
+//   2. 尾参顺序：(dstX, dstY, width, height, glyphOctet, colorTableOctet)
+tjs_error TJS_INTF_METHOD copyGlyphByColorTableCompat(
+    tTJSVariant *result, tjs_int numparams, tTJSVariant **param,
+    iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    if(numparams < 6 || !param)
+        return TJS_E_BADPARAMCOUNT;
+
+    tTJSVariantOctet *color_table_oct = nullptr;
+    tTJSVariantOctet *glyph_oct = nullptr;
+    tjs_int dst_x = 0, dst_y = 0, width = 0, height = 0;
+
+    if(param[0] && param[0]->Type() == tvtOctet && param[5] &&
+       param[5]->Type() == tvtOctet) {
+        color_table_oct = param[0]->AsOctetNoAddRef();
+        dst_x = compatVariantInt(param, numparams, 1, 0);
+        dst_y = compatVariantInt(param, numparams, 2, 0);
+        width = compatVariantInt(param, numparams, 3, 0);
+        height = compatVariantInt(param, numparams, 4, 0);
+        glyph_oct = param[5]->AsOctetNoAddRef();
+    } else if(param[4] && param[4]->Type() == tvtOctet && param[5] &&
+              param[5]->Type() == tvtOctet) {
+        dst_x = compatVariantInt(param, numparams, 0, 0);
+        dst_y = compatVariantInt(param, numparams, 1, 0);
+        width = compatVariantInt(param, numparams, 2, 0);
+        height = compatVariantInt(param, numparams, 3, 0);
+        glyph_oct = param[4]->AsOctetNoAddRef();
+        color_table_oct = param[5]->AsOctetNoAddRef();
+    } else {
+        return TJS_E_INVALIDPARAM;
+    }
+
+    if(!color_table_oct || !color_table_oct->GetData() ||
+       color_table_oct->GetLength() < 1024 || !glyph_oct ||
+       !glyph_oct->GetData()) {
+        return TJS_E_INVALIDPARAM;
+    }
+    if(width <= 0 || height <= 0)
+        return TJS_S_OK;
+
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image || !image->Is32BPP())
+        return TJS_S_OK;
+
+    const tjs_int image_width = static_cast<tjs_int>(image->GetWidth());
+    const tjs_int image_height = static_cast<tjs_int>(image->GetHeight());
+    const tjs_int clip_left = std::clamp(layer->GetClipLeft(), 0, image_width);
+    const tjs_int clip_top = std::clamp(layer->GetClipTop(), 0, image_height);
+    const tjs_int clip_right = std::clamp(
+        layer->GetClipLeft() + layer->GetClipWidth(), clip_left, image_width);
+    const tjs_int clip_bottom = std::clamp(
+        layer->GetClipTop() + layer->GetClipHeight(), clip_top, image_height);
+
+    const tjs_int draw_left = std::max(dst_x, clip_left);
+    const tjs_int draw_top = std::max(dst_y, clip_top);
+    const tjs_int draw_right = std::min(dst_x + width, clip_right);
+    const tjs_int draw_bottom = std::min(dst_y + height, clip_bottom);
+    if(draw_left >= draw_right || draw_top >= draw_bottom)
+        return TJS_S_OK;
+
+    const auto *lut =
+        reinterpret_cast<const tjs_uint32 *>(color_table_oct->GetData());
+    const tjs_uint8 *glyph = glyph_oct->GetData();
+    const size_t glyph_len = glyph_oct->GetLength();
+
+    const tjs_int src_x0 = draw_left - dst_x;
+    const tjs_int src_y0 = draw_top - dst_y;
+    const tjs_int copy_w = draw_right - draw_left;
+    const tjs_int copy_h = draw_bottom - draw_top;
+
+    for(tjs_int y = 0; y < copy_h; ++y) {
+        const size_t src_row =
+            static_cast<size_t>(src_y0 + y) * static_cast<size_t>(width) +
+            static_cast<size_t>(src_x0);
+        if(src_row >= glyph_len)
+            break;
+        const tjs_int row_w = static_cast<tjs_int>(
+            std::min<size_t>(copy_w, glyph_len - src_row));
+        auto *dst_row = static_cast<tjs_uint32 *>(
+            image->GetScanLineForWrite(static_cast<tjs_uint>(draw_top + y)));
+        if(!dst_row)
+            continue;
+        dst_row += draw_left;
+        const tjs_uint8 *g = glyph + src_row;
+        for(tjs_int x = 0; x < row_w; ++x)
+            dst_row[x] = lut[g[x]];
+    }
+
+    tTVPRect rect;
+    rect.left = draw_left;
+    rect.top = draw_top;
+    rect.right = draw_right;
+    rect.bottom = draw_bottom;
+    layer->Update(rect);
+    return TJS_S_OK;
+}
+
+// Layer.getAscentHeight(): 返回当前图层字体的上升部高度（像素）。
+tjs_error TJS_INTF_METHOD getAscentHeightCompat(tTJSVariant *result,
+                                                tjs_int,
+                                                tTJSVariant **,
+                                                iTJSDispatch2 *objthis) {
+    if(result)
+        result->Clear();
+    tTJSNI_BaseLayer *layer = compatLayerFromThis(objthis);
+    if(!layer)
+        return TJS_E_NATIVECLASSCRASH;
+    tTVPBaseTexture *image = layer->GetMainImage();
+    if(!image)
+        return TJS_S_OK;
+
+    const tTVPFont &font = image->GetFont();
+    const tjs_int height = std::abs(font.Height);
+    tjs_int ascent = height > 0 ? (height * 85 + 50) / 100 : 0;
+    if(result)
+        *result = ascent;
+    return TJS_S_OK;
+}
+
 tjs_error TJS_INTF_METHOD returnTrueCb(tTJSVariant *result, tjs_int,
                                        tTJSVariant **, iTJSDispatch2 *) {
     setBoolResult(result, true);
@@ -961,6 +1118,16 @@ NCB_ATTACH_CLASS(MsdfrenderLayerCompat, Layer) {
                 operateGlyphToProvinceCompat, 0);
     RawCallback(TJS_N("makeBitmapFromProvince"),
                 makeBitmapFromProvinceCompat, 0);
+    RawCallback(TJS_N("copyGlyphByColorTable"),
+                copyGlyphByColorTableCompat, 0);
+    RawCallback(TJS_N("getAscentHeight"), getAscentHeightCompat, 0);
+}
+
+class MsdfrenderScriptsCompat {};
+
+NCB_ATTACH_CLASS(MsdfrenderScriptsCompat, Scripts) {
+    RawCallback(TJS_N("makeColorTable"), makeColorTableCompat,
+                TJS_STATICMEMBER);
 }
 
 // -------------------------------------------------------------------------
