@@ -12,6 +12,7 @@
 #include "tjsCommHead.h"
 
 #include <algorithm>
+#include <string>
 #include "tjsArray.h"
 #include "tjsDictionary.h"
 #include "tjsUtils.h"
@@ -20,6 +21,7 @@
 #include "DataPackImage.h"
 #include "tjsOctPack.h"
 #include "TVPDebug.h"
+#include "TVPScript.h"
 
 #ifndef TJS_NO_REGEXP
 #include "tjsRegExp.h"
@@ -449,6 +451,28 @@ tTJSArrayClass::tTJSArrayClass() : tTJSNativeClass(TJS_N("Array"))
                         if (result)
                             *result = root;
                         isbin = true;
+                    }
+                }
+                else if (packone::LooksLikeLegacyText(header, tTJSBinarySerializer::HEADER_LENGTH))
+                {
+                    // 旧版 KiriKiri saveStruct/saveDataPack 的 KSD 文本容器
+                    // （FE FE mode FF FE，可带 BMP/JPG 缩略图前缀）
+                    stream->Seek(baseOffset, TJS_BS_SEEK_SET);
+                    tjs_uint64 sz = stream->GetSize() - baseOffset;
+                    if (sz >= 5 && sz < 64 * 1024 * 1024)
+                    {
+                        std::vector<tjs_uint8> raw((size_t)sz);
+                        tjs_uint rd = stream->Read(raw.data(), (tjs_uint)sz);
+                        raw.resize(rd);
+                        std::string text;
+                        if (packone::DecodeLegacyText(raw.data(), raw.size(), text))
+                        {
+                            tTJSVariant root;
+                            TVPExecuteExpression(ttstr(text.c_str()), &root);
+                            if (result)
+                                *result = root;
+                            isbin = true;
+                        }
                     }
                 }
             }

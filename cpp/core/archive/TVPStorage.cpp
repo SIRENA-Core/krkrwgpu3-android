@@ -26,6 +26,11 @@
 #include "XP3Archive.h"
 #include "PlatformMutex.h"
 
+#include <algorithm>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
 #define TVP_DEFAULT_ARCHIVE_CACHE_NUM 64
 #define TVP_DEFAULT_AUTOPATH_CACHE_NUM 256
 
@@ -804,12 +809,18 @@ ttstr TVPChopStorageExt(const ttstr& name)
 std::vector<ttstr> TVPAutoPathList;
 tTJSHashCache<ttstr, ttstr> TVPAutoPathCache(TVP_DEFAULT_AUTOPATH_CACHE_NUM);
 tTJSHashTable<ttstr, ttstr, tTJSHashFunc<ttstr>, TVP_AUTO_PATH_HASH_SIZE> TVPAutoPathTable;
+// Full relative path -> placed path for nested archive entries.  Keeping this
+// separate from the basename table lets a path-qualified request such as
+// system/Initialize.tjs resolve even when another archive has a top-level
+// initialize.tjs sharing the basename.
+static std::unordered_map<std::string, ttstr> TVPAutoPathFullTable;
 static bool AutoPathTableInit = false;
 //---------------------------------------------------------------------------
 static void TVPClearAutoPathCache()
 {
     TVPAutoPathCache.Clear();
     TVPAutoPathTable.Clear();
+    TVPAutoPathFullTable.clear();
     AutoPathTableInit = false;
 }
 //---------------------------------------------------------------------------
@@ -869,6 +880,54 @@ void TVPClearAllAutoPath()
     TVPAutoPathList.clear();
     TVPClearAutoPathCache();
 }
+//---------------------------------------------------------------------------
+static std::string TVPAutoPathNormalizeKey(const ttstr& raw)
+{
+    std::string key;
+    for (const tjs_char* p = raw.c_str(); p && *p; ++p)
+    {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == '\\')
+            ch = '/';
+        if (ch == '/' && !key.empty() && key.back() == '/')
+            continue;
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (unsigned char)(ch - 'A' + 'a');
+        key.push_back((char)ch);
+    }
+    while (!key.empty() && key.front() == '/')
+        key.erase(key.begin());
+    while (!key.empty() && key.back() == '/')
+        key.pop_back();
+    return key;
+}
+
+static bool TVPExtractAutoPathRelativeQuery(const ttstr& rawName, std::string& key)
+{
+    key.clear();
+    const tjs_char* p = rawName.c_str();
+    if (!p || !*p)
+        return false;
+    if (TJS_strchr(p, TVPArchiveDelimiter) != nullptr)
+        return false;
+    while (p[0] == '.' && (p[1] == '/' || p[1] == '\\'))
+        p += 2;
+    if (!*p || p[0] == '/' || p[0] == '\\')
+        return false;
+    bool hasSlash = false;
+    for (const tjs_char* q = p; *q; ++q)
+    {
+        if (*q == ':')
+            return false;
+        if (*q == '/' || *q == '\\')
+            hasSlash = true;
+    }
+    if (!hasSlash)
+        return false;
+    key = TVPAutoPathNormalizeKey(ttstr(p));
+    return !key.empty();
+}
+
 //---------------------------------------------------------------------------
 static tjs_uint TVPRebuildAutoPathTable()
 {
@@ -953,6 +1012,15 @@ static tjs_uint TVPRebuildAutoPathTable()
                                         TVPAutoPathTable.Add(
                                             sname, arcname + TVPArchiveDelimiter + in_arc_name +
                                                        subdir_prefix);
+                                    const std::string fullKey =
+                                        TVPAutoPathNormalizeKey(relative_name);
+                                    if (fullKey.find('/') != std::string::npos &&
+                                        TVPAutoPathFullTable.find(fullKey) ==
+                                            TVPAutoPathFullTable.end())
+                                    {
+                                        TVPAutoPathFullTable.emplace(
+                                            fullKey, arcname + TVPArchiveDelimiter + name);
+                                    }
                                     count++;
                                 }
                             }
@@ -1085,6 +1153,103 @@ static bool TVPAutoPathEntryAllowed(const ttstr& rawName, const ttstr& found)
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+static bool TVPSaveStemMatches(const std::string& stem)
+{
+    if (stem == "data_continue")
+        return true;
+    if (stem.size() > 4 && stem.compare(0, 4, "data") == 0)
+    {
+        const std::string tail = stem.substr(4);
+        if (!tail.empty() &&
+            std::all_of(tail.begin(), tail.end(),
+                        [](char ch) { return ch >= '0' && ch <= '9'; }))
+            return true;
+    }
+    if (stem.rfind("data_quick_", 0) == 0)
+    {
+        const std::string slot = stem.substr(11);
+        return !slot.empty() &&
+               std::all_of(slot.begin(), slot.end(),
+                           [](char ch) { return ch >= '0' && ch <= '9'; });
+    }
+    if (stem.rfind("data_", 0) == 0)
+    {
+        const size_t sep = stem.find('_', 5);
+        if (sep != std::string::npos && sep > 5 && sep + 1 < stem.size())
+        {
+            return std::all_of(stem.begin() + 5, stem.begin() + sep,
+                               [](char ch) { return ch >= '0' && ch <= '9'; }) &&
+                   std::all_of(stem.begin() + sep + 1, stem.end(),
+                               [](char ch) { return ch >= '0' && ch <= '9'; });
+        }
+    }
+    return false;
+}
+
+static bool TVPFindLegacySaveThumbnail(const ttstr& normalized, ttstr& resolved)
+{
+    if (TJS_strchr(normalized.c_str(), TVPArchiveDelimiter) != nullptr)
+        return false;
+
+    std::string dir = TVPExtractStoragePath(normalized).AsStdString();
+    for (char& ch : dir)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+    }
+    if (dir.find("savedata") == std::string::npos)
+        return false;
+
+    const ttstr fileName = TVPExtractStorageName(normalized);
+    const ttstr ext = TVPExtractStorageExt(fileName);
+    if (ext.IsEmpty())
+        return false;
+    std::string extLower = ext.AsStdString();
+    for (char& ch : extLower)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+    }
+    static const char* const rasterExtensions[] = {
+        ".bmp", ".jpg", ".jpeg", ".png", ".tlg", ".tlg5", ".tlg6", ".webp",
+    };
+    bool knownRaster = false;
+    for (const char* candidate : rasterExtensions)
+    {
+        if (extLower == candidate)
+        {
+            knownRaster = true;
+            break;
+        }
+    }
+    if (!knownRaster)
+        return false;
+
+    std::string stem = TVPChopStorageExt(fileName).AsStdString();
+    for (char& ch : stem)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+    }
+    if (!TVPSaveStemMatches(stem))
+        return false;
+
+    const ttstr base = TVPChopStorageExt(normalized);
+    for (const char* extension : rasterExtensions)
+    {
+        const ttstr candidate = base + ttstr(extension);
+        if (candidate == normalized)
+            continue;
+        if (TVPIsExistentStorageNoSearchNoNormalize(candidate))
+        {
+            resolved = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+//---------------------------------------------------------------------------
 // TVPGetPlacedPath
 //---------------------------------------------------------------------------
 ttstr TVPGetPlacedPath(const ttstr& name)
@@ -1107,6 +1272,25 @@ ttstr TVPGetPlacedPath(const ttstr& name)
         // found in current folder
         TVPAutoPathCache.Add(name, normalized);
         return normalized;
+    }
+
+    // Old KiriKiri save slots stored the thumbnail suffix as .bmp while newer
+    // scripts request the same stem as .jpg/.png.
+    if (ttstr legacy; TVPFindLegacySaveThumbnail(normalized, legacy))
+        return legacy;
+
+    // Path-qualified relative names resolve exact nested archive entries
+    // before falling back to the basename table (which may be occupied by an
+    // unrelated top-level file in another archive).
+    if (std::string relativeKey; TVPExtractAutoPathRelativeQuery(name, relativeKey))
+    {
+        TVPRebuildAutoPathTable();
+        const auto full = TVPAutoPathFullTable.find(relativeKey);
+        if (full != TVPAutoPathFullTable.end())
+        {
+            TVPAutoPathCache.Add(name, full->second);
+            return full->second;
+        }
     }
 
     // not found in current folder

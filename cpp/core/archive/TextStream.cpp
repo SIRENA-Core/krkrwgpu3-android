@@ -315,12 +315,13 @@ public:
                         if (result != Z_OK || destlen != (unsigned long)uncompressed)
                             TVPThrowExceptionMessage(TVPUnsupportedCipherMode, "");
 
+                        unbuf[destlen] = 0;
                         // convert
-                        BufferLen = TVPWideCharToUtf8String((tjs_wchar*)nbuf, NULL);
+                        BufferLen = TVPWideCharToUtf8String((tjs_wchar*)unbuf, NULL);
                         if (BufferLen == (size_t)-1)
                             TVPThrowExceptionMessage(TJSWideToNarrowConversionError);
                         Buffer = new tjs_char[BufferLen + 1];
-                        TVPWideCharToUtf8String((tjs_wchar*)nbuf, Buffer);
+                        TVPWideCharToUtf8String((tjs_wchar*)unbuf, Buffer);
                     }
                     catch (...)
                     {

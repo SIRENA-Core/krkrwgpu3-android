@@ -3,6 +3,7 @@ set(PLUGIN_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/tvp_get_list_at.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/lzfs-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/datapack-image.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/save_compat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/alphamovie-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/psbfile-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/layerExAlpha-dll.cpp

@@ -116,9 +116,19 @@ inline std::size_t LeadingImageEnd(const std::uint8_t* data, std::size_t size)
     return BmpEnd(data, size);
 }
 
+inline bool LooksLikeLegacyKsdText(const std::uint8_t* data, std::size_t size)
+{
+    return data && size >= 5 && data[0] == 0xFE && data[1] == 0xFE &&
+           data[2] <= 2 && data[3] == 0xFF && data[4] == 0xFE;
+}
+
 inline bool LooksLikeDataPack(const std::uint8_t* data, std::size_t size)
 {
-    if (!data || size < 8)
+    if (!data)
+        return false;
+    if (LooksLikeLegacyKsdText(data, size))
+        return true;
+    if (size < 8)
         return false;
     if (std::memcmp(data, "KBAD100\0", 8) == 0)
         return true;

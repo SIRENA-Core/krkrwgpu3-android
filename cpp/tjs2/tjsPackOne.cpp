@@ -41,8 +41,10 @@
 #include "TVPDebug.h"
 
 #include <vector>
+#include <string>
 #include <algorithm>
 #include <cstring>
+#include <zlib.h>
 
 namespace TJS
 {
@@ -979,6 +981,82 @@ std::vector<tjs_uint8> WritePack(const tTJSVariant& v)
     w.Value(v);
     w.Finish();
     return w.buf;
+}
+
+bool LooksLikeLegacyText(const tjs_uint8* data, size_t size)
+{
+    return data && size >= 5 && data[0] == 0xfe && data[1] == 0xfe && data[2] <= 2 &&
+           data[3] == 0xff && data[4] == 0xfe;
+}
+
+static tjs_uint64 LegacyRead64(const tjs_uint8* p)
+{
+    tjs_uint64 value = 0;
+    for (int i = 0; i < 8; ++i)
+        value |= (tjs_uint64)p[i] << (i * 8);
+    return value;
+}
+
+bool DecodeLegacyText(const tjs_uint8* data, size_t size, std::string& utf8)
+{
+    utf8.clear();
+    if (!LooksLikeLegacyText(data, size))
+        return false;
+
+    constexpr size_t MaxTextBytes = 64 * 1024 * 1024;
+    const tjs_uint8 mode = data[2];
+    std::vector<tjs_wchar> wide;
+    if (mode == 2)
+    {
+        if (size < 21)
+            return false;
+        const tjs_uint64 compressed = LegacyRead64(data + 5);
+        const tjs_uint64 uncompressed = LegacyRead64(data + 13);
+        if (compressed > MaxTextBytes || uncompressed > MaxTextBytes ||
+            compressed > size - 21 || (uncompressed & 1) != 0)
+            return false;
+        if (uncompressed == 0)
+            return true;
+        std::vector<tjs_uint8> bytes((size_t)uncompressed + 1, 0);
+        uLongf destlen = (uLongf)uncompressed;
+        if (uncompress(bytes.data(), &destlen, data + 21, (uLong)compressed) != Z_OK ||
+            destlen != uncompressed)
+            return false;
+        const size_t count = (size_t)(uncompressed / 2);
+        wide.resize(count + 1, 0);
+        for (size_t i = 0; i < count; ++i)
+            wide[i] = (tjs_wchar)(bytes[2 * i] | ((uint32_t)bytes[2 * i + 1] << 8));
+    }
+    else
+    {
+        if (((size - 5) & 1) != 0)
+            return false;
+        const size_t count = (size - 5) / 2;
+        wide.resize(count + 1, 0);
+        for (size_t i = 0; i < count; ++i)
+        {
+            uint16_t ch = (uint16_t)(data[5 + 2 * i] | ((uint32_t)data[6 + 2 * i] << 8));
+            if (mode == 0)
+            {
+                if (ch >= 0x20)
+                    ch ^= (uint16_t)(((ch & 0xfe) << 8) ^ 1);
+            }
+            else
+            {
+                ch = (uint16_t)(((ch & 0xaaaa) >> 1) | ((ch & 0x5555) << 1));
+            }
+            wide[i] = (tjs_wchar)ch;
+        }
+    }
+
+    const size_t count = wide.size() - 1;
+    const tjs_int64 bytes = TVPWideCharToUtf8String(wide.data(), NULL, count);
+    if (bytes < 0)
+        return false;
+    utf8.resize((size_t)bytes);
+    if (bytes > 0)
+        TVPWideCharToUtf8String(wide.data(), &utf8[0], count);
+    return true;
 }
 
 } // namespace packone

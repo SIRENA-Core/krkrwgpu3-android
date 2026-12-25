@@ -18,6 +18,8 @@
 #include "DataPackImage.h"
 #include "tjsDebug.h"
 #include "TVPDebug.h"
+#include "TVPScript.h"
+#include <string>
 
 namespace TJS
 {
@@ -186,6 +188,63 @@ tTJSDictionaryClass::tTJSDictionaryClass() : tTJSNativeClass(TJS_N("Dictionary")
                         if (result)
                             *result = root;
                         isbin = true;
+                    }
+                }
+                else if (packone::LooksLikeLegacyText(header, tTJSBinarySerializer::HEADER_LENGTH))
+                {
+                    // 旧版 KiriKiri saveStruct/saveDataPack 的 KSD 文本容器
+                    stream->Seek(baseOffset, TJS_BS_SEEK_SET);
+                    tjs_uint64 sz = stream->GetSize() - baseOffset;
+                    if (sz >= 5 && sz < 64 * 1024 * 1024)
+                    {
+                        std::vector<tjs_uint8> raw((size_t)sz);
+                        tjs_uint rd = stream->Read(raw.data(), (tjs_uint)sz);
+                        raw.resize(rd);
+                        std::string text;
+                        if (packone::DecodeLegacyText(raw.data(), raw.size(), text))
+                        {
+                            tTJSVariant root;
+                            TVPExecuteExpression(ttstr(text.c_str()), &root);
+                            if (dic && root.Type() == tvtObject)
+                            {
+                                iTJSDispatch2* robj = root.AsObjectNoAddRef();
+                                tjs_error ihr = robj->IsInstanceOf(
+                                    0, NULL, NULL, TJS_N("Dictionary"), robj);
+                                if (TJS_SUCCEEDED(ihr) && ihr == TJS_S_TRUE)
+                                {
+                                    struct CopyCb : tTJSDispatch
+                                    {
+                                        iTJSDispatch2* target;
+                                        CopyCb(iTJSDispatch2* t) : target(t) {}
+                                        virtual tjs_error FuncCall(tjs_uint32 flag,
+                                                                   const tjs_char* membername,
+                                                                   tjs_uint32* hint,
+                                                                   tTJSVariant* result,
+                                                                   tjs_int numparams,
+                                                                   tTJSVariant** param,
+                                                                   iTJSDispatch2* objthis)
+                                        {
+                                            if (numparams >= 2)
+                                            {
+                                                ttstr key(*param[0]);
+                                                target->PropSet(TJS_MEMBERENSURE, key.c_str(),
+                                                                NULL, param[1], target);
+                                            }
+                                            if (result)
+                                                *result = true;
+                                            return TJS_S_OK;
+                                        }
+                                    };
+                                    CopyCb* cb = new CopyCb(dic);
+                                    tTJSVariantClosure closure(cb);
+                                    robj->EnumMembers(TJS_IGNOREPROP, &closure, robj);
+                                    cb->Release();
+                                }
+                            }
+                            if (result)
+                                *result = root;
+                            isbin = true;
+                        }
                     }
                 }
             }

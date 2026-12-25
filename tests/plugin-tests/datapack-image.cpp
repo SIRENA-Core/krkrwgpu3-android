@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
+
+#include <zlib.h>
 
 #include "DataPackImage.h"
 #include "tjsPackOne.h"
@@ -160,6 +163,34 @@ void AppendLz4Block(Bytes& frame, const Bytes& block)
     AppendU16(frame, static_cast<std::uint16_t>(block.size()));
     Append(frame, block);
 }
+
+void AppendU64(Bytes& out, std::uint64_t value)
+{
+    for(int i = 0; i < 8; ++i)
+        out.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
+}
+
+Bytes LegacyKsdCompressedPayload(const std::string& utf8Text)
+{
+    std::vector<std::uint8_t> utf16;
+    for(unsigned char ch : utf8Text)
+    {
+        utf16.push_back(ch);
+        utf16.push_back(0);
+    }
+    uLongf compressedSize = compressBound(static_cast<uLong>(utf16.size()));
+    Bytes compressed(compressedSize);
+    REQUIRE(compress2(compressed.data(), &compressedSize, utf16.data(),
+                      static_cast<uLong>(utf16.size()), Z_BEST_COMPRESSION) ==
+            Z_OK);
+    compressed.resize(compressedSize);
+
+    Bytes payload = {0xFE, 0xFE, 0x02, 0xFF, 0xFE};
+    AppendU64(payload, compressed.size());
+    AppendU64(payload, utf16.size());
+    Append(payload, compressed);
+    return payload;
+}
 } // namespace
 
 TEST_CASE("DataPackImage detects JPEG PNG and BMP boundaries", "[datapack]")
@@ -251,4 +282,52 @@ TEST_CASE("PackinOne v1 LZ4 blocks can reference earlier blocks", "[datapack]")
     const tjs_uint8* data = octet->GetData();
     REQUIRE(std::all_of(data, data + 4200,
                         [](tjs_uint8 b) { return b == 'A'; }));
+}
+
+
+TEST_CASE("DataPackImage recognizes legacy KSD text payloads after thumbnails",
+          "[datapack]")
+{
+    const std::string text = "(const) %[\n \"answer\" => 42\n]\n";
+    const Bytes ksd = LegacyKsdCompressedPayload(text);
+    REQUIRE(TJS::packone::LooksLikeLegacyText(ksd.data(), ksd.size()));
+    REQUIRE(tvp_datapack_image::LooksLikeLegacyKsdText(ksd.data(), ksd.size()));
+    REQUIRE(tvp_datapack_image::LooksLikeDataPack(ksd.data(), ksd.size()));
+
+    std::string decoded;
+    REQUIRE(TJS::packone::DecodeLegacyText(ksd.data(), ksd.size(), decoded));
+    REQUIRE(decoded == text);
+
+    for(const Bytes& image : {SampleJpeg(), SamplePng(), SampleBmp()})
+    {
+        Bytes compound = image;
+        Append(compound, ksd);
+        REQUIRE(tvp_datapack_image::EmbeddedPackOffset(compound.data(),
+                                                       compound.size()) ==
+                image.size());
+    }
+
+    std::string out;
+    Bytes truncated = ksd;
+    truncated.resize(20);
+    REQUIRE_FALSE(TJS::packone::DecodeLegacyText(truncated.data(), truncated.size(),
+                                                 out));
+    REQUIRE(out.empty());
+}
+
+TEST_CASE("Legacy KSD text mode 1 swaps payload bits", "[datapack]")
+{
+    const std::string text = "(const) %[\"k\" => 1]";
+    Bytes payload = {0xFE, 0xFE, 0x01, 0xFF, 0xFE};
+    for(unsigned char ch : text)
+    {
+        std::uint16_t unit = ch;
+        unit = static_cast<std::uint16_t>(((unit & 0xAAAA) >> 1) |
+                                          ((unit & 0x5555) << 1));
+        AppendU16(payload, unit);
+    }
+    std::string decoded;
+    REQUIRE(TJS::packone::DecodeLegacyText(payload.data(), payload.size(),
+                                           decoded));
+    REQUIRE(decoded == text);
 }

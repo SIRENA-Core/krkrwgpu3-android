@@ -1285,7 +1285,21 @@ tjs_error ScriptsAdd::loadDataPack(tTJSVariant* result,
         return TJS_E_INVALIDPARAM;
     }
 
-    // 3) 文本 TJS 表达式（"(const) %[...]"）
+    // 3) 旧版 KSD 文本容器（FE FE 00/01/02 FF FE，压缩/混淆的 UTF-16 TJS 表达式）
+    if (packone::LooksLikeLegacyText(pack, packSize))
+    {
+        std::string text;
+        if (!packone::DecodeLegacyText(pack, packSize, text))
+            return TJS_E_INVALIDPARAM;
+        ttstr content(text.c_str());
+        tTJSVariant val;
+        TVPExecuteExpression(content, &val);
+        if (result)
+            *result = val;
+        return TJS_S_OK;
+    }
+
+    // 4) 文本 TJS 表达式（"(const) %[...]"）
     {
         ttstr content;
         if (packSize >= 2 && pack[0] == 0xFF && pack[1] == 0xFE)
