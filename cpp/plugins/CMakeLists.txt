@@ -69,6 +69,8 @@ set(KRKRWGPU3_PLUGINS_SRC
     ${KRKRWGPU3_PLUGINS_PATH}/win32dialog.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/windowEx.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/wuopus.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/wumultitrack.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/wvdecoder.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/wutcwf.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/wuvorbis.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/yuzuex.cpp
