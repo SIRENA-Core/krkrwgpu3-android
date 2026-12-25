@@ -121,6 +121,8 @@ DrawDeviceD3D* GetDrawDeviceInstance(iTJSDispatch2* obj)
         return dev;
     if (D3D* d3d = ncbInstanceAdaptor<D3D>::GetNativeInstance(obj))
         return d3d;
+    if (DrawDeviceD2D* d2d = ncbInstanceAdaptor<DrawDeviceD2D>::GetNativeInstance(obj))
+        return static_cast<DrawDeviceD3D*>(d2d);
     return nullptr;
 }
 } // namespace drawdevice
@@ -350,3 +352,56 @@ static void DrawDeviceD3DZ_PreRegist()
     }
 }
 NCB_PRE_REGIST_CALLBACK(DrawDeviceD3DZ_PreRegist);
+
+
+//---------------------------------------------------------------------------
+// DrawDeviceD2D.dll 兼容别名：Yuzusoft 旧作通过 used2d.tjs 调用
+//   Plugins.link("DrawDeviceD2D.dll") -> new DrawDeviceD2D()
+// Windows 插件的构造函数不带参数，其余接口与 DrawDeviceD3D/D3D 一致。
+// 这里复用现有 DrawDeviceD3D 实现（wgpu/软件渲染），不引入 Direct2D 依赖。
+//---------------------------------------------------------------------------
+#undef NCB_MODULE_NAME
+#define NCB_MODULE_NAME TJS_N("drawdeviceD2D.dll")
+NCB_REGISTER_CLASS(DrawDeviceD2D)
+{
+    Factory(&drawdevice::DrawDeviceD2D::factory);
+    NCB_PROPERTY_RO(interface, getInterface);
+    NCB_PROPERTY(width, getWidth, setWidth);
+    NCB_PROPERTY(height, getHeight, setHeight);
+    NCB_METHOD(setSize);
+    NCB_PROPERTY(clearColor, getClearColor, setClearColor);
+    NCB_PROPERTY(layerManagerIndex, getLayerManagerIndex, setLayerManagerIndex);
+    NCB_PROPERTY(stretchType, getStretchType, setStretchType);
+    NCB_PROPERTY(bicubicParam, getBicubicParam, setBicubicParam);
+    NCB_PROPERTY(transState, getTransState, setTransState);
+    NCB_PROPERTY(maskMode, getMaskMode, setMaskMode);
+    NCB_PROPERTY_RO(primaryLayers, getPrimaryLayers);
+    NCB_PROPERTY_RO(children, getChildren);
+    NCB_PROPERTY(offsetX, getOffsetX, setOffsetX);
+    NCB_PROPERTY(offsetY, getOffsetY, setOffsetY);
+    NCB_PROPERTY(forceRenderTexture, getForceRenderTexture, setForceRenderTexture);
+    NCB_PROPERTY(primaryWidth, getPrimaryWidth, setPrimaryWidth);
+    NCB_PROPERTY(primaryHeight, getPrimaryHeight, setPrimaryHeight);
+    NCB_PROPERTY(screenLeft, getScreenLeft, setScreenLeft);
+    NCB_PROPERTY(screenTop, getScreenTop, setScreenTop);
+    NCB_PROPERTY(screenWidth, getScreenWidth, setScreenWidth);
+    NCB_PROPERTY(screenHeight, getScreenHeight, setScreenHeight);
+    NCB_PROPERTY_RO(destLeft, getDestLeft);
+    NCB_PROPERTY_RO(destTop, getDestTop);
+    NCB_PROPERTY_RO(destWidth, getDestWidth);
+    NCB_PROPERTY_RO(destHeight, getDestHeight);
+    NCB_METHOD(add);
+    NCB_METHOD(remove);
+    NCB_METHOD(checkEnable);
+    NCB_METHOD(getModule);
+    NCB_METHOD(getPrimaryLayerBitmap);
+    NCB_METHOD(update);
+    NCB_METHOD(capture);
+    NCB_METHOD(startTransition);
+    NCB_METHOD(stopTransition);
+    NCB_METHOD(setScreenRect);
+    NCB_METHOD(setPrimarySize);
+    NCB_METHOD(setOffset);
+    NCB_METHOD(recreate);
+    NCB_METHOD(finalize);
+}

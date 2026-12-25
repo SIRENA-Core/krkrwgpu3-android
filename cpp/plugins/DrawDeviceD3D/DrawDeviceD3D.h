@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "tjsCommHead.h"
+#include "PlatformView.h"
 #include "DrawDevice.h"
 #include "TVPWindow.h"
 #include "TVPCompositor.h"
@@ -336,6 +337,7 @@ private:
     void EnsureBackend();
     void RenderFrame();
     void ComposeLayerManager(int index, void* target);
+    void ComposeSingleOpaqueManager();
     void PresentToWindow();
     bool NeedsWindowUpload() const;
     void DrawQuadTo(void* target, void* srcTexture, float x, float y, float w, float h,
@@ -353,6 +355,42 @@ class D3D : public DrawDeviceD3D
 public:
     D3D(tjs_int w, tjs_int h) : DrawDeviceD3D(w, h) {}
     void finalize() {}
+};
+
+//---------------------------------------------------------------------------
+// DrawDeviceD2D —— Yuzusoft 旧作使用的 Direct2D 绘制设备兼容入口。
+// Windows 插件的构造函数不带参数；这里在没有尺寸时回退到当前窗口逻辑尺寸，
+// 其余脚本接口与 DrawDeviceD3D 完全一致，统一走既有 wgpu/软件渲染链。
+//---------------------------------------------------------------------------
+class DrawDeviceD2D : public DrawDeviceD3D
+{
+public:
+    DrawDeviceD2D(tjs_int w, tjs_int h) : DrawDeviceD3D(w, h) {}
+    void finalize() {}
+
+    static tjs_error factory(DrawDeviceD2D** result, tjs_int numparams,
+                             tTJSVariant** param, iTJSDispatch2* objthis)
+    {
+        if (!result)
+            return TJS_E_BADPARAMCOUNT;
+        tjs_int w = 0, h = 0;
+        if (numparams >= 2 && param && param[0] && param[1])
+        {
+            w = (tjs_int)*param[0];
+            h = (tjs_int)*param[1];
+        }
+        // 无参构造时先用窗口尺寸占位；真正渲染时单图层快速路径会按主图层
+        // 实际尺寸（如 1920x1080）重建窗口纹理，避免物理屏分辨率放大。
+        if (w <= 0 || h <= 0)
+            TVPGetWindowSize(&w, &h);
+        if (w <= 0 || h <= 0)
+        {
+            w = 1280;
+            h = 960;
+        }
+        *result = new DrawDeviceD2D(w, h);
+        return TJS_S_OK;
+    }
 };
 
 //---------------------------------------------------------------------------

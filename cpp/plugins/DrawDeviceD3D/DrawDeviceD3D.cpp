@@ -425,6 +425,7 @@ void DrawDeviceD3D::ComposeLayerManager(int index, void* target)
     tTVPLayerManager* lm = dynamic_cast<tTVPLayerManager*>(mgr);
     if (!lm)
         return;
+    // 多层 / D3D 世界层路径：透明 DrawBuffer，透明区域露出下层 D3D 图层。
     lm->SetHoldAlpha(false);
     tTVPBaseTexture* buf = lm->GetOrCreateDrawBuffer();
     if (!buf)
@@ -461,6 +462,93 @@ void DrawDeviceD3D::ComposeLayerManager(int index, void* target)
     if (srcTex)
         // mode 0 = LBM_ALPHA：透明区域露出下层（D3D 世界层等）
         DrawQuadTo(target, srcTex, 0, 0, (float)Width, (float)Height, 0, 1.0f);
+}
+
+//---------------------------------------------------------------------------
+// 单主图层快速路径（DrawDeviceD2D 兼容 / 普通单页 KAG，无 D3DLayer）：
+// - DrawBuffer 保持不透明（HoldAlpha=true），不每帧清零、不强制全幅失效；
+// - 只读取 layer manager 的脏区 / 全量上传标志，把变化区域更新到窗口纹理；
+// - 画面尺寸采用游戏主图层实际尺寸（1920x1080），避免 4K 物理屏全幅 CPU 上传；
+// - 窗口纹理走 CreateWindowTexture + 脏区 UpdateWindowTexture，再交给 wgpu 呈现。
+//---------------------------------------------------------------------------
+void DrawDeviceD3D::ComposeSingleOpaqueManager()
+{
+    if (Managers.empty())
+        return;
+    iTVPLayerManager* mgr = Managers[0].Manager;
+    tTVPLayerManager* lm = dynamic_cast<tTVPLayerManager*>(mgr);
+    if (!lm)
+        return;
+    lm->SetHoldAlpha(true);
+    tTVPBaseTexture* buf = lm->GetOrCreateDrawBuffer();
+    if (!buf)
+        return;
+    tjs_int w = buf->GetWidth(), h = buf->GetHeight();
+    if (w <= 0 || h <= 0)
+        return;
+
+    if (Width != w || Height != h)
+    {
+        Width = w;
+        Height = h;
+        if (WindowTexture)
+        {
+            windowLoan.Reset();
+            Backend->DestroyWindowTexture(WindowTexture);
+            WindowTexture = nullptr;
+        }
+    }
+    // 首次创建（或尺寸变化重建）时完整失效一次；之后只处理图层自身脏区。
+    if (!WindowTexture)
+        mgr->RequestInvalidation(tTVPRect(0, 0, w, h));
+    mgr->UpdateToDrawDevice();
+
+    bool fullUpload = false;
+    tTVPDrawBufferUploadReason reason = dburNone;
+    fullUpload = lm->ConsumeFullDrawBufferUpload(reason);
+    tTVPRect dirtyRect;
+    bool hasDirty = lm->ConsumeDrawBufferUpdateRect(dirtyRect);
+
+    if (!WindowTexture)
+    {
+        WindowTexture = Backend->CreateWindowTexture(w, h);
+        if (!WindowTexture)
+            return;
+        fullUpload = true;
+    }
+
+    iTVPTexture2D* tex = buf->GetTexture();
+    if (!tex)
+        return;
+    tjs_uint8* data = nullptr;
+    tjs_int pitch = 0;
+    tex->GetTextureData(&data, pitch);
+    if (!data || pitch <= 0)
+        return;
+
+    bool updated = false;
+    if (fullUpload)
+    {
+        updated = Backend->UpdateWindowTexture(WindowTexture, data, w, h, pitch, 0, 0, w, h);
+        if (!updated)
+            mgr->RequestInvalidation(tTVPRect(0, 0, w, h));
+    }
+    else if (hasDirty)
+    {
+        const int x0 = std::max(0, (int)dirtyRect.left);
+        const int y0 = std::max(0, (int)dirtyRect.top);
+        const int x1 = std::min((int)w, (int)dirtyRect.right);
+        const int y1 = std::min((int)h, (int)dirtyRect.bottom);
+        if (x1 > x0 && y1 > y0)
+        {
+            updated = Backend->UpdateWindowTexture(WindowTexture, data, w, h, pitch, x0, y0,
+                                                   x1 - x0, y1 - y0);
+            if (!updated)
+                mgr->RequestInvalidation(tTVPRect(x0, y0, x1, y1));
+        }
+    }
+    if (updated)
+        krkrwgpu3::TVPRequestPresent();
 }
 
 // 绘制单个 D3D 层（Back/Front 平面共用）。
@@ -565,6 +653,13 @@ void DrawDeviceD3D::RenderFrame()
     EnsureBackend();
     if (!Backend)
         return;
+
+    // 无 D3D 层的普通单页 KAG（含 DrawDeviceD2D 兼容路径）：走增量脏区快速路径。
+    if (Managers.size() == 1 && D3DLayers.empty())
+    {
+        ComposeSingleOpaqueManager();
+        return;
+    }
 
     // 合成目标（虚拟屏幕尺寸）；primary 尺寸变化时重建
     if (!CompositeTarget || CompositeTargetWidth != Width || CompositeTargetHeight != Height)
@@ -696,7 +791,15 @@ void DrawDeviceD3D::RenderFrame()
             }
         }
         if (activeLayerDrawIndex >= 1 && activeLayerDrawIndex < (tjs_int)Managers.size())
+        {
             ComposeLayerManager(activeLayerDrawIndex, CompositeTarget);
+        }
+        else if (Managers.size() == 1)
+        {
+            // 只有一个主 layer manager 的 KAG 作品（如普通单页 KAG / DrawDeviceD2D 兼容路径）
+            // 没有 1/2 表裏双页；直接合成唯一的主图层树，否则画面停留在清屏黑色。
+            ComposeLayerManager(0, CompositeTarget);
+        }
         if (LayerManagerIndex == 3 && LayerManagerIndex < Managers.size())
             ComposeLayerManager(LayerManagerIndex, CompositeTarget);
 
@@ -884,12 +987,24 @@ void DrawDeviceD3D::RenderFrame()
 void DrawDeviceD3D::PresentToWindow()
 {
     EnsureBackend();
-    if (!Backend || !CompositeTarget)
+    if (!Backend)
+        return;
+    if (Width <= 0 || Height <= 0)
         return;
     TVPSprite* spr = krkrwgpu3::KRKR_Get_Current_Sprite();
     if (!spr)
         return;
 
+    if (Managers.size() == 1 && D3DLayers.empty())
+    {
+        if (!WindowTexture)
+            return;
+        windowLoan.Bind(*spr, WindowTexture, Width, Height);
+        return;
+    }
+
+    if (!CompositeTarget)
+        return;
     if (NeedsWindowUpload())
     {
         // 软件后端：回读合成目标 → SDL 纹理上屏（SW 保底路径）
@@ -1063,13 +1178,22 @@ void DrawDeviceD3D::setOffset(tjs_real x, tjs_real y)
 
 void DrawDeviceD3D::recreate()
 {
-    // 设备重建（窗口重建时）：重取后端
-    Backend = krkrwgpu3::TVPGetRenderBackend();
-    if (CompositeTarget)
+    // 设备重建（窗口重建时）：先解除窗口纹理借用并释放旧后端资源，再重取后端
+    windowLoan.Reset();
+    if (Backend)
     {
-        Backend->DestroyTarget(CompositeTarget);
-        CompositeTarget = nullptr;
+        if (WindowTexture)
+        {
+            Backend->DestroyWindowTexture(WindowTexture);
+            WindowTexture = nullptr;
+        }
+        if (CompositeTarget)
+        {
+            Backend->DestroyTarget(CompositeTarget);
+            CompositeTarget = nullptr;
+        }
     }
+    Backend = krkrwgpu3::TVPGetRenderBackend();
     CompositeTargetWidth = 0;
     CompositeTargetHeight = 0;
 }
