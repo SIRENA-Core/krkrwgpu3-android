@@ -1,5 +1,6 @@
 #include "tjsCommHead.h"
 #include "RenderManager.h"
+#include <vector>
 
 #include "TVPMsg.h"
 #include "LayerBitmap.h"
@@ -14,6 +15,16 @@
 
 #if defined(KR_ENABLE_GL_RENDERER)
 #include <GLES3/gl3.h>
+#endif
+#if defined(KR_ENABLE_WGPU)
+#include "TVPCompositor.h"
+#include "wgpu/Output.h"
+#include <atomic>
+#include <climits>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <vector>
 #endif
 
 // 速度慢到不能接受
@@ -1346,6 +1357,7 @@ class tTVPRenderMethod_FillWithColor
         return -1;
     }
     virtual void SetParameterColor4B(int id, unsigned int v) { inherit::SetParamValue(v); }
+    unsigned int GetParameterColor4B() const override { return inherit::param; }
 };
 
 template<typename TDst, int THREAD_FACTOR, typename TPix, void (*&Func)(TDst*, tjs_int, TPix)>
@@ -1385,7 +1397,9 @@ public:
         return -1;
     }
     virtual void SetParameterColor4B(int id, unsigned int v) { clr = v; }
+    unsigned int GetParameterColor4B() const override { return clr; }
     virtual void SetParameterOpa(int id, int v) { opa = v; }
+    int GetParameterOpa() const override { return opa; }
 
     virtual void DoRender(iTVPTexture2D* _tar,
                           const tTVPRect& rect,
@@ -1794,7 +1808,7 @@ class tTVPRenderMethod_UnivTransBlt : public tTVPRenderMethod_Software
 {
 protected:
     tjs_int tpitch, spitch, dpitch, rpitch;
-    tjs_int phase, vague;
+    tjs_int phase = 0, vague = 0;
     tjs_uint32 BlendTable[256];
 
 public:
@@ -1847,6 +1861,14 @@ public:
                 break;
         }
     }
+    virtual int GetParameterInt(int id) const override
+    {
+        if (id == 0)
+            return phase;
+        if (id == 1)
+            return vague;
+        return 0;
+    }
 
     virtual void PartialProc(iTVPTexture2D* tar,
                              tjs_int tx,
@@ -1863,6 +1885,19 @@ public:
                              tjs_int w,
                              tjs_int h)
     {
+        const bool rgbaRule = rule && rule->GetFormat() == TVPTextureFormat::RGBA;
+        std::vector<tjs_uint8> ruleRow;
+        if (rgbaRule)
+            ruleRow.resize((size_t)w);
+        auto getRuleRow = [&](tjs_int y) -> const tjs_uint8* {
+            if (!rgbaRule)
+                return ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx;
+            const tjs_uint8* base =
+                (const tjs_uint8*)rule->GetScanLineForRead(ry + y) + (size_t)rx * 4u;
+            for (tjs_int x = 0; x < w; ++x)
+                ruleRow[(size_t)x] = base[(size_t)x * 4u];
+            return ruleRow.data();
+        };
         if (vague >= 512)
         {
             for (tjs_int y = 0; y < h; ++y)
@@ -1870,7 +1905,7 @@ public:
                 Func(((tjs_uint32*)tar->GetScanLineForWrite(ty + y)) + tx,
                      ((const tjs_uint32*)src->GetScanLineForRead(sy + y)) + sx,
                      ((const tjs_uint32*)dst->GetScanLineForRead(dy + y)) + dx,
-                     ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx, BlendTable, w);
+                     getRuleRow(y), BlendTable, w);
             }
         }
         else
@@ -1882,7 +1917,7 @@ public:
                 FuncSwitch(((tjs_uint32*)tar->GetScanLineForWrite(ty + y)) + tx,
                            ((const tjs_uint32*)src->GetScanLineForRead(sy + y)) + sx,
                            ((const tjs_uint32*)dst->GetScanLineForRead(dy + y)) + dx,
-                           ((const tjs_uint8*)rule->GetScanLineForRead(ry + y)) + rx, BlendTable, w,
+                           getRuleRow(y), BlendTable, w,
                            src1lv, src2lv);
             }
         }
@@ -2794,8 +2829,10 @@ class tTVPSoftwareRenderManager : public iTVPRenderManager
         };
     };
 
+protected:
     tTVPBBStretchType StretchType;
 
+private:
     iTVPTexture2D* tempTexture;
 
     iTVPTexture2D* getTempTexture(unsigned int w, unsigned int h)
@@ -4905,8 +4942,8 @@ public:
             if (isSrcRect)
                 do
                 {
-                    tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[2].x, dstpt[2].y);
-                    tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[2].x, srcpt[2].y);
+                    tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[3].x, dstpt[3].y);
+                    tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[3].x, srcpt[3].y);
                     if (dstrect.left > dstrect.right || dstrect.top > dstrect.bottom ||
                         refrect.left > refrect.right || refrect.top > refrect.bottom)
                         break;
@@ -5612,6 +5649,24 @@ iTVPRenderManager* TVPGetRenderManager()
 void TVPSetRenderManager(iTVPRenderManager* mgr)
 {
     GetCurrentRenderManagerRef() = mgr;
+}
+
+#if defined(KR_ENABLE_WGPU)
+#include "wgpu/WgpuRenderManager.inc"
+#endif
+
+void TVPActivateWgpuRenderManager()
+{
+#if defined(KR_ENABLE_WGPU)
+    tTJSVariant val;
+    if (!TVPGetCommandLine(TJS_N("-wgpulayer"), &val))
+        return;
+    ttstr str(val);
+    if (str != TJS_N("yes") && str != TJS_N("on") && str != TJS_N("1"))
+        return;
+    if (krkrwgpu3::wg::IsReady())
+        TVPSetRenderManager(TVPGetRenderManager(TJS_N("wgpu")));
+#endif
 }
 
 bool TVPIsSoftwareRenderManager()

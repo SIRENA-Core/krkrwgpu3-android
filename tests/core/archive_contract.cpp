@@ -307,6 +307,11 @@ void TestAutoPathPathQualifiedGuard(const std::string& dir)
           std::string::npos);
     const ttstr wrongDir = TVPGetPlacedPath(TJS_N("other/TextTagConverter.tjs"));
     CHECK(wrongDir.IsEmpty());
+    const ttstr relativeDot = TVPGetPlacedPath(TJS_N("./TextTagConverter.tjs"));
+    CHECK(relativeDot.AsLowerCase().AsStdString().find(
+              "nested.xp3>system/texttagconverter.tjs") != std::string::npos);
+    const ttstr relativeDotWrongDir = TVPGetPlacedPath(TJS_N("./other/TextTagConverter.tjs"));
+    CHECK(relativeDotWrongDir.IsEmpty());
     // Path-qualified probes must not match nested archive entries by basename.
     const ttstr absoluteNested = TVPGetPlacedPath(ttstr("file://" + dir + "/TextTagConverter.tjs"));
     CHECK(absoluteNested.IsEmpty());

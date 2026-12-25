@@ -124,7 +124,9 @@ endif()
 
 if(KR_WGPU_ACTIVE)
     list(APPEND KRKRWGPU3_CORE_SRC "${KRKRWGPU3_CORE_PATH}/render/wgpu/Output.cpp")
-    set(krwg_sources "${KRKRWGPU3_CORE_PATH}/render/wgpu/Output.cpp" "${KRKRWGPU3_CORE_PATH}/render/TVPCompositor.cpp"
+    set(krwg_sources "${KRKRWGPU3_CORE_PATH}/render/wgpu/Output.cpp"
+        "${KRKRWGPU3_CORE_PATH}/render/TVPCompositor.cpp"
+        "${KRKRWGPU3_CORE_PATH}/render/RenderManager.cpp"
         "${KRKRWGPU3_CORE_PATH}/utils/TVPSettings.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cpp/environ/sdl3/sdl3_entry.cpp")
     set_property(SOURCE ${krwg_sources} APPEND PROPERTY COMPILE_DEFINITIONS KR_ENABLE_WGPU=1)

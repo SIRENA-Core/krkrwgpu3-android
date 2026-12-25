@@ -269,6 +269,7 @@ class tTVPLayerManager : public iTVPLayerManager, public tTVPDrawable
     void* DrawDeviceData; //!< draw device specific information
 
     tTVPBaseTexture* DrawBuffer;
+    void EnsureDrawBufferSize(tjs_int w, tjs_int h);
     tTVPLayerType
         DesiredLayerType; //!< desired layer type by the draw device for this layer manager
 

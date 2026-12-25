@@ -1,6 +1,7 @@
 #include "tjsCommHead.h"
 
 #include "Platform.h"
+#include "PlatformThread.h"
 #include "PlatformView.h"
 #include "common/EngineEvent.h"
 #include "common/EngineInput.h"
@@ -110,6 +111,8 @@ const char* SchedReasonName(uint32_t reason)
             return "NoWindow";
         case KR_SCHED_REASON_FATAL:
             return "Fatal";
+        case KR_SCHED_REASON_OCCLUDED:
+            return "Occluded";
         default:
             return "Unknown";
     }
@@ -149,6 +152,13 @@ bool SchedEnter(const KrSchedEnter& input, KrSchedPlan& plan)
     plan = {};
     plan.size = static_cast<uint32_t>(sizeof(plan));
     return kr_sched_enter(session, &input, &plan) == KR_SCHED_OK;
+}
+
+void SchedReportOccluded(uint64_t generation)
+{
+    const uint64_t session = SchedId();
+    if (session)
+        kr_sched_report_occluded(session, SchedNow(), generation);
 }
 
 uint32_t SchedReportPresented(uint64_t generation)
@@ -367,6 +377,7 @@ krkrwgpu3::EngineResult krkrwgpu3::StartEngine(int argc, char* argv[])
         return EngineResult::Failure;
     }
     krkrwgpu3::native::LogInfo("KR wgpu ready: Metal");
+    TVPActivateWgpuRenderManager();
 
     applicationEntered = true;
     if (!::Application->StartApplication())
@@ -515,9 +526,17 @@ krkrwgpu3::EngineResult krkrwgpu3::TickEngine()
         if (result == -3)
         {
             // Window is temporarily occluded (fullscreen transition, covered or
-            // hidden). Treat this scheduling slot as consumed without counting
-            // a failed present; the next request/keep-alive presents once visible.
-            SchedReportPresented(id);
+            // hidden). Do not count it as presented or failed; the scheduler
+            // throttles and probes visibility again.
+            SchedReportOccluded(id);
+            return krkrwgpu3::EngineResult::Continue;
+        }
+        if (result == -4)
+        {
+            // Surface was outdated and reconfigured; re-present on next tick
+            // without counting a failed present.
+            TVPSleepFor(16);
+            krkrwgpu3::TVPRequestPresent();
             return krkrwgpu3::EngineResult::Continue;
         }
         if (result < 0)
@@ -573,6 +592,7 @@ void krkrwgpu3::DestroyEngine()
         }
     }
     applicationEntered = false;
+    TVPSetRenderManager(nullptr);
     krkrwgpu3::TVPShutdownRenderBackend();
 #if defined(KR_ENABLE_WGPU)
     wg::Close();

@@ -64,9 +64,15 @@ fn layer(in: VsOut) -> vec4f {
 fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
     var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
+    // Reference alpha test uses texel.a * modulation.a * opacity only (mask
+    // coverage multiplies the source color and uniform_color is not part of the
+    // threshold input).
+    let source_alpha = color.a;
     if ((u.flags & 1u) != 0u) {
-        var mask_value = textureSampleLevel(
-            mask_texture, source_sampler, in.position.xy / u.target_size, 0.0).a;
+        // Layer targets and GPU-drawn masks share the same top-down row order;
+        // normalize by target size so differently-sized masks still scale.
+        let mask_uv = in.position.xy / u.target_size;
+        var mask_value = textureSampleLevel(mask_texture, source_sampler, mask_uv, 0.0).a;
         if (u.mask_inverted != 0u) {
             mask_value = 1.0 - mask_value;
         }
@@ -76,11 +82,23 @@ fn fs(in: VsOut) -> @location(0) vec4f {
         color = vec4f(u.uniform_color.rgb, u.uniform_color.a * color.a);
     }
     color = color * u.modulation;
+    // Alpha test follows the modulated source alpha (including opacity), before
+    // constant-alpha / force-opaque blend flags rewrite color.a.
+    let test_alpha = source_alpha * u.modulation.a * u.opacity;
+    if ((u.flags & 8u) != 0u) {
+        color.a = 1.0;
+    }
+    if ((u.flags & 16u) != 0u) {
+        color = vec4f(color.rgb * u.opacity, color.a);
+    }
     color.a = color.a * u.opacity;
+    if ((u.flags & 32u) != 0u) {
+        color.a = 1.0;
+    }
     if ((u.flags & 4u) != 0u) {
         color = vec4f(color.rgb * color.a, color.a);
     }
-    if (u.alpha_threshold > 0.0 && color.a < u.alpha_threshold) {
+    if (u.alpha_threshold > 0.0 && test_alpha < u.alpha_threshold) {
         discard;
     }
     // Motion PsAdd/PsSub read the destination snapshot through mask_texture
@@ -99,6 +117,18 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     } else if (u.layer_code == 203u) {
         // PsScreenBlend_color: s.rgb *= s.a;
         color = vec4f(color.rgb * color.a, color.a);
+    }
+    if (u.layer_code == 204u || u.layer_code == 205u) {
+        // AlphaBlend_d / ConstAlphaBlend_d: straight-alpha over on dst snapshot.
+        let d = textureLoad(mask_texture, vec2i(in.position.xy), 0);
+        let sa = color.a;
+        let oa = sa + d.a * (1.0 - sa);
+        let rgb = select(
+            color.rgb,
+            (color.rgb * sa + d.rgb * d.a * (1.0 - sa)) / oa,
+            oa > 0.0,
+        );
+        return vec4f(rgb, oa);
     }
     return color;
 }

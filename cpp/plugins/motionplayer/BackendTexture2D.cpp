@@ -157,6 +157,12 @@ bool BackendTexture2D::EnsureShadowValid() {
     if (!TargetMode || ShadowValid) {
         return true;
     }
+    if (TextureDirty) {
+        // CPU-side writes have not been uploaded yet; the shadow is
+        // authoritative and must not be overwritten by a GPU readback.
+        ShadowValid = true;
+        return true;
+    }
     if (!ResolveBackend() || !TargetHandle) {
         return false;
     }
@@ -173,7 +179,6 @@ bool BackendTexture2D::EnsureShadowValid() {
     }
     Backend->UnlockTarget(TargetHandle);
     ShadowValid = true;
-    TextureDirty = false;
     return true;
 }
 
@@ -195,12 +200,14 @@ void BackendTexture2D::UploadShadowToTexture() {
         return;
     }
     EnsureShadowStorage();
-    Backend->UpdateTexture(TextureHandle, Shadow.data(), Width, Height, Width * 4);
+    if (!Backend->UpdateTexture(TextureHandle, Shadow.data(), Width, Height, Width * 4))
+        return;
     TextureDirty = false;
 }
 
 const void* BackendTexture2D::GetScanLineForRead(tjs_uint l) {
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return nullptr;
     EnsureShadowStorage();
     if (static_cast<int>(l) < 0 || static_cast<int>(l) >= Height) {
         return Shadow.data();
@@ -209,13 +216,15 @@ const void* BackendTexture2D::GetScanLineForRead(tjs_uint l) {
 }
 
 const void* BackendTexture2D::GetPixelData() {
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return nullptr;
     EnsureShadowStorage();
     return Shadow.data();
 }
 
 void* BackendTexture2D::GetScanLineForWrite(tjs_uint l) {
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return nullptr;
     EnsureShadowStorage();
     TextureDirty = true;
     if (static_cast<int>(l) < 0 || static_cast<int>(l) >= Height) {
@@ -235,6 +244,12 @@ void BackendTexture2D::Update(const void* pixel,
     if (!pixel || w <= 0 || h <= 0) {
         return;
     }
+    if (TargetMode && !ShadowValid) {
+        const bool fullOverwrite =
+            x <= 0 && y <= 0 && x + w >= Width && y + h >= Height;
+        if (!fullOverwrite && !EnsureShadowValid())
+            return;
+    }
     CopyPixelsIntoShadow(pixel, format, pitch, x, y, w, h);
     ShadowValid = true;
     TextureDirty = true;
@@ -244,7 +259,8 @@ uint32_t BackendTexture2D::GetPoint(int x, int y) {
     if (x < 0 || y < 0 || x >= Width || y >= Height) {
         return 0;
     }
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return 0;
     EnsureShadowStorage();
     uint32_t value = 0;
     std::memcpy(&value,
@@ -257,7 +273,8 @@ void BackendTexture2D::SetPoint(int x, int y, uint32_t clr) {
     if (x < 0 || y < 0 || x >= Width || y >= Height) {
         return;
     }
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return;
     EnsureShadowStorage();
     std::memcpy(Shadow.data() + (static_cast<size_t>(y) * Width + x) * 4,
                 &clr, sizeof(clr));
@@ -265,7 +282,12 @@ void BackendTexture2D::SetPoint(int x, int y, uint32_t clr) {
 }
 
 bool BackendTexture2D::GetTextureData(void* picData, tjs_int& pic_pitch) {
-    EnsureShadowValid();
+    if (!EnsureShadowValid()) {
+        if (picData)
+            *static_cast<void**>(picData) = nullptr;
+        pic_pitch = 0;
+        return false;
+    }
     EnsureShadowStorage();
     if (picData) {
         *static_cast<void**>(picData) = Shadow.data();
@@ -301,7 +323,8 @@ void* BackendTexture2D::EnsureSamplingHandle() {
         return nullptr;
     }
     if (TargetMode) {
-        PrepareTargetForDraw();
+        if (!PrepareTargetForDraw())
+            return nullptr;
         if (!TargetSamplingHandle) {
             TargetSamplingHandle = Backend->GetTargetTexture(TargetHandle);
         }
@@ -313,6 +336,8 @@ void* BackendTexture2D::EnsureSamplingHandle() {
     }
     if (TextureDirty) {
         UploadShadowToTexture();
+        if (TextureDirty)
+            return nullptr;
     }
     return TextureHandle;
 }
@@ -322,16 +347,22 @@ void* BackendTexture2D::EnsureRenderTarget() {
         return nullptr;
     }
     if (TargetMode) {
-        PrepareTargetForDraw();
+        if (!PrepareTargetForDraw())
+            return nullptr;
         return TargetHandle;
     }
-    EnsureShadowValid();
+    if (!EnsureShadowValid())
+        return nullptr;
     EnsureShadowStorage();
     void* target = Backend->CreateTarget(Width, Height);
     if (!target) {
         return nullptr;
     }
-    Backend->UpdateTargetTexture(target, Shadow.data(), Width, Height, Width * 4);
+    if (!Backend->UpdateTargetTexture(target, Shadow.data(), Width, Height, Width * 4))
+    {
+        Backend->DestroyTarget(target);
+        return nullptr;
+    }
     if (TextureHandle) {
         Backend->DestroyTexture(TextureHandle);
         TextureHandle = nullptr;
@@ -344,17 +375,20 @@ void* BackendTexture2D::EnsureRenderTarget() {
     return TargetHandle;
 }
 
-void BackendTexture2D::PrepareTargetForDraw() {
+bool BackendTexture2D::PrepareTargetForDraw() {
     if (!TargetMode || !TargetHandle || !ResolveBackend()) {
-        return;
+        return false;
     }
     if (TextureDirty) {
-        EnsureShadowStorage();
-        Backend->UpdateTargetTexture(TargetHandle, Shadow.data(), Width, Height,
-                                     Width * 4);
+        if (!EnsureShadowValid())
+            return false;
+        if (!Backend->UpdateTargetTexture(TargetHandle, Shadow.data(), Width, Height,
+                                         Width * 4))
+            return false;
         TextureDirty = false;
         ShadowValid = true;
     }
+    return true;
 }
 
 void BackendTexture2D::InvalidateShadowFromBackend() {

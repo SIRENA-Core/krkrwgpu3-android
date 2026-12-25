@@ -169,6 +169,8 @@ void tTJSNI_Bitmap::SetSizeAndImageBuffer(tTVPBitmap* bmp)
 {
     if (!Bitmap)
         TVPThrowExceptionMessage(TVPNotDrawableLayerType);
+    if (!bmp)
+        TVPThrowExceptionMessage(TVPCannotCreateEmptyLayerImage);
 
     // be called from geographical management
     if (!bmp->GetWidth() || !bmp->GetHeight())

@@ -598,9 +598,12 @@ void TVPSaveTextureAsBMP(tTJSBinaryStream* dst,
         {
             for (tjs_int y = bmp->GetHeight() - 1; y >= 0; y--)
             {
+                const void* scan = bmp->GetScanLineForRead(y);
+                if (!scan)
+                    TVPThrowExceptionMessage(TJS_N("Failed to read bitmap scanline"));
                 if (!buf)
                     buf = new tjs_uint8[bmppitch];
-                memcpy(buf, bmp->GetScanLineForRead(y), bmp->GetWidth());
+                memcpy(buf, scan, bmp->GetWidth());
                 stream->WriteBuffer(buf, bmppitch);
             }
         }
@@ -608,21 +611,22 @@ void TVPSaveTextureAsBMP(tTJSBinaryStream* dst,
         {
             for (tjs_int y = bmp->GetHeight() - 1; y >= 0; y--)
             {
+                const void* scan = bmp->GetScanLineForRead(y);
+                if (!scan)
+                    TVPThrowExceptionMessage(TJS_N("Failed to read bitmap scanline"));
                 if (!buf)
                     buf = new tjs_uint8[bmppitch];
                 if (pixelbytes == 4)
                 {
-                    TVPReverseRGB((tjs_uint32*)buf, (const tjs_uint32*)bmp->GetScanLineForRead(y),
-                                  bmp->GetWidth());
+                    TVPReverseRGB((tjs_uint32*)buf, (const tjs_uint32*)scan, bmp->GetWidth());
                 }
                 else if (pixelbytes == 1)
                 {
-                    TVPDither32BitTo8Bit(buf, (const tjs_uint32*)bmp->GetScanLineForRead(y),
-                                         bmp->GetWidth(), 0, y);
+                    TVPDither32BitTo8Bit(buf, (const tjs_uint32*)scan, bmp->GetWidth(), 0, y);
                 }
                 else
                 {
-                    const tjs_uint8* src = (const tjs_uint8*)bmp->GetScanLineForRead(y);
+                    const tjs_uint8* src = (const tjs_uint8*)scan;
                     tjs_uint8* dest = buf;
                     tjs_int w = bmp->GetWidth();
                     for (tjs_int x = 0; x < w; x++)

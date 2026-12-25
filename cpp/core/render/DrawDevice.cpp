@@ -597,11 +597,12 @@ void tTVPBasicDrawDevice::Show()
                 const bool hasDirtyRect = Manager->ConsumeDrawBufferUpdateRect(updateRect);
                 tTVPDrawBufferUploadReason fullReason = dburNone;
                 const bool fullUpload = Manager->ConsumeFullDrawBufferUpload(fullReason);
+                const bool retryFullUpload = form->NeedsFullDrawBufferUpload();
                 if (TVPSettings.renderer != "opengl")
                 {
-                    if (fullUpload || hasDirtyRect)
+                    if (fullUpload || hasDirtyRect || retryFullUpload)
                     {
-                        if (fullUpload)
+                        if (fullUpload || retryFullUpload)
                             updateRect = tTVPRect(0, 0, buf->GetWidth(), buf->GetHeight());
                         const tjs_uint64 begin = TVPGetRoughTickCount();
                         KR_SCENE_TIME(upload, form->UpdateDrawBuffer(buf->GetTexture(), updateRect));

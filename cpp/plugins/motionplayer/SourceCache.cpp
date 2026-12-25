@@ -156,6 +156,8 @@ namespace {
         const tTVPRect clip = nativeLayer->GetClip();
         auto *pixelBuffer = static_cast<std::uint8_t *>(
             nativeLayer->GetMainImagePixelBufferForWrite());
+        if (!pixelBuffer)
+            return;
         const tjs_int pitch = nativeLayer->GetMainImagePixelBufferPitch();
 
         const tjs_int left = std::max(clip.left, rect.x);

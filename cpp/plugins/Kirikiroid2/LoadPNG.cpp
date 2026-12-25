@@ -525,6 +525,10 @@ void TVPSaveAsPNG(void* formatdata,
     tjs_uint width = image->GetWidth();
     if (height == 0 || width == 0)
         TVPThrowInternalError;
+    // Force any GPU-backed bitmap to materialize before libpng starts writing;
+    // otherwise a failed readback would hand a null scanline to memcpy.
+    if (!image->GetScanLine(0))
+        TVPThrowExceptionMessage(TJS_N("Failed to read bitmap scanline"));
 
     // open stream
     tTJSBinaryStream* stream = dst;

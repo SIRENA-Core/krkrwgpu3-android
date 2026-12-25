@@ -21,7 +21,7 @@ add_custom_command(OUTPUT "${krwg_archive}"
             "${krwg_dir}/rust-toolchain.toml" "${krwg_dir}/src/lib.rs"
             "${krwg_dir}/src/surface.rs"
             "${krwg_dir}/src/gpu.rs" "${krwg_dir}/src/window.wgsl"
-            "${krwg_dir}/src/mesh.wgsl"
+            "${krwg_dir}/src/mesh.wgsl" "${krwg_dir}/src/layer_op.wgsl"
     VERBATIM)
 add_custom_target(krwg_build DEPENDS "${krwg_archive}")
 add_library(kr_presenter STATIC IMPORTED)

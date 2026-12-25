@@ -1298,6 +1298,11 @@ static bool TVPAutoPathEntryAllowed(const ttstr& rawName, const ttstr& found)
     const tjs_char* raw = rawName.c_str();
     if (TJS_strchr(raw, TVPArchiveDelimiter) != nullptr)
         return true; // archive-qualified paths keep basename fallback for patch/UI overrides
+    // "./name" is a bare current-directory lookup, not a directory qualifier
+    // (e.g. lzfs://./dx_...psb resolves to nested archive entries).
+    while (raw[0] == TJS_N('.') &&
+           (raw[1] == TJS_N('/') || raw[1] == TJS_N('\\')))
+        raw += 2;
 
     bool bare = true;
     bool relative = false;

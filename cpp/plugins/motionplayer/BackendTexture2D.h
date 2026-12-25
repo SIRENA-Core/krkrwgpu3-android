@@ -69,7 +69,7 @@ public:
     // the backend target handle.
     void* EnsureRenderTarget();
     // Upload CPU shadow if it was modified after the target was created.
-    void PrepareTargetForDraw();
+    bool PrepareTargetForDraw();
     // Called after the backend drew into this target: CPU shadow is stale.
     void InvalidateShadowFromBackend();
     bool IsRenderTarget() const { return TargetMode; }

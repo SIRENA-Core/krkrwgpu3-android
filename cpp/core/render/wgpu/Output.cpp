@@ -1,6 +1,7 @@
 #include "Output.h"
 #include "common/PlatformPump.h"
 #include <android/native_window_jni.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -53,6 +54,11 @@ KrSurface* surface = nullptr;
 std::vector<KrLayerV2> commands;
 bool error = false;
 uint64_t submitted = 0;
+uint64_t presenterEpoch = 0;
+std::atomic<int> failNextTargetRead{0};
+std::atomic<uint32_t> lastTargetReadWidth{0};
+std::atomic<uint32_t> lastTargetReadHeight{0};
+std::atomic<int> failNextTextureUpload{0};
 const char* lastError = nullptr;
 std::string lastErrorText;
 
@@ -127,7 +133,8 @@ extern "C" JNIEXPORT void JNICALL Java_org_tvp_wgpu_EngineOutput_withdraw(JNIEnv
 
 bool HasDisplayedSurface()
 {
-    return surface && Active() && submitted == current->id;
+    std::lock_guard<std::mutex> guard(mutex);
+    return surface && current && current == pending && submitted == current->id;
 }
 
 void Close()
@@ -137,10 +144,21 @@ void Close()
     {
         krwg_presenter_destroy(presenter);
         presenter = nullptr;
+        ++presenterEpoch;
     }
     submitted = 0;
     commands.clear();
-    current.reset();
+    std::shared_ptr<Window> oldCurrent;
+    std::shared_ptr<Window> oldPending;
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        oldCurrent.swap(current);
+        oldPending.swap(pending);
+        startupWake = false;
+    }
+    oldCurrent.reset();
+    oldPending.reset();
+    error = false;
 }
 
 void WakeStartupWait()
@@ -192,6 +210,7 @@ uint64_t Prepare(bool startup)
             SetStartupError(startup, "presenter create failed", true);
             return 0;
         }
+        ++presenterEpoch;
     }
     surface = krwg_surface_open(presenter, current->window, current->width, current->height);
     if (!surface)
@@ -211,7 +230,17 @@ const char* LastError()
 
 uint64_t Generation()
 {
-    return current ? current->id : 0;
+    return surface && current ? current->id : 0;
+}
+
+bool IsReady()
+{
+    return presenter != nullptr;
+}
+
+uint64_t PresenterEpoch()
+{
+    return presenter ? presenterEpoch : 0;
 }
 
 void Queue(uint64_t resource, const float rect[4], uint32_t blend)
@@ -231,20 +260,30 @@ void Failed()
     error = true;
 }
 
+bool TrimCaches()
+{
+    return presenter && krwg_presenter_trim_caches(presenter);
+}
+
 int Present(uint64_t generation)
 {
-    if (!presenter || !surface || !Active() || !current || current->id != generation)
+    if (!presenter || !surface || !current || current->id != generation)
         return 0;
+    if (!Active())
+        return -4;
     if (error)
     {
+        krwg_presenter_discard_frame(presenter);
         error = false;
         return 0;
     }
     if (commands.empty())
         return -2;
     const int result = krwg_present_layers(presenter, surface, commands.data(), commands.size());
+    if (result < 0)
+        krwg_presenter_discard_frame(presenter);
     if (!Active())
-        return 0;
+        return -4;
     if (result > 0)
         submitted = generation;
     return result;
@@ -264,6 +303,13 @@ bool TextureUpload(uint64_t texture,
                    const uint8_t* data,
                    size_t length)
 {
+    int remaining = failNextTextureUpload.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTextureUpload.compare_exchange_weak(remaining, remaining - 1,
+                                                        std::memory_order_relaxed))
+            return false;
+    }
     return presenter && krwg_texture_upload(presenter, texture, x, y, width, height, pitch, data,
                                             length);
 }
@@ -289,9 +335,71 @@ bool TargetUpload(uint64_t target,
     return presenter && krwg_target_upload(presenter, target, width, height, pitch, data, length);
 }
 
+bool TargetUploadRect(uint64_t target,
+                      uint32_t x,
+                      uint32_t y,
+                      uint32_t width,
+                      uint32_t height,
+                      uint32_t pitch,
+                      const uint8_t* data,
+                      size_t length)
+{
+    return presenter &&
+           krwg_target_upload_rect(presenter, target, x, y, width, height, pitch, data, length);
+}
+
 bool TargetRead(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
 {
     return presenter && krwg_target_read(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadTopDown(uint64_t target, uint8_t* dst, size_t length, uint32_t pitch)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    lastTargetReadWidth.store(0, std::memory_order_relaxed);
+    lastTargetReadHeight.store(0, std::memory_order_relaxed);
+    return presenter && krwg_target_read_top_down(presenter, target, dst, length, pitch);
+}
+
+bool TargetReadRectTopDown(uint64_t target,
+                           uint32_t x,
+                           uint32_t y,
+                           uint32_t width,
+                           uint32_t height,
+                           uint8_t* dst,
+                           size_t length,
+                           uint32_t pitch)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    lastTargetReadWidth.store(width, std::memory_order_relaxed);
+    lastTargetReadHeight.store(height, std::memory_order_relaxed);
+    return presenter &&
+           krwg_target_read_rect_top_down(presenter, target, x, y, width, height, dst, length,
+                                          pitch);
+}
+
+bool TargetReadPixel(uint64_t target, uint32_t x, uint32_t y, uint32_t& color)
+{
+    int remaining = failNextTargetRead.load(std::memory_order_relaxed);
+    while (remaining > 0)
+    {
+        if (failNextTargetRead.compare_exchange_weak(remaining, remaining - 1,
+                                                     std::memory_order_relaxed))
+            return false;
+    }
+    return presenter && krwg_target_read_pixel(presenter, target, x, y, &color);
 }
 
 void TargetDestroy(uint64_t target)
@@ -305,6 +413,11 @@ bool TargetClear(uint64_t target, uint32_t rgba)
     return presenter && krwg_target_clear(presenter, target, rgba);
 }
 
+bool TargetCopyToTexture(uint64_t target, uint64_t texture)
+{
+    return presenter && krwg_target_copy_to_texture(presenter, target, texture);
+}
+
 bool DrawMesh(const KrMeshCmd& cmd,
               const float* vertices,
               uint32_t vertexCount,
@@ -313,5 +426,43 @@ bool DrawMesh(const KrMeshCmd& cmd,
 {
     return presenter &&
            krwg_draw_mesh(presenter, &cmd, vertices, vertexCount, indices, indexCount);
+}
+bool LayerOp(const KrLayerOpCmd& cmd)
+{
+    return presenter && krwg_layer_op(presenter, &cmd);
+}
+
+void SetFailNextTargetReadForTest(int count)
+{
+    failNextTargetRead.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+void GetLastTargetReadExtentForTest(uint32_t& width, uint32_t& height)
+{
+    width = lastTargetReadWidth.load(std::memory_order_relaxed);
+    height = lastTargetReadHeight.load(std::memory_order_relaxed);
+}
+
+void SetFailNextTextureUploadForTest(int count)
+{
+    failNextTextureUpload.store(count > 0 ? count : 0, std::memory_order_relaxed);
+}
+
+bool InitHeadlessForTest()
+{
+    commands.clear();
+    if (!presenter)
+    {
+        presenter = krwg_presenter_create();
+        if (!presenter)
+            return false;
+        ++presenterEpoch;
+    }
+    return true;
+}
+
+uint64_t LastQueuedResourceForTest()
+{
+    return commands.empty() ? 0 : commands.back().resource;
 }
 } // namespace krkrwgpu3::wg

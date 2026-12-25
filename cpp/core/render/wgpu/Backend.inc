@@ -1,17 +1,72 @@
 // Included in the compositor namespace after TVPSoftwareRenderBackend.
 class TVPWgpuBackend final : public TVPSoftwareRenderBackend
 {
-    struct Mirror
+    struct WindowTexture
     {
         uint64_t texture = 0;
-        uint64_t generation = 0;
+        uint64_t aliasTarget = 0;
         int width = 0, height = 0;
-        int left = 0, top = 0, right = 0, bottom = 0;
+        TVPSceneProbeStats probeStats{};
+        bool hasProbeStats = false;
+        uint32_t probeFrame = 0;
+        std::vector<uint8_t> probeMirror;
+        bool probeMirrorValid = false;
+        bool probeNeedsRefresh = false;
+        uint32_t probeFallbackCooldown = 0;
     };
-    std::unordered_map<void*, Mirror> windows;
+    struct OverlayTexture
+    {
+        uint64_t texture = 0;
+        int width = 0, height = 0;
+    };
+    std::unordered_map<void*, WindowTexture> windows;
+    std::unordered_map<void*, OverlayTexture> overlays;
+    std::vector<uint8_t> probeReadback;
     int width = 0, height = 0;
-    uint64_t overlayTexture = 0;
-    int overlayWidth = 0, overlayHeight = 0;
+
+    static void SampleSceneProbe(const uint8_t* src,
+                                 int pitch,
+                                 int dw,
+                                 int dh,
+                                 TVPSceneProbeStats& stats)
+    {
+        stats = TVPSceneProbeStats{};
+        if (!src || dw <= 0 || dh <= 0 || pitch < dw * 4)
+            return;
+        size_t clear = 0, opaque = 0, black = 0, colorOnly = 0, total = 0;
+        uint64_t alphaSum = 0;
+        for (int y = 0; y < dh; y += 16)
+        {
+            const auto* row = reinterpret_cast<const uint32_t*>(src + (size_t)y * pitch);
+            for (int x = 0; x < dw; x += 16)
+            {
+                const uint32_t p = row[x];
+                const int a = (int)(p >> 24);
+                const int r = (int)(p & 0xff), g = (int)((p >> 8) & 0xff),
+                          b = (int)((p >> 16) & 0xff);
+                const int mx = std::max(r, std::max(g, b));
+                alphaSum += (uint64_t)a;
+                if (a < 8)
+                {
+                    ++clear;
+                    if (mx > 8)
+                        ++colorOnly;
+                }
+                else if (a > 200)
+                    ++opaque;
+                if (a >= 8 && mx <= 4)
+                    ++black;
+                ++total;
+            }
+        }
+        if (total == 0)
+            return;
+        stats.clearRatio = (float)((double)clear / (double)total);
+        stats.opaqueRatio = (float)((double)opaque / (double)total);
+        stats.opaqueBlackRatio = (float)((double)black / (double)total);
+        stats.colorOnlyRatio = (float)((double)colorOnly / (double)total);
+        stats.meanAlpha = (float)((double)alphaSum / (double)total);
+    }
 
 #if defined(KR_WGPU_GPU_MESH)
     struct GpuTexture
@@ -70,52 +125,32 @@ class TVPWgpuBackend final : public TVPSoftwareRenderBackend
         auto it = windows.find(handle);
         if (it == windows.end())
             return wg::Failed();
-        auto& m = it->second;
-        if (m.generation != wg::Generation())
-        {
-            m.left = m.top = 0;
-            m.right = m.width;
-            m.bottom = m.height;
-        }
-        if (m.right > m.left && m.bottom > m.top)
-        {
-            int pitch = 0;
-            auto* pixels = TVPSoftwareRenderBackend::LockTarget(handle, pitch);
-            if (!pixels)
-                return wg::Failed();
-            const size_t offset = size_t(m.top) * pitch + m.left * 4;
-            const uint32_t dw = (uint32_t)(m.right - m.left);
-            const uint32_t dh = (uint32_t)(m.bottom - m.top);
-            const size_t span = size_t(pitch) * (dh - 1) + size_t(dw) * 4;
-            bool ok = wg::TextureUpload(m.texture, (uint32_t)m.left, (uint32_t)m.top, dw, dh,
-                                        (uint32_t)pitch, pixels + offset, span);
-            TVPSoftwareRenderBackend::UnlockTarget(handle);
-            if (!ok)
-                return wg::Failed();
-            m.generation = wg::Generation();
-            m.left = m.width;
-            m.top = m.height;
-            m.right = m.bottom = 0;
-        }
         const float rect[4] = {x / width, y / height, w / width, h / height};
-        wg::Queue(m.texture, rect, blend);
+        const uint64_t resource =
+            it->second.aliasTarget ? it->second.aliasTarget : it->second.texture;
+        wg::Queue(resource, rect, blend);
     }
 
-    bool UploadOverlay(const uint8_t* pixels, int w, int h, int pitch)
+    uint64_t UploadOverlay(void* handle, const uint8_t* pixels, int w, int h, int pitch)
     {
-        if (!overlayTexture || overlayWidth != w || overlayHeight != h)
+        if (!handle || !pixels || w <= 0 || h <= 0 || pitch / 4 < w)
+            return 0;
+        auto& slot = overlays[handle];
+        if (!slot.texture || slot.width != w || slot.height != h)
         {
-            if (overlayTexture)
-                wg::TextureDestroy(overlayTexture);
-            overlayTexture = wg::TextureCreate((uint32_t)w, (uint32_t)h);
-            overlayWidth = w;
-            overlayHeight = h;
+            if (slot.texture)
+                wg::TextureDestroy(slot.texture);
+            slot.texture = wg::TextureCreate((uint32_t)w, (uint32_t)h);
+            slot.width = w;
+            slot.height = h;
         }
-        if (!overlayTexture || !pixels || w <= 0 || h <= 0 || pitch / 4 < w)
-            return false;
+        if (!slot.texture)
+            return 0;
         const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
-        return wg::TextureUpload(overlayTexture, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
-                                 pixels, span);
+        if (!wg::TextureUpload(slot.texture, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
+                               pixels, span))
+            return 0;
+        return slot.texture;
     }
 
 public:
@@ -125,13 +160,15 @@ public:
         {
             if (kv.second.texture)
                 wg::TextureDestroy(kv.second.texture);
+            delete static_cast<WindowTexture*>(kv.first);
         }
         windows.clear();
-        if (overlayTexture)
+        for (auto& kv : overlays)
         {
-            wg::TextureDestroy(overlayTexture);
-            overlayTexture = 0;
+            if (kv.second.texture)
+                wg::TextureDestroy(kv.second.texture);
         }
+        overlays.clear();
 #if defined(KR_WGPU_GPU_MESH)
         for (auto& kv : gpuTextures)
         {
@@ -148,14 +185,37 @@ public:
 #endif
     }
 
+    void ReleaseCompactCaches() override
+    {
+        for (auto& kv : overlays)
+        {
+            if (kv.second.texture)
+                wg::TextureDestroy(kv.second.texture);
+        }
+        overlays.clear();
+        std::vector<uint8_t>().swap(probeReadback);
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            std::vector<uint8_t>().swap(m.probeMirror);
+            m.probeMirrorValid = false;
+            m.probeFrame = 0;
+            m.probeFallbackCooldown = 0;
+        }
+#if defined(KR_WGPU_GPU_MESH)
+        for (auto& kv : gpuTargets)
+            std::vector<uint8_t>().swap(kv.second.readback);
+#endif
+    }
+
     const char* GetName() const override { return "wgpu"; }
     bool SupportsMotionPipeline() const override { return true; }
     RenderCapabilities Capabilities() const override
     {
 #if defined(KR_WGPU_GPU_MESH)
-        return {false, true, true, false};
+        return {false, false, true, false, true};
 #else
-        return {false, false, false, true};
+        return {false, false, false, true, false};
 #endif
     }
 
@@ -169,17 +229,14 @@ public:
 
     void* CreateWindowTexture(int w, int h) override
     {
-        auto* target = TVPSoftwareRenderBackend::CreateTarget(w, h);
-        if (!target)
+        if (w <= 0 || h <= 0)
             return nullptr;
         const uint64_t texture = wg::TextureCreate((uint32_t)w, (uint32_t)h);
         if (!texture)
-        {
-            TVPSoftwareRenderBackend::DestroyTarget(target);
             return nullptr;
-        }
-        windows.emplace(target, Mirror{texture, 0, w, h, 0, 0, w, h});
-        return target;
+        auto* wt = new WindowTexture{texture, 0, w, h, {}, false, 0};
+        windows.emplace(wt, *wt);
+        return wt;
     }
 
     void DestroyWindowTexture(void* handle) override
@@ -187,32 +244,362 @@ public:
         auto it = windows.find(handle);
         if (it != windows.end())
         {
-            wg::TextureDestroy(it->second.texture);
+            if (it->second.texture)
+                wg::TextureDestroy(it->second.texture);
             windows.erase(it);
+            delete static_cast<WindowTexture*>(handle);
+            return;
         }
-        TVPSoftwareRenderBackend::DestroyTarget(handle);
+        TVPSoftwareRenderBackend::DestroyWindowTexture(handle);
     }
 
-    void UpdateWindowTexture(
+    static bool ProbeEnabled()
+    {
+        return TVPUnderlayPresentHookFn != nullptr || emoteLayerUsed;
+    }
+
+    static void ResetProbe(WindowTexture& m)
+    {
+        m.hasProbeStats = false;
+        m.probeFrame = 0;
+    }
+
+    static void UpdateProbeMirror(WindowTexture& m,
+                                  const uint8_t* src,
+                                  int w,
+                                  int h,
+                                  int pitch,
+                                  int x,
+                                  int y,
+                                  int dw,
+                                  int dh)
+    {
+        // Keep the CPU mirror up to date even before the probe hook is
+        // registered, so enabling Live2D/Emote later can still probe the
+        // current window content (including the first partial update).
+        const size_t dstPitch = size_t(w) * 4;
+        if (x == 0 && y == 0 && dw == w && dh == h)
+        {
+            m.probeMirror.resize(dstPitch * size_t(h));
+            for (int row = 0; row < h; ++row)
+                std::memcpy(m.probeMirror.data() + size_t(row) * dstPitch,
+                            src + size_t(row) * size_t(pitch), dstPitch);
+            m.probeMirrorValid = true;
+        }
+        else if (m.probeMirrorValid && m.probeMirror.size() == dstPitch * size_t(h))
+        {
+            for (int row = 0; row < dh; ++row)
+                std::memcpy(m.probeMirror.data() + size_t(y + row) * dstPitch + size_t(x) * 4,
+                            src + size_t(row) * size_t(pitch), size_t(dw) * 4);
+        }
+        // Any content update invalidates the previous sample. Full uploads
+        // sample immediately; partial uploads are sampled on the next probe so
+        // a static final frame cannot keep stale stats.
+        m.hasProbeStats = false;
+        m.probeFrame = 0;
+        m.probeNeedsRefresh = false;
+        m.probeFallbackCooldown = 0;
+        if (ProbeEnabled() && m.probeMirrorValid)
+        {
+            SampleSceneProbe(m.probeMirror.data(), static_cast<int>(dstPitch), w, h, m.probeStats);
+            m.hasProbeStats = true;
+        }
+    }
+
+    bool ProbeWindowTextureFallback(WindowTexture& m, TVPSceneProbeStats& stats)
+    {
+        if (!m.texture || m.width <= 0 || m.height <= 0 || !wg::IsReady())
+            return false;
+        const uint64_t scratch =
+            wg::TargetCreate((uint32_t)m.width, (uint32_t)m.height);
+        if (!scratch)
+            return false;
+        KrLayerOpCmd cmd{};
+        cmd.dst = scratch;
+        cmd.src = m.texture;
+        cmd.dst_rect[2] = (uint32_t)m.width;
+        cmd.dst_rect[3] = (uint32_t)m.height;
+        cmd.src_rect[2] = (uint32_t)m.width;
+        cmd.src_rect[3] = (uint32_t)m.height;
+        cmd.mode = 0; // Copy
+        cmd.opacity = 1.0f;
+        bool ok = wg::LayerOp(cmd);
+        if (ok)
+        {
+            const size_t pitch = (size_t)m.width * 4u;
+            const size_t bytes = pitch * (size_t)m.height;
+            if (probeReadback.size() < bytes)
+                probeReadback.resize(bytes);
+            ok = wg::TargetReadTopDown(scratch, probeReadback.data(), bytes, (uint32_t)pitch);
+            if (ok)
+            {
+                SampleSceneProbe(probeReadback.data(), (int)pitch, m.width, m.height, stats);
+                m.probeMirror.assign(probeReadback.begin(), probeReadback.begin() + bytes);
+                m.probeMirrorValid = true;
+                m.probeNeedsRefresh = false;
+                m.probeFallbackCooldown = 0;
+            }
+        }
+        wg::TargetDestroy(scratch);
+        return ok;
+    }
+
+    bool UpdateWindowTexture(
         void* handle, const uint8_t* src, int w, int h, int pitch, int x, int y, int dw, int dh)
         override
     {
         auto it = windows.find(handle);
         if (it == windows.end() || !src || it->second.width != w || it->second.height != h ||
             x < 0 || y < 0 || dw <= 0 || dh <= 0 || x > w - dw || y > h - dh || pitch / 4 < dw)
-            return wg::Failed();
-        int stride = 0;
-        auto* dst = TVPSoftwareRenderBackend::LockTarget(handle, stride);
-        if (!dst)
-            return wg::Failed();
-        for (int i = 0; i < dh; ++i)
-            std::memcpy(dst + size_t(y + i) * stride + x * 4, src + size_t(i) * pitch, dw * 4);
-        TVPSoftwareRenderBackend::UnlockTarget(handle);
+            return false;
         auto& m = it->second;
-        m.left = std::min(m.left, x);
-        m.top = std::min(m.top, y);
-        m.right = std::max(m.right, x + dw);
-        m.bottom = std::max(m.bottom, y + dh);
+        const bool fullFrame = (x == 0 && y == 0 && dw == w && dh == h);
+        // When detaching an alias with a partial upload, first preserve the
+        // currently displayed target content in the window texture.
+        if (m.aliasTarget != 0 && !fullFrame)
+        {
+            if (!m.texture || !wg::TargetCopyToTexture(m.aliasTarget, m.texture))
+                return false;
+        }
+        const size_t span = size_t(pitch) * (size_t)(dh - 1) + size_t(dw) * 4;
+        if (!wg::TextureUpload(m.texture, (uint32_t)x, (uint32_t)y, (uint32_t)dw, (uint32_t)dh,
+                               (uint32_t)pitch, src, span))
+            return false;
+        // Only drop the alias after the CPU fallback upload has actually landed.
+        if (m.aliasTarget != 0)
+        {
+            m.aliasTarget = 0;
+            ResetProbe(m);
+            m.probeMirror.clear();
+            m.probeMirror.shrink_to_fit();
+            m.probeMirrorValid = false;
+            m.probeNeedsRefresh = false;
+            m.probeFallbackCooldown = 0;
+        }
+        UpdateProbeMirror(m, src, w, h, pitch, x, y, dw, dh);
+        return true;
+    }
+
+    bool CopyTexture(TVPSprite* sp,
+                     uintptr_t sourceTexture,
+                     int sourceWidth,
+                     int sourceHeight,
+                     int updateX,
+                     int updateY,
+                     int updateWidth,
+                     int updateHeight) override
+    {
+        (void)updateX;
+        (void)updateY;
+        (void)updateWidth;
+        (void)updateHeight;
+        if (!sp || !sourceTexture || !sp->texture.swTexture)
+            return false;
+        auto it = windows.find(sp->texture.swTexture);
+        if (it == windows.end())
+            return false;
+        if (it->second.width != sourceWidth || it->second.height != sourceHeight)
+        {
+            it->second.aliasTarget = 0;
+            ResetProbe(it->second);
+            it->second.probeMirror.clear();
+            it->second.probeMirrorValid = false;
+            it->second.probeNeedsRefresh = false;
+            it->second.probeFallbackCooldown = 0;
+            return false;
+        }
+        const uint64_t nextAlias = static_cast<uint64_t>(sourceTexture);
+        if (it->second.aliasTarget != nextAlias)
+        {
+            it->second.aliasTarget = nextAlias;
+            ResetProbe(it->second);
+            it->second.probeMirror.clear();
+            it->second.probeMirror.shrink_to_fit();
+            it->second.probeMirrorValid = false;
+            it->second.probeNeedsRefresh = false;
+            it->second.probeFallbackCooldown = 0;
+        }
+        TVPRequestPresent();
+        return true;
+    }
+
+    bool IsWindowAliasedTarget(uint64_t resourceId) const override
+    {
+        if (resourceId == 0)
+            return false;
+        for (const auto& kv : windows)
+        {
+            if (kv.second.aliasTarget == resourceId)
+                return true;
+        }
+        return false;
+    }
+
+    bool InvalidateWindowAlias(uint64_t resourceId,
+                               const uint8_t* fallbackPixels = nullptr,
+                               int fallbackWidth = 0,
+                               int fallbackHeight = 0,
+                               int fallbackPitch = 0) override
+    {
+        bool ok = true;
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            if (m.aliasTarget != resourceId)
+                continue;
+            const bool hasFallback = fallbackPixels && fallbackWidth == m.width &&
+                                     fallbackHeight == m.height &&
+                                     fallbackPitch >= m.width * 4;
+            if (hasFallback)
+            {
+                const size_t span =
+                    size_t(fallbackPitch) * (size_t)(m.height - 1) + (size_t)m.width * 4;
+                if (!wg::TextureUpload(m.texture, 0, 0, (uint32_t)m.width, (uint32_t)m.height,
+                                       (uint32_t)fallbackPitch, fallbackPixels, span))
+                {
+                    ok = false;
+                    continue;
+                }
+            }
+            else if (m.texture &&
+                     !wg::TargetCopyToTexture(resourceId, m.texture))
+            {
+                // Preserve the displayed pixels without a synchronous CPU
+                // readback when compact only needs to detach the window alias.
+                ok = false;
+                continue;
+            }
+            m.aliasTarget = 0;
+            if (hasFallback)
+            {
+                ResetProbe(m);
+                m.probeMirror.clear();
+                m.probeMirrorValid = false;
+                UpdateProbeMirror(m, fallbackPixels, m.width, m.height, fallbackPitch, 0, 0,
+                                  m.width, m.height);
+            }
+            else
+            {
+                // GPU copy preserved the displayed pixels; keep current stats
+                // valid but mark them for a fallback-texture refresh so stale
+                // alias samples are updated on the next probe.
+                m.probeMirror.clear();
+                m.probeMirrorValid = false;
+                m.probeFrame = 0;
+                m.probeNeedsRefresh = true;
+                m.probeFallbackCooldown = 0;
+            }
+        }
+        return ok;
+    }
+
+    void ClearWindowAlias(uint64_t resourceId) override
+    {
+        if (resourceId == 0)
+            return;
+        for (auto& kv : windows)
+        {
+            auto& m = kv.second;
+            if (m.aliasTarget != resourceId)
+                continue;
+            m.aliasTarget = 0;
+            ResetProbe(m);
+            m.probeMirror.clear();
+            m.probeMirrorValid = false;
+            m.probeNeedsRefresh = false;
+            m.probeFallbackCooldown = 0;
+        }
+    }
+
+    bool ProbeSceneTexture(void* handle, TVPSceneProbeStats& stats) override
+    {
+        auto it = windows.find(handle);
+        if (it != windows.end())
+        {
+            auto& m = it->second;
+            if (m.aliasTarget != 0 && (!m.hasProbeStats || (++m.probeFrame % 6 == 0)))
+            {
+                const size_t pitch = (size_t)m.width * 4;
+                const size_t bytes = pitch * (size_t)m.height;
+                if (probeReadback.size() < bytes)
+                    probeReadback.resize(bytes);
+                if (wg::TargetReadTopDown(m.aliasTarget, probeReadback.data(), bytes,
+                                          (uint32_t)pitch))
+                {
+                    SampleSceneProbe(probeReadback.data(), (int)pitch, m.width, m.height,
+                                     m.probeStats);
+                    m.hasProbeStats = true;
+                }
+            }
+            if (m.aliasTarget == 0 && ProbeEnabled())
+            {
+                if (m.probeNeedsRefresh && m.probeFallbackCooldown == 0)
+                {
+                    m.probeNeedsRefresh = false;
+                    if (ProbeWindowTextureFallback(m, m.probeStats))
+                    {
+                        m.hasProbeStats = true;
+                        m.probeFallbackCooldown = 0;
+                    }
+                    else
+                    {
+                        // Retry the refresh after the cooldown even if old
+                        // stats are still marked valid from before detach.
+                        m.probeNeedsRefresh = true;
+                        m.probeFallbackCooldown = 30;
+                    }
+                }
+                if (!m.hasProbeStats && m.probeMirrorValid &&
+                    m.probeMirror.size() == size_t(m.width) * 4 * size_t(m.height))
+                {
+                    SampleSceneProbe(m.probeMirror.data(), m.width * 4, m.width, m.height,
+                                     m.probeStats);
+                    m.hasProbeStats = true;
+                }
+                else if (!m.hasProbeStats && !m.probeMirrorValid && m.probeFallbackCooldown == 0)
+                {
+                    if (ProbeWindowTextureFallback(m, m.probeStats))
+                    {
+                        m.hasProbeStats = true;
+                        m.probeFallbackCooldown = 0;
+                    }
+                    else
+                    {
+                        m.probeFallbackCooldown = 30;
+                    }
+                }
+                if (m.probeFallbackCooldown > 0)
+                    --m.probeFallbackCooldown;
+            }
+
+            if (!m.hasProbeStats)
+            {
+                stats = TVPSceneProbeStats{};
+                return false;
+            }
+            stats = m.probeStats;
+            return stats.opaqueBlackRatio > 0.25f;
+        }
+#if defined(KR_WGPU_GPU_MESH)
+        if (auto* target = FindGpuTarget(handle))
+        {
+            const size_t pitch = (size_t)target->width * 4u;
+            const size_t bytes = pitch * (size_t)target->height;
+            if (bytes > 0)
+            {
+                if (probeReadback.size() < bytes)
+                    probeReadback.resize(bytes);
+                if (wg::TargetReadTopDown(target->id, probeReadback.data(), bytes,
+                                          (uint32_t)pitch))
+                {
+                    SampleSceneProbe(probeReadback.data(), (int)pitch, target->width,
+                                     target->height, stats);
+                    return stats.opaqueBlackRatio > 0.25f;
+                }
+            }
+        }
+#endif
+        return TVPSoftwareRenderBackend::ProbeSceneTexture(handle, stats);
     }
 
     bool QueueGpuWindowTexture(void* handle, float x, float y, float w, float h,
@@ -255,12 +642,20 @@ public:
     {
         if (QueueGpuWindowTexture(handle, x, y, w, h, 1))
             return;
+        if (windows.find(handle) != windows.end())
+        {
+            Draw(handle, x, y, w, h, 1);
+            return;
+        }
         const float rect[4] = {x / width, y / height, w / width, h / height};
         auto* image = FindTexture(handle);
-        if (!image || !UploadOverlay(image->pixels.data(), image->width, image->height,
-                                     image->width * 4))
+        const uint64_t overlay =
+            image ? UploadOverlay(handle, image->pixels.data(), image->width, image->height,
+                                  image->width * 4)
+                  : 0;
+        if (!overlay)
             return wg::Failed();
-        wg::Queue(overlayTexture, rect, 1);
+        wg::Queue(overlay, rect, 1);
     }
 
 #if defined(KR_WGPU_GPU_MESH)
@@ -276,23 +671,37 @@ public:
         return texture;
     }
 
-    void UpdateTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch) override
+    bool UpdateTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch) override
     {
         auto* texture = FindGpuTexture(handle);
         if (!texture || !pixels || pitch <= 0)
-            return;
+            return false;
         const int uw = std::min(w, texture->width);
         const int uh = std::min(h, texture->height);
         if (uw <= 0 || uh <= 0 || pitch / 4 < uw)
-            return wg::Failed();
+        {
+            wg::Failed();
+            return false;
+        }
         const size_t span = size_t(pitch) * (uh - 1) + size_t(uw) * 4;
         if (!wg::TextureUpload(texture->id, 0, 0, (uint32_t)uw, (uint32_t)uh, (uint32_t)pitch,
                                pixels, span))
+        {
             wg::Failed();
+            return false;
+        }
+        return true;
     }
 
     void DestroyTexture(void* handle) override
     {
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
         auto it = gpuTextures.find(handle);
         if (it == gpuTextures.end())
         {
@@ -331,6 +740,15 @@ public:
         }
         if (maskTarget == handle)
             maskTarget = nullptr;
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
+        InvalidateWindowAlias(it->second.id);
+        ClearWindowAlias(it->second.id);
         wg::TargetDestroy(it->second.id);
         gpuTargets.erase(it);
         delete static_cast<GpuTarget*>(handle);
@@ -342,6 +760,7 @@ public:
         {
             currentTarget = handle;
             targetIsGpu = true;
+            TVPSoftwareRenderBackend::SetTarget(nullptr);
             return;
         }
         currentTarget = nullptr;
@@ -372,7 +791,7 @@ public:
         const size_t size = size_t(pitch) * target->height;
         if (target->readback.size() != size)
             target->readback.resize(size);
-        if (!wg::TargetRead(target->id, target->readback.data(), size, (uint32_t)pitch))
+        if (!wg::TargetReadTopDown(target->id, target->readback.data(), size, (uint32_t)pitch))
             return nullptr;
         return target->readback.data();
     }
@@ -391,22 +810,28 @@ public:
         return TVPSoftwareRenderBackend::GetTargetTexture(handle);
     }
 
-    void UpdateTargetTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch)
+    bool UpdateTargetTexture(void* handle, const uint8_t* pixels, int w, int h, int pitch)
         override
     {
         auto* target = FindGpuTarget(handle);
         if (!target)
         {
-            TVPSoftwareRenderBackend::UpdateTargetTexture(handle, pixels, w, h, pitch);
-            return;
+            return TVPSoftwareRenderBackend::UpdateTargetTexture(handle, pixels, w, h, pitch);
         }
         if (!pixels || w <= 0 || h <= 0 || w > target->width || h > target->height ||
-            pitch / 4 < w)
-            return wg::Failed();
-        const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
-        if (!wg::TargetUpload(target->id, (uint32_t)w, (uint32_t)h, (uint32_t)pitch, pixels,
-                              span))
+            pitch <= 0 || pitch / 4 < w)
+        {
             wg::Failed();
+            return false;
+        }
+        const size_t span = size_t(pitch) * (h - 1) + size_t(w) * 4;
+        if (!wg::TargetUploadRect(target->id, 0, 0, (uint32_t)w, (uint32_t)h, (uint32_t)pitch,
+                                  pixels, span))
+        {
+            wg::Failed();
+            return false;
+        }
+        return true;
     }
 
     void LayerSetBlend(int method, float opacity, const float* uniformColor = nullptr) override
@@ -477,6 +902,7 @@ public:
         if (gpuTargets.find(handle) != gpuTargets.end())
         {
             maskTarget = handle;
+            TVPSoftwareRenderBackend::SetMask(nullptr);
             return;
         }
         maskTarget = nullptr;
@@ -626,6 +1052,19 @@ public:
         std::memcpy(cmd.uniform_color, uniformColor, sizeof(cmd.uniform_color));
         if (!wg::DrawMesh(cmd, vertices, (uint32_t)vertexCount, indices, (uint32_t)indexCount))
             wg::Failed();
+    }
+#endif
+#if !defined(KR_WGPU_GPU_MESH)
+    void DestroyTexture(void* handle) override
+    {
+        auto oit = overlays.find(handle);
+        if (oit != overlays.end())
+        {
+            if (oit->second.texture)
+                wg::TextureDestroy(oit->second.texture);
+            overlays.erase(oit);
+        }
+        TVPSoftwareRenderBackend::DestroyTexture(handle);
     }
 #endif
 };

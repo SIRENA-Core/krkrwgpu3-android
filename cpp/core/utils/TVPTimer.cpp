@@ -5,6 +5,8 @@
 #include "PlatformThread.h"
 #include "NativeEventQueue.h"
 
+#include <vector>
+
 struct tTVPTimerImpl
 {
     tTVPTimerImpl *Prev = nullptr, *Next = nullptr;
@@ -116,6 +118,44 @@ void TVPTimer::ProgressAllTimer()
 {
     uint64_t curTick = TVPGetRoughTickCount();
     uint64_t past = curTick - _timer_idx._idx;
+    // A long stall (background resume, debugger, or a slow driver wait) must
+    // not replay thousands of missed timer ticks on the main thread. Rebuild
+    // the timer wheel at the current tick and reschedule active timers with
+    // their original intervals instead of entering an unbounded catch-up loop.
+    static constexpr uint64_t kMaxCatchUpTicks = 1000;
+    if (past > kMaxCatchUpTicks)
+    {
+        std::vector<tTVPTimerImpl*> active;
+        auto collect = [&](tTVPTimerImpl* root) {
+            for (tTVPTimerImpl* p = root->Next; p;)
+            {
+                tTVPTimerImpl* next = p->Next;
+                p->Next = nullptr;
+                p->Prev = nullptr;
+                active.push_back(p);
+                p = next;
+            }
+            root->Next = nullptr;
+        };
+        for (auto& root : _timer_v1)
+            collect(&root);
+        for (auto& root : _timer_v2)
+            collect(&root);
+        for (auto& root : _timer_v3)
+            collect(&root);
+        for (auto& root : _timer_v4)
+            collect(&root);
+        for (auto& root : _timer_v5)
+            collect(&root);
+        collect(&_processedTimer);
+        _timer_idx._idx = curTick;
+        for (tTVPTimerImpl* p : active)
+        {
+            if (p->pTimer)
+                p->pTimer->UpdateTimer();
+        }
+        return;
+    }
     for (uint64_t i = 0; i < past; ++i)
     {
         _timer_v1[_timer_idx._idx_v1].FireNext();

@@ -126,6 +126,7 @@ add_custom_command(OUTPUT ${MAC_PRESENTER_LIB}
         ${MAC_PRESENTER_DIR}/src/surface.rs
         ${MAC_PRESENTER_DIR}/src/window.wgsl
         ${MAC_PRESENTER_DIR}/src/mesh.wgsl
+        ${MAC_PRESENTER_DIR}/src/layer_op.wgsl
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/lib.rs
         ${CMAKE_CURRENT_SOURCE_DIR}/rust/src/session.rs

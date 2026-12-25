@@ -2100,8 +2100,11 @@ public:
             if (DecodeKtxMip0(ktx, rgba, tw, th))
             {
                 t = rb->CreateTexture(tw, th);
-                if (t)
-                    rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4);
+                if (t && !rb->UpdateTexture(t, rgba.data(), tw, th, tw * 4))
+                {
+                    rb->DestroyTexture(t);
+                    t = nullptr;
+                }
             }
             gpuTextures_.push_back(t);
         }
@@ -2288,9 +2291,13 @@ public:
         if (!g_cachedTex)
         {
             g_cachedTex = rb->CreateTexture(g_lastFrameW, g_lastFrameH);
-            if (g_cachedTex)
-                rb->UpdateTexture(g_cachedTex, g_lastFrame.data(), g_lastFrameW, g_lastFrameH,
-                                  g_lastFrameW * 4);
+            if (g_cachedTex &&
+                !rb->UpdateTexture(g_cachedTex, g_lastFrame.data(), g_lastFrameW, g_lastFrameH,
+                                   g_lastFrameW * 4))
+            {
+                rb->DestroyTexture(g_cachedTex);
+                g_cachedTex = nullptr;
+            }
         }
         return g_cachedTex;
     }
@@ -2414,8 +2421,11 @@ public:
         int pitch = 0;
         if (uint8_t* px = rb->LockTarget(g_screenTarget, pitch))
         {
-            rb->UpdateTexture(g_overlayTex, px, g_screenTargetW, g_screenTargetH, pitch);
+            const bool uploaded =
+                rb->UpdateTexture(g_overlayTex, px, g_screenTargetW, g_screenTargetH, pitch);
             rb->UnlockTarget(g_screenTarget);
+            if (!uploaded)
+                return false;
         }
         else
             return false;
