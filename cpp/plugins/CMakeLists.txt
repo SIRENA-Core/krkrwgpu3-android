@@ -32,6 +32,8 @@ set(KRKRWGPU3_PLUGINS_SRC
     ${KRKRWGPU3_PLUGINS_PATH}/extNagano.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/dummyPluginStubs.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/gamepadCompat.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/k2compat.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/getLangName.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/krkrgles.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/krkrlive2d.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/live2d/l2d_container.cpp

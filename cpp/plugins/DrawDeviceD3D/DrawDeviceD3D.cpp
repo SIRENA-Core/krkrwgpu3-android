@@ -654,6 +654,16 @@ void DrawDeviceD3D::RenderFrame()
     if (!Backend)
         return;
 
+    if (IsBlank())
+    {
+        if (CompositeTarget)
+        {
+            Backend->SetTarget(CompositeTarget);
+            Backend->ClearTarget(true);
+        }
+        return;
+    }
+
     // 无 D3D 层的普通单页 KAG（含 DrawDeviceD2D 兼容路径）：走增量脏区快速路径。
     if (Managers.size() == 1 && D3DLayers.empty())
     {
@@ -986,6 +996,11 @@ void DrawDeviceD3D::RenderFrame()
 
 void DrawDeviceD3D::PresentToWindow()
 {
+    if (IsBlank())
+    {
+        windowLoan.Reset();
+        return;
+    }
     EnsureBackend();
     if (!Backend)
         return;

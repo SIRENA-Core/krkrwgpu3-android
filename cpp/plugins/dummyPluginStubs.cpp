@@ -23,10 +23,6 @@
     NCB_PRE_REGIST_CALLBACK(id##_stub)
 
 #undef NCB_MODULE_NAME
-#define NCB_MODULE_NAME TJS_N("k2compat.dll")
-REGISTER_EMPTY_PLUGIN(k2compat, k2compat);
-
-#undef NCB_MODULE_NAME
 #define NCB_MODULE_NAME TJS_N("kagexopt.dll")
 REGISTER_EMPTY_PLUGIN(kagexopt, kagexopt);
 

@@ -51,6 +51,7 @@ set(KRKRWGPU3_CORE_SRC
     ${KRKRWGPU3_CORE_PATH}/render/TVPCompositor.cpp
     ${KRKRWGPU3_CORE_PATH}/script/tjsNativeAsyncTrigger.cpp
     ${KRKRWGPU3_CORE_PATH}/script/tjsNativeBasicDrawDevice.cpp
+    ${KRKRWGPU3_CORE_PATH}/script/tjsNativeNullDrawDevice.cpp
     ${KRKRWGPU3_CORE_PATH}/script/tjsNativeBitmap.cpp
     ${KRKRWGPU3_CORE_PATH}/script/tjsNativeBitmapLayerTreeOwner.cpp
     ${KRKRWGPU3_CORE_PATH}/script/tjsNativeCDDASoundBuffer.cpp

@@ -123,6 +123,10 @@ DrawDeviceD3D* GetDrawDeviceInstance(iTJSDispatch2* obj)
         return d3d;
     if (DrawDeviceD2D* d2d = ncbInstanceAdaptor<DrawDeviceD2D>::GetNativeInstance(obj))
         return static_cast<DrawDeviceD3D*>(d2d);
+    if (DualDrawDevice_2* dual2 = ncbInstanceAdaptor<DualDrawDevice_2>::GetNativeInstance(obj))
+        return static_cast<DrawDeviceD3D*>(dual2);
+    if (DualDrawDevice_Z* dualZ = ncbInstanceAdaptor<DualDrawDevice_Z>::GetNativeInstance(obj))
+        return static_cast<DrawDeviceD3D*>(dualZ);
     return nullptr;
 }
 } // namespace drawdevice
@@ -402,6 +406,29 @@ NCB_REGISTER_CLASS(DrawDeviceD2D)
     NCB_METHOD(setScreenRect);
     NCB_METHOD(setPrimarySize);
     NCB_METHOD(setOffset);
+    NCB_METHOD(recreate);
+    NCB_METHOD(finalize);
+    NCB_PROPERTY(blank, getBlank, setBlank);
+    NCB_PROPERTY_RO(present, getPresent);
+}
+
+//---------------------------------------------------------------------------
+// SteamDrawDevice.dll —— DualDrawDevice_2 / DualDrawDevice_Z
+//---------------------------------------------------------------------------
+#undef NCB_MODULE_NAME
+#define NCB_MODULE_NAME TJS_N("SteamDrawDevice.dll")
+NCB_REGISTER_CLASS(DualDrawDevice_2)
+{
+    Factory(&drawdevice::DualDrawDevice_2::factory);
+    NCB_PROPERTY_RO(interface, getInterface);
+    NCB_METHOD(recreate);
+    NCB_METHOD(finalize);
+}
+
+NCB_REGISTER_CLASS(DualDrawDevice_Z)
+{
+    Factory(&drawdevice::DualDrawDevice_Z::factory);
+    NCB_PROPERTY_RO(interface, getInterface);
     NCB_METHOD(recreate);
     NCB_METHOD(finalize);
 }

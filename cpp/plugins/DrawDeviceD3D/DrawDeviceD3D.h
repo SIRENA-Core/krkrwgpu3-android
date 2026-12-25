@@ -9,6 +9,7 @@
 #include "PlatformView.h"
 #include "DrawDevice.h"
 #include "TVPWindow.h"
+#include "WindowIntf.h"
 #include "TVPCompositor.h"
 #include "ncbind/ncbind.hpp"
 
@@ -333,12 +334,16 @@ public:
     D3DModuleBase_guess* FindParentModule_guess(tjs_uint32 classId) const;
     void SetParentModule_guess(tjs_uint32 classId, D3DModuleBase_guess* module);
 
-private:
+protected:
     void EnsureBackend();
     void RenderFrame();
     void ComposeLayerManager(int index, void* target);
     void ComposeSingleOpaqueManager();
     void PresentToWindow();
+    virtual bool IsBlank() const { return false; }
+    iTVPWindow* GetWindowInterface() const { return Window; }
+
+private:
     bool NeedsWindowUpload() const;
     void DrawQuadTo(void* target, void* srcTexture, float x, float y, float w, float h,
                     int blendMode, float opacity, const float matrix[16] = nullptr);
@@ -362,34 +367,121 @@ public:
 // Windows 插件的构造函数不带参数；这里在没有尺寸时回退到当前窗口逻辑尺寸，
 // 其余脚本接口与 DrawDeviceD3D 完全一致，统一走既有 wgpu/软件渲染链。
 //---------------------------------------------------------------------------
+template<typename DeviceT>
+inline tjs_error CreateOptionalSizedDrawDevice(DeviceT** result,
+                                              tjs_int numparams,
+                                              tTJSVariant** param)
+{
+    if (!result)
+        return TJS_E_BADPARAMCOUNT;
+    tjs_int w = 0, h = 0;
+    if (numparams >= 2 && param && param[0] && param[1])
+    {
+        w = (tjs_int)*param[0];
+        h = (tjs_int)*param[1];
+    }
+    // 无参构造时先用窗口尺寸占位；真正渲染时单图层快速路径会按主图层
+    // 实际尺寸（如 1920x1080）重建窗口纹理，避免物理屏分辨率放大。
+    if (w <= 0 || h <= 0)
+        TVPGetWindowSize(&w, &h);
+    if (w <= 0 || h <= 0)
+    {
+        w = 1280;
+        h = 960;
+    }
+    *result = new DeviceT(w, h);
+    return TJS_S_OK;
+}
+
 class DrawDeviceD2D : public DrawDeviceD3D
 {
+    bool Blank = false;
+    bool Finalized = false;
+
+protected:
+    bool IsBlank() const override { return Blank; }
+
 public:
     DrawDeviceD2D(tjs_int w, tjs_int h) : DrawDeviceD3D(w, h) {}
+
+    void recreate()
+    {
+        Finalized = false;
+        DrawDeviceD3D::recreate();
+    }
+
+    void finalize() { Finalized = true; }
+
+    bool getBlank() const { return Blank; }
+    void setBlank(bool blank)
+    {
+        const bool wasBlank = Blank;
+        Blank = blank;
+        if (Finalized)
+            return;
+        if (Blank || wasBlank)
+        {
+            RenderFrame();
+            PresentToWindow();
+            if (wasBlank && !Blank)
+            {
+                if (iTVPWindow* window = GetWindowInterface())
+                    window->RequestUpdate();
+            }
+        }
+    }
+
+    bool getPresent()
+    {
+        if (Finalized || GetWidth() <= 0 || GetHeight() <= 0)
+            return false;
+        if (!Blank)
+            PresentToWindow();
+        return true;
+    }
+
+    static tjs_error factory(DrawDeviceD2D** result,
+                             tjs_int numparams,
+                             tTJSVariant** param,
+                             iTJSDispatch2* objthis)
+    {
+        (void)objthis;
+        return CreateOptionalSizedDrawDevice(result, numparams, param);
+    }
+};
+
+//---------------------------------------------------------------------------
+// SteamDrawDevice.dll —— DualDrawDevice_2 / DualDrawDevice_Z 兼容入口
+//---------------------------------------------------------------------------
+class DualDrawDevice_2 : public DrawDeviceD3D
+{
+public:
+    DualDrawDevice_2(tjs_int w, tjs_int h) : DrawDeviceD3D(w, h) {}
     void finalize() {}
 
-    static tjs_error factory(DrawDeviceD2D** result, tjs_int numparams,
-                             tTJSVariant** param, iTJSDispatch2* objthis)
+    static tjs_error factory(DualDrawDevice_2** result,
+                             tjs_int numparams,
+                             tTJSVariant** param,
+                             iTJSDispatch2* objthis)
     {
-        if (!result)
-            return TJS_E_BADPARAMCOUNT;
-        tjs_int w = 0, h = 0;
-        if (numparams >= 2 && param && param[0] && param[1])
-        {
-            w = (tjs_int)*param[0];
-            h = (tjs_int)*param[1];
-        }
-        // 无参构造时先用窗口尺寸占位；真正渲染时单图层快速路径会按主图层
-        // 实际尺寸（如 1920x1080）重建窗口纹理，避免物理屏分辨率放大。
-        if (w <= 0 || h <= 0)
-            TVPGetWindowSize(&w, &h);
-        if (w <= 0 || h <= 0)
-        {
-            w = 1280;
-            h = 960;
-        }
-        *result = new DrawDeviceD2D(w, h);
-        return TJS_S_OK;
+        (void)objthis;
+        return CreateOptionalSizedDrawDevice(result, numparams, param);
+    }
+};
+
+class DualDrawDevice_Z : public DrawDeviceD3D
+{
+public:
+    DualDrawDevice_Z(tjs_int w, tjs_int h) : DrawDeviceD3D(w, h) {}
+    void finalize() {}
+
+    static tjs_error factory(DualDrawDevice_Z** result,
+                             tjs_int numparams,
+                             tTJSVariant** param,
+                             iTJSDispatch2* objthis)
+    {
+        (void)objthis;
+        return CreateOptionalSizedDrawDevice(result, numparams, param);
     }
 };
 

@@ -64,6 +64,7 @@
 #include "tjsNativePhaseVocoder.h"
 #include "tjsNativeWindow.h"
 #include "tjsNativeBasicDrawDevice.h"
+#include "tjsNativeNullDrawDevice.h"
 #include "tjsNativeMenuItem.h"
 #include "TVPSettings.h"
 
@@ -885,10 +886,15 @@ void TVPInitScriptEngine()
     dsp->Release();
     windowclass->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP | TJS_STATICMEMBER,
                          TJS_N("BasicDrawDevice"), NULL, &val, windowclass);
-
     windowclass->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP | TJS_STATICMEMBER,
                          TJS_N("PassThroughDrawDevice"), NULL, &val,
-                         windowclass);                          // compatible for old version kr2
+                         windowclass); // compatible for old version kr2
+
+    dsp = new tTJSNC_NullDrawDevice();
+    val = tTJSVariant(dsp);
+    dsp->Release();
+    windowclass->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP | TJS_STATICMEMBER,
+                         TJS_N("NullDrawDevice"), NULL, &val, windowclass);
     REGISTER_OBJECT(MenuItem, TVPCreateNativeClass_MenuItem()); // register "menu" to windowclass
 
     // Add Extension Classes

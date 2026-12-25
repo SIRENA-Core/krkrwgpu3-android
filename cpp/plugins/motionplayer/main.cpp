@@ -735,3 +735,13 @@ static void EmotePlayerPreRegist() {
     // destructed.
 }
 NCB_PRE_REGIST_CALLBACK(EmotePlayerPreRegist);
+
+#undef NCB_MODULE_NAME
+#define NCB_MODULE_NAME TJS_N("motionplayer_nod3d.dll")
+static void MotionPlayerNoD3DPreRegist() {
+    // plugin/motionplayer_nod3d.dll carries the full non-D3D Motion +
+    // EmotePlayer runtime; forwarding through emoteplayer.dll idempotently
+    // ensures motionplayer.dll and Motion.EmotePlayer are both registered.
+    ncbAutoRegister::LoadModule(TJS_N("emoteplayer.dll"));
+}
+NCB_PRE_REGIST_CALLBACK(MotionPlayerNoD3DPreRegist);
