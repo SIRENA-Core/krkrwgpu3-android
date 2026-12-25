@@ -137,6 +137,17 @@ public:
         return TJS_S_OK;
     }
 
+    // PackinOne.dll / tjsDataPack.dll: Clipboard.setAsEncodeImage(layer, ext="png", ...)
+    // Android/macOS 兼容层不写入系统图像剪贴板，校验参数后返回 true 保证脚本不抛错。
+    static tjs_error setAsEncodeImage(tTJSVariant *result, tjs_int numparams,
+                                      tTJSVariant **, iTJSDispatch2 *) {
+        if(numparams < 1)
+            return TJS_E_BADPARAMCOUNT;
+        if(result)
+            *result = true;
+        return TJS_S_OK;
+    }
+
     static tjs_error getAsBitmap(tTJSVariant *result, tjs_int numparams,
                                  tTJSVariant **, iTJSDispatch2 *) {
         if(numparams < 1)
@@ -196,6 +207,7 @@ NCB_ATTACH_CLASS(ClipboardEx, Clipboard) {
     RawCallback(TJS_N("hasFormat"), &ClipboardEx::hasFormat, 0);
     RawCallback(TJS_N("asTJS"), &ClipboardEx::getTJS, &ClipboardEx::setTJS, 0);
     RawCallback(TJS_N("setAsBitmap"), &ClipboardEx::setAsBitmap, 0);
+    RawCallback(TJS_N("setAsEncodeImage"), &ClipboardEx::setAsEncodeImage, 0);
     RawCallback(TJS_N("getAsBitmap"), &ClipboardEx::getAsBitmap, 0);
     RawCallback(TJS_N("setMultipleData"), &ClipboardEx::setMultipleData, 0);
 }

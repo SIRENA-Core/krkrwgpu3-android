@@ -380,6 +380,14 @@ public:
                                        tjs_int numparams,
                                        tTJSVariant** param,
                                        iTJSDispatch2* objthis);
+    static tjs_error encodeTBPS(tTJSVariant* result,
+                                tjs_int numparams,
+                                tTJSVariant** param,
+                                iTJSDispatch2* objthis);
+    static tjs_error decodeTBPS(tTJSVariant* result,
+                                tjs_int numparams,
+                                tTJSVariant** param,
+                                iTJSDispatch2* objthis);
 
 private:
     /**
@@ -1535,6 +1543,304 @@ tjs_error ScriptsAdd::makeDataPackThumb(tTJSVariant* result,
     meta->Release();
     return TJS_S_OK;
 }
+
+namespace
+{
+// TBPS（Tagged Binary Packed String，PackinOne.dll / tjsDataPack.dll）：
+// 将 3 字节打包为 2 个 UTF-16 码位（每码位携带 12 bit 负载），并用高位基址区分
+// 字符串（0x7000/0x8000/0x3e00/0x3f00）与字节串（0xb000/0xc000/0xae00/0xaf00）；
+// 空值/空串/空字节串使用 U+2F00/U+2F02/U+2F03；int64/double 使用首字 0x3A00/0x3C00。
+constexpr tjs_wchar kTbpsVoid = 0x2F00;
+constexpr tjs_wchar kTbpsEmptyString = 0x2F02;
+constexpr tjs_wchar kTbpsEmptyOctet = 0x2F03;
+constexpr tjs_wchar kTbpsStrBase[4] = {0x7000, 0x8000, 0x3E00, 0x3F00};
+constexpr tjs_wchar kTbpsOctBase[4] = {0xB000, 0xC000, 0xAE00, 0xAF00};
+
+std::vector<tjs_wchar> TbpsEncodeBytes(const tjs_uint8* data,
+                                       size_t len,
+                                       const tjs_wchar base[4],
+                                       tjs_wchar firstOrMask = 0)
+{
+    std::vector<tjs_wchar> out;
+    out.reserve((len * 2) / 3 + 2);
+    size_t i = 0;
+    while (i + 3 <= len)
+    {
+        const tjs_uint8 b0 = data[i];
+        const tjs_uint8 b1 = data[i + 1];
+        const tjs_uint8 b2 = data[i + 2];
+        out.push_back(static_cast<tjs_wchar>(base[0] | b0 | ((b1 & 0xF0u) << 4)));
+        out.push_back(static_cast<tjs_wchar>(base[1] | b2 | ((b1 & 0x0Fu) << 8)));
+        i += 3;
+    }
+    const size_t rem = len - i;
+    if (rem == 2)
+    {
+        out.push_back(static_cast<tjs_wchar>(base[2] | data[i]));
+        out.push_back(static_cast<tjs_wchar>(base[3] | data[i + 1]));
+    }
+    else if (rem == 1)
+    {
+        out.push_back(static_cast<tjs_wchar>(base[3] | data[i]));
+    }
+    if (firstOrMask != 0 && !out.empty())
+        out[0] = static_cast<tjs_wchar>((out[0] & 0x00FFu) | firstOrMask);
+    return out;
+}
+
+bool TbpsDecodeBytes(const std::vector<tjs_wchar>& words,
+                     const tjs_wchar base[4],
+                     std::vector<tjs_uint8>& out)
+{
+    out.clear();
+    size_t i = 0;
+    const size_t n = words.size();
+    while (i < n)
+    {
+        const tjs_wchar w0 = words[i];
+        if ((w0 & 0xF000u) == base[0])
+        {
+            if (i + 1 >= n)
+                return false;
+            const tjs_wchar w1 = words[i + 1];
+            if ((w1 & 0xF000u) != base[1])
+                return false;
+            const tjs_uint8 b0 = static_cast<tjs_uint8>(w0 & 0xFFu);
+            const tjs_uint8 b1 =
+                static_cast<tjs_uint8>(((w0 >> 4) & 0xF0u) | ((w1 >> 8) & 0x0Fu));
+            const tjs_uint8 b2 = static_cast<tjs_uint8>(w1 & 0xFFu);
+            out.push_back(b0);
+            out.push_back(b1);
+            out.push_back(b2);
+            i += 2;
+        }
+        else if ((w0 & 0xFF00u) == base[2])
+        {
+            if (i + 1 >= n)
+                return false;
+            const tjs_wchar w1 = words[i + 1];
+            if ((w1 & 0xFF00u) != base[3])
+                return false;
+            out.push_back(static_cast<tjs_uint8>(w0 & 0xFFu));
+            out.push_back(static_cast<tjs_uint8>(w1 & 0xFFu));
+            i += 2;
+        }
+        else if ((w0 & 0xFF00u) == base[3])
+        {
+            out.push_back(static_cast<tjs_uint8>(w0 & 0xFFu));
+            ++i;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+ttstr WideVecToTtstr(const std::vector<tjs_wchar>& wide)
+{
+    if (wide.empty())
+        return ttstr();
+    std::vector<tjs_wchar> nul = wide;
+    nul.push_back(0);
+    tjs_int64 len = TVPWideCharToUtf8String(nul.data(), nullptr);
+    if (len <= 0)
+        return ttstr();
+    std::string utf8(static_cast<size_t>(len), '\0');
+    TVPWideCharToUtf8String(nul.data(), utf8.data());
+    return ttstr(utf8.c_str());
+}
+
+std::vector<tjs_wchar> TtstrToWideVec(const ttstr& s)
+{
+    std::vector<tjs_wchar> out;
+    if (s.IsEmpty())
+        return out;
+    tjs_int64 len = TVPUtf8ToWideCharString(s.c_str(), nullptr);
+    if (len <= 0)
+        return out;
+    out.resize(static_cast<size_t>(len));
+    TVPUtf8ToWideCharString(s.c_str(), out.data());
+    return out;
+}
+} // namespace
+
+tjs_error ScriptsAdd::encodeTBPS(tTJSVariant* result,
+                                 tjs_int numparams,
+                                 tTJSVariant** param,
+                                 iTJSDispatch2*)
+{
+    if (numparams < 1 || !param[0])
+        return TJS_E_BADPARAMCOUNT;
+    const bool allowVoid = numparams >= 2 && param[1] && param[1]->operator bool();
+    const tTJSVariant& v = *param[0];
+    std::vector<tjs_wchar> encoded;
+
+    switch (v.Type())
+    {
+        case tvtVoid:
+            if (!allowVoid)
+            {
+                if (result)
+                    result->Clear();
+                return TJS_S_OK;
+            }
+            encoded.push_back(kTbpsVoid);
+            break;
+
+        case tvtString:
+        {
+            ttstr s(v);
+            if (s.IsEmpty())
+            {
+                encoded.push_back(kTbpsEmptyString);
+            }
+            else
+            {
+                const std::string utf8 = s.AsStdString();
+                encoded = TbpsEncodeBytes(
+                    reinterpret_cast<const tjs_uint8*>(utf8.data()),
+                    utf8.size(), kTbpsStrBase);
+            }
+            break;
+        }
+
+        case tvtOctet:
+        {
+            tTJSVariantOctet* oct = v.AsOctetNoAddRef();
+            if (!oct || oct->GetLength() == 0)
+            {
+                encoded.push_back(kTbpsEmptyOctet);
+            }
+            else
+            {
+                encoded = TbpsEncodeBytes(oct->GetData(), oct->GetLength(),
+                                          kTbpsOctBase);
+            }
+            break;
+        }
+
+        case tvtInteger:
+        {
+            const tjs_int64 iv = v.AsInteger();
+            tjs_uint8 raw[9];
+            raw[0] = static_cast<tjs_uint8>(iv & 0xFF);
+            raw[1] = 0;
+            for (int k = 0; k < 7; ++k)
+                raw[2 + k] = static_cast<tjs_uint8>((static_cast<tjs_uint64>(iv) >> (8 * (k + 1))) & 0xFFu);
+            encoded = TbpsEncodeBytes(raw, sizeof(raw), kTbpsStrBase, 0x3A00);
+            break;
+        }
+
+        case tvtReal:
+        {
+            const tjs_real rv = v.AsReal();
+            tjs_uint64 bits = 0;
+            static_assert(sizeof(rv) == sizeof(bits), "double size mismatch");
+            std::memcpy(&bits, &rv, sizeof(bits));
+            tjs_uint8 raw[9];
+            raw[0] = static_cast<tjs_uint8>(bits & 0xFFu);
+            raw[1] = 0;
+            for (int k = 0; k < 7; ++k)
+                raw[2 + k] = static_cast<tjs_uint8>((bits >> (8 * (k + 1))) & 0xFFu);
+            encoded = TbpsEncodeBytes(raw, sizeof(raw), kTbpsStrBase, 0x3C00);
+            break;
+        }
+
+        default:
+            if (result)
+                result->Clear();
+            return TJS_S_OK;
+    }
+
+    if (result)
+        *result = WideVecToTtstr(encoded);
+    return TJS_S_OK;
+}
+
+tjs_error ScriptsAdd::decodeTBPS(tTJSVariant* result,
+                                 tjs_int numparams,
+                                 tTJSVariant** param,
+                                 iTJSDispatch2*)
+{
+    if (result)
+        result->Clear();
+    if (numparams < 1 || !param[0] || param[0]->Type() != tvtString)
+        return TJS_S_OK;
+
+    const std::vector<tjs_wchar> wide = TtstrToWideVec(ttstr(*param[0]));
+    if (wide.empty())
+        return TJS_S_OK;
+
+    const tjs_wchar head = wide[0];
+    if (head == kTbpsVoid)
+    {
+        if (result)
+            result->Clear();
+        return TJS_S_OK;
+    }
+    if (head == kTbpsEmptyString)
+    {
+        if (result)
+            *result = ttstr(TJS_N(""));
+        return TJS_S_OK;
+    }
+    if (head == kTbpsEmptyOctet)
+    {
+        if (result)
+            *result = tTJSVariant(static_cast<const tjs_uint8*>(nullptr), 0);
+        return TJS_S_OK;
+    }
+
+    const tjs_uint16 hi = static_cast<tjs_uint16>(head & 0xFF00u);
+    if (hi == 0x3A00u || hi == 0x3C00u)
+    {
+        std::vector<tjs_wchar> restored = wide;
+        restored[0] = static_cast<tjs_wchar>((restored[0] & 0x00FFu) | kTbpsStrBase[0]);
+        std::vector<tjs_uint8> bytes;
+        if (!TbpsDecodeBytes(restored, kTbpsStrBase, bytes) || bytes.size() < 9)
+            return TJS_S_OK;
+        tjs_uint64 bits = static_cast<tjs_uint64>(bytes[0]);
+        for (int k = 0; k < 7; ++k)
+            bits |= static_cast<tjs_uint64>(bytes[2 + k]) << (8 * (k + 1));
+        if (hi == 0x3A00u)
+        {
+            if (result)
+                *result = static_cast<tjs_int64>(bits);
+        }
+        else
+        {
+            tjs_real rv = 0.0;
+            std::memcpy(&rv, &bits, sizeof(rv));
+            if (result)
+                *result = rv;
+        }
+        return TJS_S_OK;
+    }
+
+    const tjs_uint16 topNibble = static_cast<tjs_uint16>(head & 0xF000u);
+    if (topNibble == kTbpsOctBase[0] || hi == kTbpsOctBase[2] || hi == kTbpsOctBase[3])
+    {
+        std::vector<tjs_uint8> bytes;
+        if (TbpsDecodeBytes(wide, kTbpsOctBase, bytes) && result)
+            *result = tTJSVariant(bytes.data(), static_cast<tjs_uint>(bytes.size()));
+        return TJS_S_OK;
+    }
+
+    if (topNibble == kTbpsStrBase[0] || hi == kTbpsStrBase[2] || hi == kTbpsStrBase[3])
+    {
+        std::vector<tjs_uint8> bytes;
+        if (TbpsDecodeBytes(wide, kTbpsStrBase, bytes) && result)
+        {
+            std::string utf8(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            *result = ttstr(utf8.c_str());
+        }
+        return TJS_S_OK;
+    }
+
+    return TJS_S_OK;
+}
 //----------------------------------------------------------------------
 NCB_ATTACH_CLASS(ScriptsAdd, Scripts)
 {
@@ -1562,6 +1868,8 @@ NCB_ATTACH_CLASS(ScriptsAdd, Scripts)
     RawCallback(TJS_N("saveDataPack"), &ScriptsAdd::saveDataPack, TJS_STATICMEMBER);
     RawCallback(TJS_N("makeDataPackDigest"), &ScriptsAdd::makeDataPackDigest, TJS_STATICMEMBER);
     RawCallback(TJS_N("makeDataPackThumb"), &ScriptsAdd::makeDataPackThumb, TJS_STATICMEMBER);
+    RawCallback(TJS_N("encodeTBPS"), &ScriptsAdd::encodeTBPS, TJS_STATICMEMBER);
+    RawCallback(TJS_N("decodeTBPS"), &ScriptsAdd::decodeTBPS, TJS_STATICMEMBER);
 };
 
 NCB_ATTACH_FUNCTION(rehash, Scripts, TJSDoRehash);

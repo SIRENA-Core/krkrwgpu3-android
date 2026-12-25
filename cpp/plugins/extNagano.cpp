@@ -104,6 +104,7 @@ static void extNagano_init() {
     addExtNaganoProvider(TJS_N("multiripple"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("rgbfade"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("scanline"), TJS_N("crossfade"));
+    addExtNaganoProvider(TJS_N("spin"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("spinfade"), TJS_N("crossfade"));
     addExtNaganoProvider(TJS_N("zoomfade"), TJS_N("crossfade"));
 }

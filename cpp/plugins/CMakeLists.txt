@@ -70,6 +70,7 @@ set(KRKRWGPU3_PLUGINS_SRC
     ${KRKRWGPU3_PLUGINS_PATH}/wuopus.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/wutcwf.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/wuvorbis.cpp
+    ${KRKRWGPU3_PLUGINS_PATH}/yuzuex.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/xp3filter.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/motionplayer/main.cpp
     ${KRKRWGPU3_PLUGINS_PATH}/motionplayer/EmotePlayer.cpp

@@ -757,6 +757,230 @@ public:
             traceTomlResult(filename, loaded.placed, loaded.text, *result);
         return TJS_S_OK;
     }
+    static bool isBareTomlKey(const TomlString &key) {
+        if(key.empty())
+            return false;
+        for(tjs_char ch : key) {
+            const bool ok = (ch >= TJS_N('A') && ch <= TJS_N('Z')) ||
+                            (ch >= TJS_N('a') && ch <= TJS_N('z')) ||
+                            (ch >= TJS_N('0') && ch <= TJS_N('9')) ||
+                            ch == TJS_N('_') || ch == TJS_N('-');
+            if(!ok)
+                return false;
+        }
+        return true;
+    }
+
+    static TomlString escapeTomlString(const TomlString &s) {
+        TomlString out;
+        out.reserve(s.size() + 2);
+        out.push_back(TJS_N('"'));
+        for(unsigned char ch : s) {
+            switch(ch) {
+                case '\\':
+                    out += TJS_N("\\\\");
+                    break;
+                case '"':
+                    out += TJS_N("\\\"");
+                    break;
+                case '\b':
+                    out += TJS_N("\\b");
+                    break;
+                case '\t':
+                    out += TJS_N("\\t");
+                    break;
+                case '\n':
+                    out += TJS_N("\\n");
+                    break;
+                case '\f':
+                    out += TJS_N("\\f");
+                    break;
+                case '\r':
+                    out += TJS_N("\\r");
+                    break;
+                default:
+                    if(ch < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x",
+                                      static_cast<unsigned int>(ch));
+                        out += buf;
+                    } else {
+                        out.push_back(static_cast<tjs_char>(ch));
+                    }
+                    break;
+            }
+        }
+        out.push_back(TJS_N('"'));
+        return out;
+    }
+
+    static TomlString formatTomlKey(const TomlString &key) {
+        return isBareTomlKey(key) ? key : escapeTomlString(key);
+    }
+
+    static bool isArrayObject(iTJSDispatch2 *obj) {
+        return obj &&
+               obj->IsInstanceOf(0, nullptr, nullptr, TJS_N("Array"), obj) ==
+                   TJS_S_TRUE;
+    }
+
+    static bool isDictionaryObject(iTJSDispatch2 *obj) {
+        return obj &&
+               obj->IsInstanceOf(0, nullptr, nullptr, TJS_N("Dictionary"),
+                                 obj) == TJS_S_TRUE;
+    }
+
+    struct DictEntry {
+        TomlString key;
+        tTJSVariant value;
+    };
+
+    class DictCollector : public tTJSDispatch {
+    public:
+        std::vector<DictEntry> entries;
+
+        tjs_error FuncCall(tjs_uint32, const tjs_char *,
+                           tjs_uint32 *, tTJSVariant *result,
+                           tjs_int numparams,
+                           tTJSVariant **param,
+                           iTJSDispatch2 *) override {
+            if(numparams >= 3 && param[0] && param[1] && param[2]) {
+                const tjs_uint32 flags =
+                    static_cast<tjs_uint32>(param[1]->AsInteger());
+                if(!(flags & TJS_HIDDENMEMBER)) {
+                    entries.push_back({ttstr(*param[0]).AsStdString(), *param[2]});
+                }
+            }
+            if(result)
+                *result = static_cast<tjs_int>(1);
+            return TJS_S_OK;
+        }
+    };
+
+    static std::vector<DictEntry> collectDictEntries(iTJSDispatch2 *dict) {
+        std::vector<DictEntry> result;
+        if(!dict)
+            return result;
+        auto *collector = new DictCollector();
+        tTJSVariantClosure closure(collector, collector);
+        dict->EnumMembers(TJS_IGNOREPROP, &closure, dict);
+        result = std::move(collector->entries);
+        collector->Release();
+        return result;
+    }
+
+    static TomlString encodeInlineValue(const tTJSVariant &v, int depth) {
+        if(depth > 32)
+            return TJS_N("\"\"");
+        switch(v.Type()) {
+            case tvtVoid:
+                return TJS_N("\"\"");
+            case tvtInteger:
+                return std::to_string(v.AsInteger());
+            case tvtReal: {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g", v.AsReal());
+                TomlString s(buf);
+                if(s.find(TJS_N('.')) == TomlString::npos &&
+                   s.find(TJS_N('e')) == TomlString::npos &&
+                   s.find(TJS_N('E')) == TomlString::npos) {
+                    s += TJS_N(".0");
+                }
+                return s;
+            }
+            case tvtString:
+                return escapeTomlString(ttstr(v).AsStdString());
+            case tvtObject: {
+                iTJSDispatch2 *obj = v.AsObjectNoAddRef();
+                if(!obj)
+                    return TJS_N("{}");
+                if(isArrayObject(obj)) {
+                    tTJSVariant countVar;
+                    obj->PropGet(0, TJS_N("count"), nullptr, &countVar, obj);
+                    const tjs_int count =
+                        countVar.Type() == tvtVoid ? 0
+                                                   : static_cast<tjs_int>(
+                                                         countVar.AsInteger());
+                    TomlString out = TJS_N("[");
+                    for(tjs_int i = 0; i < count; ++i) {
+                        if(i > 0)
+                            out += TJS_N(", ");
+                        tTJSVariant elem;
+                        obj->PropGetByNum(TJS_IGNOREPROP, i, &elem, obj);
+                        out += encodeInlineValue(elem, depth + 1);
+                    }
+                    out += TJS_N("]");
+                    return out;
+                }
+                if(isDictionaryObject(obj)) {
+                    auto entries = collectDictEntries(obj);
+                    TomlString out = TJS_N("{");
+                    bool first = true;
+                    for(const auto &e : entries) {
+                        if(e.value.Type() == tvtVoid)
+                            continue;
+                        if(!first)
+                            out += TJS_N(", ");
+                        first = false;
+                        out += formatTomlKey(e.key);
+                        out += TJS_N(" = ");
+                        out += encodeInlineValue(e.value, depth + 1);
+                    }
+                    out += TJS_N("}");
+                    return out;
+                }
+                return TJS_N("{}");
+            }
+            default:
+                return TJS_N("\"\"");
+        }
+    }
+
+    static void encodeTableBody(iTJSDispatch2 *dict, const TomlString &prefix,
+                                TomlString &out, int depth) {
+        if(!dict || depth > 32)
+            return;
+        auto entries = collectDictEntries(dict);
+        std::vector<DictEntry> subTables;
+        for(const auto &e : entries) {
+            if(e.value.Type() == tvtVoid)
+                continue;
+            if(e.value.Type() == tvtObject &&
+               isDictionaryObject(e.value.AsObjectNoAddRef())) {
+                subTables.push_back(e);
+                continue;
+            }
+            out += formatTomlKey(e.key);
+            out += TJS_N(" = ");
+            out += encodeInlineValue(e.value, depth + 1);
+            out += TJS_N("\n");
+        }
+        for(const auto &sub : subTables) {
+            const TomlString seg = formatTomlKey(sub.key);
+            const TomlString full =
+                prefix.empty() ? seg : (prefix + TJS_N(".") + seg);
+            if(!out.empty() && out.back() != TJS_N('\n'))
+                out += TJS_N("\n");
+            out += TJS_N("[") + full + TJS_N("]\n");
+            encodeTableBody(sub.value.AsObjectNoAddRef(), full, out, depth + 1);
+        }
+    }
+
+    static tjs_error tomlEncode(tTJSVariant *result, tjs_int numparams,
+                                tTJSVariant **param, iTJSDispatch2 *) {
+        if(numparams < 1 || !param[0])
+            return TJS_E_BADPARAMCOUNT;
+        TomlString out;
+        if(param[0]->Type() == tvtObject &&
+           isDictionaryObject(param[0]->AsObjectNoAddRef())) {
+            encodeTableBody(param[0]->AsObjectNoAddRef(), TomlString(), out, 0);
+        } else {
+            out = encodeInlineValue(*param[0], 0);
+        }
+        if(result)
+            *result = ttstr(out.c_str());
+        return TJS_S_OK;
+    }
 };
 
 } // namespace
@@ -764,8 +988,12 @@ public:
 NCB_ATTACH_CLASS(ScriptsToml, Scripts) {
     RawCallback(TJS_N("tomlDecode"), &ScriptsToml::tomlDecode,
                 TJS_STATICMEMBER);
+    RawCallback(TJS_N("tomlDecodeFromString"), &ScriptsToml::tomlDecode,
+                TJS_STATICMEMBER);
     RawCallback(TJS_N("tomlDecodeFromStorage"),
                 &ScriptsToml::tomlDecodeFromStorage, TJS_STATICMEMBER);
+    RawCallback(TJS_N("tomlEncode"), &ScriptsToml::tomlEncode,
+                TJS_STATICMEMBER);
     RawCallback(TJS_N("evalTOML"), &ScriptsToml::tomlDecode,
                 TJS_STATICMEMBER);
     RawCallback(TJS_N("evalTOMLStorage"),

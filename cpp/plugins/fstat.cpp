@@ -968,6 +968,69 @@ public:
     }
 
     static void setCurrentPath(ttstr path) { changeDirectory(path); }
+
+    static tjs_error loadOctet(tTJSVariant* result,
+                               tjs_int numparams,
+                               tTJSVariant** param,
+                               iTJSDispatch2*)
+    {
+        if (numparams < 1 || !param[0])
+            return TJS_E_BADPARAMCOUNT;
+        ttstr filename(*param[0]);
+        tTJSBinaryStream* stream = TVPCreateStream(filename, TJS_BS_READ);
+        if (!stream)
+            return TJS_E_FAIL;
+        try
+        {
+            const tjs_uint64 size64 = stream->GetSize();
+            if (size64 > static_cast<tjs_uint64>(0x7FFFFFFFu))
+            {
+                delete stream;
+                TVPThrowExceptionMessage(TJS_N("loadOctet: file too large"));
+            }
+            const tjs_uint size = static_cast<tjs_uint>(size64);
+            std::vector<tjs_uint8> buf(size);
+            if (size > 0)
+                stream->ReadBuffer(buf.data(), size);
+            delete stream;
+            if (result)
+                *result = tTJSVariant(buf.empty() ? nullptr : buf.data(), size);
+            return TJS_S_OK;
+        }
+        catch (...)
+        {
+            delete stream;
+            throw;
+        }
+    }
+
+    static tjs_error saveOctet(tTJSVariant* result,
+                               tjs_int numparams,
+                               tTJSVariant** param,
+                               iTJSDispatch2*)
+    {
+        if (numparams < 2 || !param[0] || !param[1] || param[1]->Type() != tvtOctet)
+            return TJS_E_BADPARAMCOUNT;
+        ttstr filename(*param[0]);
+        tTJSVariantOctet* oct = param[1]->AsOctetNoAddRef();
+        tTJSBinaryStream* stream = TVPCreateStream(filename, TJS_BS_WRITE);
+        if (!stream)
+            return TJS_E_FAIL;
+        try
+        {
+            if (oct && oct->GetLength() > 0 && oct->GetData())
+                stream->WriteBuffer(oct->GetData(), oct->GetLength());
+            delete stream;
+            if (result)
+                *result = static_cast<tjs_int64>(oct ? oct->GetLength() : 0);
+            return TJS_S_OK;
+        }
+        catch (...)
+        {
+            delete stream;
+            throw;
+        }
+    }
 };
 
 NCB_ATTACH_CLASS(StoragesFstat, Storages)
@@ -1000,6 +1063,8 @@ NCB_ATTACH_CLASS(StoragesFstat, Storages)
     NCB_METHOD(getDisplayName);
     RawCallback("getMD5HashString", &Class::getMD5HashString, TJS_STATICMEMBER);
     RawCallback("searchPath", &Class::searchPath, TJS_STATICMEMBER);
+    RawCallback(TJS_N("loadOctet"), &Class::loadOctet, TJS_STATICMEMBER);
+    RawCallback(TJS_N("saveOctet"), &Class::saveOctet, TJS_STATICMEMBER);
     Property("currentPath", &Class::getCurrentPath, &Class::setCurrentPath);
     Method(TJS_N("getTemporaryName"), &TVPGetTemporaryName);
 };
