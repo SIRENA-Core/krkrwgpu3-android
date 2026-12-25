@@ -257,6 +257,7 @@ struct TextRenderOptions
     const tjs_wchar* begin = TJS_W("「『（‘“〔［｛〈《");
     const tjs_wchar* end = TJS_W("」』）’”〕］｝〉》");
     bool ignoreDelay = false;
+    bool ignoreRuby = false;
 
     // -------------------------------------------------------------- //
 
@@ -269,6 +270,7 @@ struct TextRenderOptions
         setprop(dict, begin);
         setprop(dict, end);
         setprop(dict, ignoreDelay);
+        setprop(dict, ignoreRuby);
 
         auto res = tTJSVariant(dict, dict);
         dict->Release();
@@ -287,6 +289,9 @@ struct TextRenderOptions
         if (textRenderGetProp(dict, TJS_N("ignore_delay"), v) ||
             textRenderGetProp(dict, TJS_N("ignoreDelay"), v))
             ignoreDelay = v.operator bool();
+        if (textRenderGetProp(dict, TJS_N("ignore_ruby"), v) ||
+            textRenderGetProp(dict, TJS_N("ignoreRuby"), v))
+            ignoreRuby = v.operator bool();
     }
 
     static TextRenderState from(tTJSVariant t)
@@ -318,6 +323,9 @@ struct CharacterInfo
     ttstr text = TJS_N("");
     // Time (in base delay units) at which this character becomes visible.
     double renderPos = 0;
+    ttstr ruby = TJS_N("");
+    int link = -1;
+    ttstr linkName = TJS_N("");
 
     // -------------------------------------------------------------- //
 
@@ -344,6 +352,18 @@ struct CharacterInfo
         {
             tTJSVariant v(renderPos);
             dict->PropSet(TJS_MEMBERENSURE, TJS_N("delay"), nullptr, &v, dict);
+        }
+        if (!ruby.IsEmpty())
+        {
+            tTJSVariant v(ruby);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("ruby"), nullptr, &v, dict);
+        }
+        if (link >= 0)
+        {
+            tTJSVariant vLink(link);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("link"), nullptr, &vLink, dict);
+            tTJSVariant vName(linkName);
+            dict->PropSet(TJS_MEMBERENSURE, TJS_N("linkName"), nullptr, &vName, dict);
         }
 
         auto res = tTJSVariant(dict, dict);
@@ -453,6 +473,14 @@ public:
     void setFontScale(double v) { m_state.fontscale = v; }
     tTJSVariant getRect();
 
+    // textrender.dll 链接/命中查询接口
+    bool contains(double x, double y) const;
+    tTJSVariant getLinkNames() const;
+    tTJSVariant getLinkRects(int linkId) const;
+    tTJSVariant getLinkCharacters(int linkId) const;
+    bool isLinkContains(int linkId, double x, double y) const;
+    int getLinkOfPosition(double x, double y) const;
+
     // property accessor
     property_accessor(vertical, bool, m_vertical);
 
@@ -558,6 +586,9 @@ private:
     std::vector<CharacterInfo> m_characters{};
     std::vector<CharacterInfo> m_buffer{};
     std::vector<int> m_keyWaitList{};
+    std::vector<ttstr> m_linkNames{};
+    int m_currentLinkId = -1;
+    ttstr m_currentLinkName{};
     int m_renderCount = 0;
     double m_renderPos = 0;
     double m_renderDelayAccum = 0;
@@ -782,17 +813,21 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                         case 'r': // Reset
                             resetFont();
                             break;
-                        case 'C': // TODO: Centre
-                            TVPConsoleLog(TJS_N("TODO centre"));
+                        case 'C': // Centre
+                            flush();
+                            m_state.align = kTextRenderAlignmentCenter;
                             break;
-                        case 'R': // TODO: Right
-                            TVPConsoleLog(TJS_N("TODO right"));
+                        case 'R': // Right
+                            flush();
+                            m_state.align = kTextRenderAlignmentRight;
                             break;
-                        case 'L': // TODO: Left
-                            TVPConsoleLog(TJS_N("TODO left"));
+                        case 'L': // Left
+                            flush();
+                            m_state.align = kTextRenderAlignmentLeft;
                             break;
                         case 'l':
                         {
+                            ttstr linkName{};
                             while (true)
                             {
                                 p += chLen;
@@ -805,6 +840,18 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                                 }
                                 if (chLen == 1 && *p == ';')
                                     break;
+                                linkName += ttstr(p, chLen);
+                            }
+                            if (linkName.IsEmpty())
+                            {
+                                m_currentLinkId = -1;
+                                m_currentLinkName.Clear();
+                            }
+                            else
+                            {
+                                m_currentLinkId = static_cast<int>(m_linkNames.size());
+                                m_linkNames.push_back(linkName);
+                                m_currentLinkName = linkName;
                             }
                             break;
                         }
@@ -974,9 +1021,8 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                     break;
                 case '[':
                 {
-                    // [ .* ]
-                    // [ .*, [0-9]+ ]
-                    ttstr ruby{};
+                    // [ruby] 或 [ruby,count]：为前序汉字附加注音
+                    ttstr rubyRaw{};
                     while (true)
                     {
                         p += chLen;
@@ -988,10 +1034,33 @@ bool TextRenderBase::render(tTJSString text, int pairMode, int baseDelay, int si
                         }
                         if (chLen == 1 && *p == ']')
                             break;
-                        break;
-                        ruby += ttstr(p, chLen);
+                        rubyRaw += ttstr(p, chLen);
                     }
-                    // TODO: implement ruby
+                    if (!m_options.ignoreRuby && !rubyRaw.IsEmpty())
+                    {
+                        std::string s = rubyRaw.AsStdString();
+                        ttstr rubyText = rubyRaw;
+                        const size_t comma = s.rfind(',');
+                        if (comma != std::string::npos)
+                        {
+                            std::string tail = s.substr(comma + 1);
+                            bool allDigits = !tail.empty();
+                            for (char c : tail)
+                            {
+                                if (c < '0' || c > '9')
+                                {
+                                    allDigits = false;
+                                    break;
+                                }
+                            }
+                            if (allDigits)
+                                rubyText = ttstr(s.substr(0, comma).c_str());
+                        }
+                        if (!m_buffer.empty())
+                            m_buffer.back().ruby = rubyText;
+                        else if (!m_characters.empty())
+                            m_characters.back().ruby = rubyText;
+                    }
                     break;
                 }
                 case '#':
@@ -1184,6 +1253,8 @@ void TextRenderBase::pushGraphicalCharacter(ttstr const& graph)
     };
 
     info.renderPos = m_renderPos;
+    info.link = m_currentLinkId;
+    info.linkName = m_currentLinkName;
     if (m_renderDelayAccum <= m_renderPos)
         m_renderDelayAccum = m_renderPos;
     m_renderPos += m_charDelayStep;
@@ -1243,6 +1314,8 @@ void TextRenderBase::pushCharacter(const tjs_char* ch)
     };
 
     info.renderPos = m_renderPos;
+    info.link = m_currentLinkId;
+    info.linkName = m_currentLinkName;
     if (m_renderDelayAccum <= m_renderPos)
         m_renderDelayAccum = m_renderPos;
     m_renderPos += m_charDelayStep;
@@ -1333,34 +1406,27 @@ void TextRenderBase::flush(bool force)
     // 右对齐
     else if (m_state.align == kTextRenderAlignmentRight)
     {
-        auto x = m_boxLeft + m_boxWidth;
-
-        for (auto& ch : m_buffer)
+        int totalWidth = 0;
+        for (size_t i = 0; i < m_buffer.size(); i++)
         {
-            auto advance_width = ch.cw;
-            auto new_x = x - advance_width;
-
-            if (new_x < m_boxLeft)
-            {
-                if (force)
-                {
-                    performLinebreak();
-                    new_x = curr_x - advance_width;
-                }
-                else
-                {
-                    flush(true);
-                    return;
-                }
-            }
-
-            ch.x = new_x;
-            ch.y = curr_y;
-
-            x = new_x - m_state.pitch;
-            m_renderLeft = std::min(m_renderLeft, x);
+            totalWidth += m_buffer[i].cw;
+            if (i + 1 < m_buffer.size())
+                totalWidth += m_state.pitch;
         }
-
+        int x = m_boxLeft + m_boxWidth - totalWidth;
+        if (x < m_boxLeft)
+            x = m_boxLeft;
+        m_renderLeft = std::min(m_renderLeft, x);
+        for (size_t i = 0; i < m_buffer.size(); i++)
+        {
+            auto& ch = m_buffer[i];
+            ch.x = x;
+            ch.y = curr_y;
+            x += ch.cw;
+            if (i + 1 < m_buffer.size())
+                x += m_state.pitch;
+        }
+        m_renderRight = std::max(m_renderRight, x);
         curr_x = x;
     }
     // 居中对齐
@@ -1455,6 +1521,9 @@ void TextRenderBase::clear()
     m_characters.clear();
     m_buffer.clear();
     m_keyWaitList.clear();
+    m_linkNames.clear();
+    m_currentLinkId = -1;
+    m_currentLinkName.Clear();
     m_renderCount = 0;
     m_renderPos = 0;
     m_renderDelayAccum = 0;
@@ -1654,6 +1723,154 @@ tTJSVariant TextRenderBase::getKeyWait()
     tTJSVariant ret(array, array);
     array->Release();
     return ret;
+}
+
+bool TextRenderBase::contains(double x, double y) const
+{
+    for (const auto& ch : m_characters)
+    {
+        const double x0 = static_cast<double>(ch.x);
+        const double y0 = static_cast<double>(ch.y);
+        const double x1 = x0 + static_cast<double>(std::max(1, ch.cw));
+        const double y1 = y0 + static_cast<double>(std::max(1, ch.size));
+        if (x >= x0 && x < x1 && y >= y0 && y < y1)
+            return true;
+    }
+    return false;
+}
+
+tTJSVariant TextRenderBase::getLinkNames() const
+{
+    auto array = TJSCreateArrayObject();
+    for (size_t i = 0; i < m_linkNames.size(); ++i)
+    {
+        tTJSVariant v(m_linkNames[i]);
+        array->PropSetByNum(TJS_MEMBERENSURE, static_cast<tjs_int>(i), &v, array);
+    }
+    tTJSVariant ret(array, array);
+    array->Release();
+    return ret;
+}
+
+tTJSVariant TextRenderBase::getLinkRects(int linkId) const
+{
+    auto array = TJSCreateArrayObject();
+    if (linkId < 0 || linkId >= static_cast<int>(m_linkNames.size()))
+    {
+        tTJSVariant ret(array, array);
+        array->Release();
+        return ret;
+    }
+
+    // 将同一行连续字符合并为链接矩形列表 %[ left, top, width, height ]
+    bool hasRect = false;
+    int rLeft = 0, rTop = 0, rRight = 0, rBottom = 0;
+    tjs_int outIdx = 0;
+    auto emitRect = [&]() {
+        if (!hasRect)
+            return;
+        auto dict = TJSCreateDictionaryObject();
+        tTJSVariant vl(rLeft), vt(rTop), vw(rRight - rLeft), vh(rBottom - rTop);
+        dict->PropSet(TJS_MEMBERENSURE, TJS_N("left"), nullptr, &vl, dict);
+        dict->PropSet(TJS_MEMBERENSURE, TJS_N("top"), nullptr, &vt, dict);
+        dict->PropSet(TJS_MEMBERENSURE, TJS_N("width"), nullptr, &vw, dict);
+        dict->PropSet(TJS_MEMBERENSURE, TJS_N("height"), nullptr, &vh, dict);
+        tTJSVariant v(dict, dict);
+        array->PropSetByNum(TJS_MEMBERENSURE, outIdx++, &v, array);
+        dict->Release();
+        hasRect = false;
+    };
+
+    for (const auto& ch : m_characters)
+    {
+        if (ch.link != linkId)
+            continue;
+        const int x0 = ch.x;
+        const int y0 = ch.y;
+        const int x1 = ch.x + std::max(1, ch.cw);
+        const int y1 = ch.y + std::max(1, ch.size);
+        if (!hasRect)
+        {
+            rLeft = x0;
+            rTop = y0;
+            rRight = x1;
+            rBottom = y1;
+            hasRect = true;
+        }
+        else if (y0 == rTop)
+        {
+            rLeft = std::min(rLeft, x0);
+            rRight = std::max(rRight, x1);
+            rBottom = std::max(rBottom, y1);
+        }
+        else
+        {
+            emitRect();
+            rLeft = x0;
+            rTop = y0;
+            rRight = x1;
+            rBottom = y1;
+            hasRect = true;
+        }
+    }
+    emitRect();
+
+    tTJSVariant ret(array, array);
+    array->Release();
+    return ret;
+}
+
+tTJSVariant TextRenderBase::getLinkCharacters(int linkId) const
+{
+    auto array = TJSCreateArrayObject();
+    tjs_int outIdx = 0;
+    if (linkId >= 0 && linkId < static_cast<int>(m_linkNames.size()))
+    {
+        for (const auto& ch : m_characters)
+        {
+            if (ch.link != linkId)
+                continue;
+            tTJSVariant item = ch.serialize();
+            array->PropSetByNum(TJS_MEMBERENSURE, outIdx++, &item, array);
+        }
+    }
+    tTJSVariant ret(array, array);
+    array->Release();
+    return ret;
+}
+
+bool TextRenderBase::isLinkContains(int linkId, double x, double y) const
+{
+    if (linkId < 0 || linkId >= static_cast<int>(m_linkNames.size()))
+        return false;
+    for (const auto& ch : m_characters)
+    {
+        if (ch.link != linkId)
+            continue;
+        const double x0 = static_cast<double>(ch.x);
+        const double y0 = static_cast<double>(ch.y);
+        const double x1 = x0 + static_cast<double>(std::max(1, ch.cw));
+        const double y1 = y0 + static_cast<double>(std::max(1, ch.size));
+        if (x >= x0 && x < x1 && y >= y0 && y < y1)
+            return true;
+    }
+    return false;
+}
+
+int TextRenderBase::getLinkOfPosition(double x, double y) const
+{
+    for (const auto& ch : m_characters)
+    {
+        if (ch.link < 0)
+            continue;
+        const double x0 = static_cast<double>(ch.x);
+        const double y0 = static_cast<double>(ch.y);
+        const double x1 = x0 + static_cast<double>(std::max(1, ch.cw));
+        const double y1 = y0 + static_cast<double>(std::max(1, ch.size));
+        if (x >= x0 && x < x1 && y >= y0 && y < y1)
+            return ch.link;
+    }
+    return -1;
 }
 
 int TextRenderBase::calcShowCount(double width)
@@ -2205,6 +2422,12 @@ NCB_REGISTER_CLASS(TextRenderBase)
     NCB_METHOD(redraw);
     NCB_METHOD(setFontScale);
     NCB_METHOD(getRect);
+    NCB_METHOD(contains);
+    NCB_METHOD(getLinkNames);
+    NCB_METHOD(getLinkRects);
+    NCB_METHOD(getLinkCharacters);
+    NCB_METHOD(isLinkContains);
+    NCB_METHOD(getLinkOfPosition);
     Property(TJS_N("keyWait"), &Class::getKeyWait, &Class::setKeyWait);
     property_delegate(renderCount);
     property_delegate(renderOver);
