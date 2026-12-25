@@ -6,3 +6,9 @@
 // per suite; this combined host test binary shares one process, so index the
 // built-in NCB modules exactly once.
 void krPluginTestAllRegistOnce();
+
+// Ensures TVPInitScriptEngine() has run (even if an earlier test created a bare
+// new tTJS() without registering Scripts/Storages/Window/Layer/WaveSoundBuffer),
+// resets the NCB loaded-module set when the script engine instance changes, and
+// indexes built-in NCB modules once.
+void krPluginTestEnsureFullEngine();

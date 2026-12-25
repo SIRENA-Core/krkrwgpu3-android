@@ -10,7 +10,13 @@ set(PLUGIN_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/layerExAlpha-dll.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-ttstr-hash-test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/motionplayer-dll.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/wgpu_presenter_test.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/wgpu_presenter_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/toml-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packinone-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/msdfrender-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/wfBasicEffect-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/k2compat-dll.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/lllj-compat-plugins-dll.cpp)
 
 add_executable(plugin_tests
     $<TARGET_OBJECTS:krkrwgpu3_macos_core>

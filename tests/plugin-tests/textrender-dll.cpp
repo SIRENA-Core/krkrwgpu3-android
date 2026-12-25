@@ -189,3 +189,92 @@ TEST_CASE("TextRender advances characters by base delay and key waits",
     REQUIRE(GetNumber(render, TJS_N("renderDelay")) == 0);
     REQUIRE(ShowCount(render, 0) == 5);
 }
+
+TEST_CASE("TextRender supports links, alignment tags, and ruby annotations",
+          "[textrender]")
+{
+    auto owner = CreateTextRender();
+    auto* render = owner.get();
+    CallMethod(render, TJS_N("setRenderSize"), {tTJSVariant(400), tTJSVariant(200)});
+
+    // Links: %l<name>;...%l;
+    RenderText(render, TJS_N("A%lchoice1;BC%l;D"), 0);
+    REQUIRE(GetNumber(render, TJS_N("renderCount")) == 4);
+
+    tTJSVariant linkNames;
+    CallMethod(render, TJS_N("getLinkNames"), {}, &linkNames);
+    REQUIRE(linkNames.Type() == tvtObject);
+    tTJSVariant nameCount, firstName;
+    REQUIRE(linkNames.AsObjectNoAddRef()->PropGet(0, TJS_N("length"), nullptr, &nameCount,
+                                                  linkNames.AsObjectNoAddRef()) == TJS_S_OK);
+    REQUIRE(nameCount.AsInteger() == 1);
+    REQUIRE(linkNames.AsObjectNoAddRef()->PropGetByNum(0, 0, &firstName,
+                                                       linkNames.AsObjectNoAddRef()) == TJS_S_OK);
+    REQUIRE(ttstr(firstName) == TJS_N("choice1"));
+
+    tTJSVariant linkRects;
+    CallMethod(render, TJS_N("getLinkRects"), {tTJSVariant(0)}, &linkRects);
+    REQUIRE(linkRects.Type() == tvtObject);
+    tTJSVariant rectCount, rect0;
+    REQUIRE(linkRects.AsObjectNoAddRef()->PropGet(0, TJS_N("length"), nullptr, &rectCount,
+                                                  linkRects.AsObjectNoAddRef()) == TJS_S_OK);
+    REQUIRE(rectCount.AsInteger() == 1);
+    REQUIRE(linkRects.AsObjectNoAddRef()->PropGetByNum(0, 0, &rect0,
+                                                       linkRects.AsObjectNoAddRef()) == TJS_S_OK);
+    const double lx = GetNumber(rect0.AsObjectNoAddRef(), TJS_N("left"));
+    const double ly = GetNumber(rect0.AsObjectNoAddRef(), TJS_N("top"));
+    const double lw = GetNumber(rect0.AsObjectNoAddRef(), TJS_N("width"));
+    const double lh = GetNumber(rect0.AsObjectNoAddRef(), TJS_N("height"));
+    REQUIRE(lw > 0);
+    REQUIRE(lh > 0);
+
+    tTJSVariant hit, linkHit, linkAt, linkChars;
+    CallMethod(render, TJS_N("contains"), {tTJSVariant(lx + 1.0), tTJSVariant(ly + 1.0)}, &hit);
+    REQUIRE(hit.operator bool());
+    CallMethod(render, TJS_N("isLinkContains"),
+               {tTJSVariant(0), tTJSVariant(lx + 1.0), tTJSVariant(ly + 1.0)}, &linkHit);
+    REQUIRE(linkHit.operator bool());
+    CallMethod(render, TJS_N("getLinkOfPosition"), {tTJSVariant(lx + 1.0), tTJSVariant(ly + 1.0)},
+               &linkAt);
+    REQUIRE(linkAt.AsInteger() == 0);
+    CallMethod(render, TJS_N("getLinkCharacters"), {tTJSVariant(0)}, &linkChars);
+    tTJSVariant linkCharCount;
+    REQUIRE(linkChars.AsObjectNoAddRef()->PropGet(0, TJS_N("length"), nullptr, &linkCharCount,
+                                                  linkChars.AsObjectNoAddRef()) == TJS_S_OK);
+    REQUIRE(linkCharCount.AsInteger() == 2);
+
+    // Ruby annotations [ruby] should attach to preceding char and not leak ']' as body text
+    RenderText(render, TJS_N("漢[かん]字"), 0);
+    REQUIRE(GetNumber(render, TJS_N("renderCount")) == 2);
+    tTJSVariant rubyChars;
+    CallMethod(render, TJS_N("getCharacters"), {tTJSVariant(0), tTJSVariant(0)}, &rubyChars);
+    tTJSVariant ch0;
+    REQUIRE(rubyChars.AsObjectNoAddRef()->PropGetByNum(0, 0, &ch0,
+                                                       rubyChars.AsObjectNoAddRef()) == TJS_S_OK);
+    tTJSVariant rubyVal;
+    REQUIRE(ch0.AsObjectNoAddRef()->PropGet(0, TJS_N("ruby"), nullptr, &rubyVal,
+                                            ch0.AsObjectNoAddRef()) == TJS_S_OK);
+    REQUIRE(ttstr(rubyVal) == TJS_N("かん"));
+
+    // Alignment tags %C / %R / %L
+    RenderText(render, TJS_N("%CAB"), 0);
+    tTJSVariant centerChars, c0;
+    CallMethod(render, TJS_N("getCharacters"), {tTJSVariant(0), tTJSVariant(0)}, &centerChars);
+    REQUIRE(centerChars.AsObjectNoAddRef()->PropGetByNum(0, 0, &c0,
+                                                         centerChars.AsObjectNoAddRef()) ==
+            TJS_S_OK);
+    const double centerX = GetNumber(c0.AsObjectNoAddRef(), TJS_N("x"));
+    REQUIRE(centerX > 100.0);
+
+    RenderText(render, TJS_N("%RAB"), 0);
+    tTJSVariant rightChars, r0, r1;
+    CallMethod(render, TJS_N("getCharacters"), {tTJSVariant(0), tTJSVariant(0)}, &rightChars);
+    REQUIRE(rightChars.AsObjectNoAddRef()->PropGetByNum(0, 0, &r0, rightChars.AsObjectNoAddRef()) ==
+            TJS_S_OK);
+    REQUIRE(rightChars.AsObjectNoAddRef()->PropGetByNum(0, 1, &r1, rightChars.AsObjectNoAddRef()) ==
+            TJS_S_OK);
+    const double rx0 = GetNumber(r0.AsObjectNoAddRef(), TJS_N("x"));
+    const double rx1 = GetNumber(r1.AsObjectNoAddRef(), TJS_N("x"));
+    REQUIRE(rx0 > centerX);
+    REQUIRE(rx1 > rx0); // left-to-right reading order preserved
+}
