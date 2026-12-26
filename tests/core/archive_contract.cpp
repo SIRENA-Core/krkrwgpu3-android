@@ -333,6 +333,55 @@ void TestAutoPathPathQualifiedGuard(const std::string& dir)
     TVPClearStorageCaches();
     TVPClearArchiveCache();
 }
+void TestPackedProjectFolderAlias(const std::string& dir)
+{
+    const std::string dataPath = dir + "/data.xp3";
+    {
+        Bytes archive = StartArchive();
+        Bytes files;
+        AppendFile(archive, files, "root.tjs", 1, {'R'});
+        AppendFile(archive, files, "scenario/DB/Output/stand_info.ks", 2, {'S'});
+        const std::uint64_t indexOffset = archive.size();
+        const Bytes index = MakeRawIndex(files, false);
+        archive.insert(archive.end(), index.begin(), index.end());
+        FinishArchiveHeader(archive, indexOffset);
+        WriteArchive(dataPath, archive);
+    }
+
+    TVPClearAllAutoPath();
+    TVPClearStorageCaches();
+    TVPClearArchiveCache();
+    const ttstr savedProjectDir = TVPProjectDir;
+    const ttstr projectRoot = TVPNormalizeStorageName(ttstr("file://." + dir + "/"));
+    TVPProjectDir = projectRoot;
+    TVPSetCurrentDirectory(projectRoot);
+    TVPAddAutoPath(ttstr("file://" + dataPath + TVPArchiveDelimiter));
+
+    // System.exePath + "/data/..." maps to data.xp3>... for packed data folders.
+    const ttstr projectQuery = ttstr(projectRoot + "data/scenario/DB/Output/stand_info.ks");
+    const ttstr placed = TVPGetPlacedPath(projectQuery);
+    CHECK(placed.AsLowerCase().AsStdString().find(
+              "data.xp3>scenario/db/output/stand_info.ks") != std::string::npos);
+    std::unique_ptr<tTJSBinaryStream> stream(TVPCreateStream(projectQuery));
+    CHECK(ReadOne(stream.get()) == "S");
+
+    const ttstr relativeAlias =
+        TVPGetPlacedPath(TJS_N("data/scenario/DB/Output/stand_info.ks"));
+    CHECK(relativeAlias.AsLowerCase().AsStdString().find(
+              "data.xp3>scenario/db/output/stand_info.ks") != std::string::npos);
+    const ttstr wrongFolder =
+        TVPGetPlacedPath(ttstr(projectRoot + "data/other/stand_info.ks"));
+    CHECK(wrongFolder.IsEmpty());
+    // Unrelated project-absolute nested entries remain rejected by the guard.
+    const ttstr absoluteNested =
+        TVPGetPlacedPath(ttstr(projectRoot + "scenario/DB/Output/stand_info.ks"));
+    CHECK(absoluteNested.IsEmpty());
+
+    TVPProjectDir = savedProjectDir;
+    TVPClearAllAutoPath();
+    TVPClearStorageCaches();
+    TVPClearArchiveCache();
+}
 } // namespace
 
 int main()
@@ -346,6 +395,7 @@ int main()
         TestEliFDigests(dir);
         TestRootAutoPathPriority(dir);
         TestAutoPathPathQualifiedGuard(dir);
+        TestPackedProjectFolderAlias(dir);
     }
     catch (const TJS::eTJS& e)
     {

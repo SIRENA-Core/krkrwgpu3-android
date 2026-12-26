@@ -27,7 +27,7 @@ adb shell 'cd /data/local/tmp/kr-core &&
 
 - `layer_contract`：只注册 `Layer` 原生类，使用假 `iTVPLayerTreeOwner` 创建主层/按钮层。覆盖 down-owner 手势抑制（按下后页面切换/按钮显现、原层失效均不跨层触发 release/click）、释放捕获后自身 click 仍完成、后续完整手势可继续交互；同时检查 `TVPBuildLayerAccessibilityJson` 的层级、字段、JSON 转义、空树和 C 入口截断语义。
 - `debug_contract`：创建独立 `tTJS`，验证 `TJS::TJSSetHostDebugLineHook` 只报告实际变化行、函数体内深度递增、源名/上下文有效，以及 `TJSClearHostDebugLineHook` 后不再回调。
-- `archive_contract`：在 `/data/local/tmp/archive_contract_<pid>/` 生成合成 XP3，覆盖顶层 `hnfn` 名称映射（同 hash 多文件）、`eliF` 路径摘要映射（大小写/Unicode/跨续索引块/别名/规范化关闭），以及 patch 归档嵌套 `tools/startup.tjs` 不能遮蔽 data 归档根 `startup.tjs`、同时保留 patch 根条目优先级。
+- `archive_contract`：在 `/data/local/tmp/archive_contract_<pid>/` 生成合成 XP3，覆盖顶层 `hnfn` 名称映射（同 hash 多文件）、`eliF` 路径摘要映射（大小写/Unicode/跨续索引块/别名/规范化关闭），以及 patch 归档嵌套 `tools/startup.tjs` 不能遮蔽 data 归档根 `startup.tjs`、同时保留 patch 根条目优先级，并验证项目 `data/...` 路径映射到同级 `data.xp3>...` 虚拟目录且不影响路径限定守卫。
 - `startup_contract`：每个用例在独立子进程运行，覆盖 `patch.tjs` 将 `Scripts.execStorage` 或 `Layer` 原生方法覆盖为空函数后的恢复、合法 wrapper/脚本覆盖保留、缺全局错误时延迟到框架加载后重放一次并恢复 loader。临时目录位于 `/data/local/tmp/startup_contract_<pid>/`，运行结束删除。
 
 ## 诊断接口

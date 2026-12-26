@@ -814,6 +814,10 @@ tTJSHashTable<ttstr, ttstr, tTJSHashFunc<ttstr>, TVP_AUTO_PATH_HASH_SIZE> TVPAut
 // system/Initialize.tjs resolve even when another archive has a top-level
 // initialize.tjs sharing the basename.
 static std::unordered_map<std::string, ttstr> TVPAutoPathFullTable;
+// Archive root auto paths also expose a virtual folder named after the archive
+// stem (for example project/data/... -> data.xp3>...). Scripts commonly probe
+// System.exePath + "/data/..." for files packed into the sibling data.xp3.
+static std::unordered_map<std::string, ttstr> TVPAutoPathArchiveFolderTable;
 static bool AutoPathTableInit = false;
 //---------------------------------------------------------------------------
 static void TVPClearAutoPathCache()
@@ -821,6 +825,7 @@ static void TVPClearAutoPathCache()
     TVPAutoPathCache.Clear();
     TVPAutoPathTable.Clear();
     TVPAutoPathFullTable.clear();
+    TVPAutoPathArchiveFolderTable.clear();
     AutoPathTableInit = false;
 }
 //---------------------------------------------------------------------------
@@ -928,6 +933,28 @@ static bool TVPExtractAutoPathRelativeQuery(const ttstr& rawName, std::string& k
     return !key.empty();
 }
 
+static bool TVPExtractAutoPathProjectQuery(const ttstr& normalized, std::string& key)
+{
+    key.clear();
+    if (TVPProjectDir.IsEmpty())
+        return false;
+    ttstr projectRoot = TVPNormalizeStorageName(TVPProjectDir);
+    if (projectRoot.IsEmpty())
+        return false;
+    const tjs_char last = projectRoot.GetLastChar();
+    if (last != TJS_N('/') && last != TJS_N('\\'))
+        projectRoot += TJS_N('/');
+    if (normalized.GetLen() <= projectRoot.GetLen() || !normalized.StartsWith(projectRoot))
+        return false;
+    const ttstr relative = normalized.SubString(
+        static_cast<unsigned int>(projectRoot.GetLen()),
+        static_cast<unsigned int>(normalized.GetLen() - projectRoot.GetLen()));
+    if (relative.IsEmpty() || TJS_strchr(relative.c_str(), TVPArchiveDelimiter) != nullptr)
+        return false;
+    key = TVPAutoPathNormalizeKey(relative);
+    return !key.empty();
+}
+
 //---------------------------------------------------------------------------
 static tjs_uint TVPRebuildAutoPathTable()
 {
@@ -970,6 +997,13 @@ static tjs_uint TVPRebuildAutoPathTable()
                 if (!in_arc_name.IsEmpty() && in_arc_name.GetLastChar() != TJS_N('/'))
                     in_arc_name += TJS_N('/');
                 tjs_int in_arc_name_len = in_arc_name.GetLen();
+                ttstr archiveFolder;
+                if (in_arc_name.IsEmpty())
+                {
+                    const ttstr archiveName = TVPExtractStorageName(arcname);
+                    if (!archiveName.IsEmpty())
+                        archiveFolder = TVPChopStorageExt(archiveName);
+                }
 
                 tTVPArchive* arc;
                 arc = TVPArchiveCache.Get(arcname);
@@ -1020,6 +1054,18 @@ static tjs_uint TVPRebuildAutoPathTable()
                                     {
                                         TVPAutoPathFullTable.emplace(
                                             fullKey, arcname + TVPArchiveDelimiter + name);
+                                    }
+                                    if (!archiveFolder.IsEmpty())
+                                    {
+                                        const std::string folderKey = TVPAutoPathNormalizeKey(
+                                            archiveFolder + TJS_N("/") + relative_name);
+                                        if (!folderKey.empty() &&
+                                            TVPAutoPathArchiveFolderTable.find(folderKey) ==
+                                                TVPAutoPathArchiveFolderTable.end())
+                                        {
+                                            TVPAutoPathArchiveFolderTable.emplace(
+                                                folderKey, arcname + TVPArchiveDelimiter + name);
+                                        }
                                     }
                                     count++;
                                 }
@@ -1290,6 +1336,26 @@ ttstr TVPGetPlacedPath(const ttstr& name)
         {
             TVPAutoPathCache.Add(name, full->second);
             return full->second;
+        }
+        const auto folder = TVPAutoPathArchiveFolderTable.find(relativeKey);
+        if (folder != TVPAutoPathArchiveFolderTable.end())
+        {
+            TVPAutoPathCache.Add(name, folder->second);
+            return folder->second;
+        }
+    }
+
+    // Project-absolute paths may address packed sibling folders such as
+    // System.exePath + "/data/scenario/...". Resolve only the archive-stem
+    // virtual folder here so unrelated nested archive entries stay guarded.
+    if (std::string projectKey; TVPExtractAutoPathProjectQuery(normalized, projectKey))
+    {
+        TVPRebuildAutoPathTable();
+        const auto folder = TVPAutoPathArchiveFolderTable.find(projectKey);
+        if (folder != TVPAutoPathArchiveFolderTable.end())
+        {
+            TVPAutoPathCache.Add(name, folder->second);
+            return folder->second;
         }
     }
 
