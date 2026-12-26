@@ -276,6 +276,9 @@ namespace {
     public:
         tTJSNI_PrivateMotionGLLayer_guess() {
             Type = ltAlpha;
+            // 私有渲染层仅承载画面，不参与命中。
+            // hitMask 的 alpha 上限为 255，阈值 256 即屏蔽（同 SeparateLayerAdaptor）。
+            SetHitThreshold(256);
         }
 
         ~tTJSNI_PrivateMotionGLLayer_guess() override {
