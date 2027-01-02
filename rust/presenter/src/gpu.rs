@@ -13,7 +13,7 @@ const MAX_BIND_CACHE: usize = 1024;
 pub(crate) const MAX_VERTICES: u32 = 1 << 16;
 pub(crate) const MAX_INDICES: u32 = 1 << 18;
 const MAX_MESH_PIPELINE_CACHE: usize = 2048;
-const MAX_FRAME_VERTICES: usize = 1 << 22;
+const MAX_FRAME_VERTEX_FLOATS: usize = 1 << 22;
 const MAX_FRAME_INDICES: usize = 1 << 23;
 const MAX_RESOURCES: usize = 8192;
 const MAX_DIM: u32 = 8192;
@@ -414,6 +414,7 @@ struct DrawCmd {
     stencil_ref: u32,
     stencil_write_mask: u8,
     alpha_threshold: f32,
+    nearest: bool,
     vertex_offset: u32,
     index_offset: u32,
     index_count: u32,
@@ -425,7 +426,7 @@ struct FrameState {
     cmds: Vec<FrameCmd>,
     draws: Vec<DrawCmd>,
     layer_ops: Vec<LayerOpCmd>,
-    vertices: Vec<f32>,
+    vertices: Vec<[f32; 8]>,
     indices: Vec<u16>,
     referenced: HashSet<u64>,
     copy_ops: usize,
@@ -447,7 +448,8 @@ pub struct MeshDraw<'a> {
     /// bit0: mask_inverted, bit1: uniform_color_enable.
     /// Motion extension bits (0 = disabled): bits 2..3 stencil mode, bits 4..11
     /// stencil reference, bits 12..19 stencil write mask, bits 20..27 alpha test
-    /// threshold, bit 28 stencil-clear command. See rust/presenter/krwg.h.
+    /// threshold, bit 28 stencil-clear command. Bits 29..30 select UV bounds
+    /// (0 disabled, 1 whole mesh, 2 per quad), bit 31 selects nearest sampling.
     pub flags: u32,
     pub blend: u32,
     pub opacity: f32,
@@ -814,9 +816,9 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(VertexBufferLayout {
-                    array_stride: 16,
+                    array_stride: 32,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2],
+                    attributes: &vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x4],
                 })],
             },
             primitive: PrimitiveState {
@@ -1396,7 +1398,8 @@ impl Renderer {
     }
 
     pub fn draw_mesh(&mut self, draw: &MeshDraw<'_>) -> bool {
-        if draw.flags & 0xE000_0000 != 0
+        let uv_mode = (draw.flags >> 29) & 3;
+        if uv_mode > 2
             || !draw.opacity.is_finite()
             || !draw.modulation.iter().all(|v| v.is_finite())
             || !draw.uniform_color.iter().all(|v| v.is_finite())
@@ -1460,6 +1463,11 @@ impl Renderer {
         {
             return false;
         }
+        let group_size = match uv_mode {
+            0 | 1 => vertex_count,
+            2 if vertex_count % 4 == 0 => 4,
+            _ => return false,
+        };
         let layer_code = match blend {
             MeshBlend::Layer => draw.blend,
             MeshBlend::MotionPsAdd => 200,
@@ -1480,7 +1488,7 @@ impl Renderer {
             && target_dims.is_some_and(|(w, h)| self.mesh_snapshot_overflow(w, h));
         if self.frame.draws.len() >= MAX_DRAWS
             || self.frame.cmds.len() >= MAX_COMMANDS
-            || self.frame.vertices.len() + draw.vertices.len() > MAX_FRAME_VERTICES
+            || (self.frame.vertices.len() + vertex_count) * 8 > MAX_FRAME_VERTEX_FLOATS
             || self.frame.indices.len() + draw.indices.len() > MAX_FRAME_INDICES
             || (needs_snap && self.frame.copy_ops >= MAX_BATCH_COPIES)
             || snapshot_overflow
@@ -1495,9 +1503,9 @@ impl Renderer {
         if !target.target || draw.texture == draw.target {
             return false;
         }
-        if !self.resources.contains_key(&draw.texture) {
+        let Some(source) = self.resources.get(&draw.texture) else {
             return false;
-        }
+        };
         if draw.mask != 0 && (draw.mask == draw.target || !self.resources.contains_key(&draw.mask))
         {
             return false;
@@ -1518,9 +1526,29 @@ impl Renderer {
         {
             return false;
         }
-        let vertex_offset = (self.frame.vertices.len() / 4) as u32;
+        let vertex_offset = self.frame.vertices.len() as u32;
         let index_offset = self.frame.indices.len() as u32;
-        self.frame.vertices.extend_from_slice(draw.vertices);
+        self.frame.vertices.reserve(vertex_count);
+        for group in draw.vertices.chunks_exact(group_size * 4) {
+            let mut bounds = [0.0, 0.0, 1.0, 1.0];
+            if uv_mode != 0 {
+                for (axis, size) in [source.width, source.height].into_iter().enumerate() {
+                    let mut lo = f32::INFINITY;
+                    let mut hi = f32::NEG_INFINITY;
+                    for vertex in group.chunks_exact(4) {
+                        lo = lo.min(vertex[2 + axis]);
+                        hi = hi.max(vertex[2 + axis]);
+                    }
+                    let inset = (0.5 / size as f32).min((hi - lo) * 0.5);
+                    bounds[axis] = lo + inset;
+                    bounds[axis + 2] = (hi - inset).max(bounds[axis]);
+                }
+            }
+            let [u0, v0, u1, v1] = bounds;
+            self.frame.vertices.extend(group.chunks_exact(4).map(|v| {
+                [v[0], v[1], v[2], v[3], u0, v0, u1, v1]
+            }));
+        }
         self.frame.indices.extend_from_slice(draw.indices);
         let slot = self.frame.draws.len();
         self.frame.referenced.insert(draw.target);
@@ -1548,6 +1576,7 @@ impl Renderer {
             stencil_ref,
             stencil_write_mask,
             alpha_threshold: alpha_test as f32 / 255.0,
+            nearest: draw.flags & (1 << 31) != 0,
             vertex_offset,
             index_offset,
             index_count: draw.indices.len() as u32,
@@ -1863,6 +1892,9 @@ impl Renderer {
         if draw.blend.force_opaque() {
             flags |= 32;
         }
+        if draw.nearest {
+            flags |= 64;
+        }
         out[0..4].copy_from_slice(&draw.target_w.to_le_bytes());
         out[4..8].copy_from_slice(&draw.target_h.to_le_bytes());
         out[8..12].copy_from_slice(&draw.opacity.to_le_bytes());
@@ -1890,7 +1922,7 @@ impl Renderer {
         let mut index_buf = None;
         let mut bind_groups = Vec::new();
         if !frame.draws.is_empty() {
-            let vb = self.vertex_buffer((frame.vertices.len() * 4) as u64);
+            let vb = self.vertex_buffer(std::mem::size_of_val(frame.vertices.as_slice()) as u64);
             let ib = self.index_buffer((frame.indices.len().div_ceil(2) * 4) as u64);
             let ub = self.uniform_buffer((frame.draws.len() as u64) * UNIFORM_STRIDE);
             self.queue
@@ -2880,5 +2912,151 @@ impl Renderer {
         self.release_retired();
         self.trim_large_snapshots();
         result
+    }
+}
+
+#[cfg(test)]
+mod frame_budget_tests {
+    use super::*;
+
+    const QUAD_VERTS: [f32; 16] = [
+        -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+    ];
+    const QUAD_INDICES: [u16; 6] = [0, 2, 1, 1, 2, 3];
+
+    fn test_renderer() -> Option<(Device, Queue, Renderer)> {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::METAL | Backends::VULKAN,
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).ok()?;
+        let renderer = Renderer::new(&device, &queue);
+        Some((device, queue, renderer))
+    }
+
+    fn draw<'a>(
+        target: u64,
+        texture: u64,
+        vertices: &'a [f32],
+        indices: &'a [u16],
+    ) -> MeshDraw<'a> {
+        MeshDraw {
+            target,
+            texture,
+            mask: 0,
+            flags: 0,
+            blend: 30,
+            opacity: 0.25,
+            modulation: [1.0; 4],
+            uniform_color: [0.0; 4],
+            vertices,
+            indices,
+            scissor: None,
+        }
+    }
+
+    fn assert_overlays(pixels: &[u8], draws: usize) {
+        let expected = ((1.0 - 0.75f64.powi(draws as i32)) * 255.0).round() as i32;
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            for ch in 0..4 {
+                let got = i32::from(pixel[ch]);
+                assert!(
+                    (got - expected).abs() <= 3,
+                    "pixel {i} channel {ch}: got {got} expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_frame_budget_exact_boundaries_accumulation_and_reset() {
+        let Some((_device, _queue, mut r)) = test_renderer() else {
+            return;
+        };
+        let tex = r.create_texture(1, 1);
+        assert!(r.upload_texture(tex, 0, 0, 1, 1, 4, &[255; 4]));
+        let dst = r.create_target(4, 4);
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+
+        let max_per_draw = MAX_VERTICES as usize;
+        let budget_vertices = MAX_FRAME_VERTEX_FLOATS / 8;
+        assert_eq!(budget_vertices, 8 * max_per_draw);
+
+        let mut max_vertices = vec![0.0f32; max_per_draw * 4];
+        max_vertices[..QUAD_VERTS.len()].copy_from_slice(&QUAD_VERTS);
+        let near_vertices = &max_vertices[..(max_per_draw - 1) * 4];
+        let small_vertices = &max_vertices[..QUAD_VERTS.len()];
+
+        // Near threshold: one vertex below the frame budget must stay in the
+        // current frame (no flush, no partial submission).
+        for _ in 0..7 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert!(r.draw_mesh(&draw(dst, tex, near_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), budget_vertices - 1);
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.cmds.len(), 8);
+        assert!(r.vertex_buf.is_none());
+
+        // Exceeding by one draw flushes the exact pending batch, then queues the
+        // new draw in a fresh frame. All nine overlays must execute exactly once.
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), 4);
+        assert_eq!(r.frame.draws.len(), 1);
+        assert_eq!(r.frame.cmds.len(), 1);
+        assert!(r.vertex_buf.is_some());
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 9);
+
+        // Exact threshold: eight maximum-size draws fill the budget exactly and
+        // must not flush until the next draw arrives.
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+        for _ in 0..8 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert_eq!(r.frame.vertices.len(), budget_vertices);
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.cmds.len(), 8);
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.vertices.len(), 4);
+        assert_eq!(r.frame.draws.len(), 1);
+        assert_eq!(r.frame.cmds.len(), 1);
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 9);
+
+        // Reset: after the frame is retired, eight more maximum draws fit in a
+        // fresh budget. Discarding that frame must also reset its accounting.
+        assert!(r.clear_target(dst, 0));
+        assert!(r.flush_and_poll().is_ok());
+        for _ in 0..8 {
+            assert!(r.draw_mesh(&draw(dst, tex, &max_vertices, &QUAD_INDICES)));
+        }
+        assert_eq!(r.frame.draws.len(), 8);
+        assert_eq!(r.frame.vertices.len(), budget_vertices);
+        r.discard_frame();
+        assert_eq!(r.frame.draws.len(), 0);
+        assert_eq!(r.frame.vertices.len(), 0);
+
+        assert!(r.draw_mesh(&draw(dst, tex, small_vertices, &QUAD_INDICES)));
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 1);
+
+        // A rejected oversized draw must return false without mutating the
+        // pending frame or causing duplicate/missing work.
+        let oversized_vertices = vec![0.0f32; (MAX_VERTICES as usize + 1) * 4];
+        assert!(!r.draw_mesh(&draw(dst, tex, &oversized_vertices, &QUAD_INDICES)));
+        assert_eq!(r.frame.draws.len(), 0);
+        assert_eq!(r.frame.vertices.len(), 0);
+        assert!(r.flush_and_poll().is_ok());
+        let mut pixels = [0u8; 64];
+        assert!(r.read_target_top_down(dst, &mut pixels, 16));
+        assert_overlays(&pixels, 1);
     }
 }

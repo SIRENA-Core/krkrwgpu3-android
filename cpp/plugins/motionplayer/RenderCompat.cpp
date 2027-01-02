@@ -726,7 +726,9 @@ void CompatRenderManager::OperateTriangles(iTVPRenderMethod* method,
                                            iTVPTexture2D* reftar,
                                            const tTVPRect& rcclip,
                                            const tTVPPointD* pttar,
-                                           const tRenderTexQuadArray& textures) {
+                                           const tRenderTexQuadArray& textures,
+                                           bool affineBlt) {
+    (void)affineBlt;
     (void)reftar;
     auto* backend = krkrwgpu3::TVPGetRenderBackend();
     if (!backend || !target || nTriangles <= 0 || !pttar || textures.size() == 0 ||

@@ -126,7 +126,8 @@ public:
                           iTVPTexture2D* reftar,
                           const tTVPRect& rcclip,
                           const tTVPPointD* pttar,
-                          const tRenderTexQuadArray& textures) override;
+                          const tRenderTexQuadArray& textures,
+                          bool affineBlt) override;
     void OperatePerspective(iTVPRenderMethod* method,
                             int nQuads,
                             iTVPTexture2D* target,

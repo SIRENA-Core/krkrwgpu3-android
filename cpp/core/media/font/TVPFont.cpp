@@ -1,5 +1,10 @@
 #include "tjsCommHead.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <sys/stat.h>
 #include <ft2build.h>
 #include FT_TRUETYPE_IDS_H
 #include FT_SFNT_NAMES_H
@@ -147,6 +152,66 @@ void TVPGetAllFontList(std::vector<ttstr>& list)
     }
 }
 
+static ttstr TVPSecondaryFontName;
+
+const ttstr& TVPGetSecondaryFontName()
+{
+    return TVPSecondaryFontName;
+}
+
+static bool TVPLoadUserFont(const std::string& path)
+{
+    constexpr std::streamoff maxBytes = 64 * 1024 * 1024;
+    if (path.size() < 5 || path.front() != '/' ||
+        (path.substr(path.size() - 4) != ".ttf" && path.substr(path.size() - 4) != ".otf"))
+        return false;
+
+    struct stat status{};
+    if (stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode))
+        return false;
+
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = input.tellg();
+    if (size < 12 || size > maxBytes)
+        return false;
+
+    std::vector<FT_Byte> bytes(size);
+    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
+        return false;
+    const auto* data = bytes.data();
+    if (std::memcmp(data, "OTTO", 4) && std::memcmp(data, "\0\1\0\0", 4))
+        return false;
+
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(TVPGetFontLibrary(), data, size, 0, &face))
+        return false;
+    const bool valid = face->num_faces == 1 && FT_IS_SCALABLE(face) && face->units_per_EM &&
+                       face->family_name && !FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    FT_Done_Face(face);
+    if (!valid)
+        return false;
+
+    // Borrowed streams must outlive any registry replacement by System.addFont.
+    static const auto userData = std::move(bytes);
+    TVPFontNamePathInfo user{};
+    user.Getter = [](TVPFontNamePathInfo*) -> tTJSBinaryStream*
+    { return new tTVPMemoryStream(userData.data(), static_cast<tjs_uint>(userData.size())); };
+    TVPFontNames.Add(TJS_N("TVP User Fallback"), user);
+
+    static const std::unique_ptr<tTVPMemoryStream> bundled(GetResourceStream("DroidSansFallback.ttf"));
+    if (!bundled || !bundled->GetSize())
+    {
+        TVPAddImportantLog(TJS_N("Bundled fallback font unavailable"));
+        return true;
+    }
+    TVPFontNamePathInfo secondary{};
+    secondary.Getter = [](TVPFontNamePathInfo*) -> tTJSBinaryStream*
+    { return new tTVPMemoryStream(bundled->GetInternalBuffer(), bundled->GetSize()); };
+    TVPSecondaryFontName = TJS_N("TVP Bundled Fallback");
+    TVPFontNames.Add(TVPSecondaryFontName, secondary);
+    return true;
+}
+
 void TVPInitFontNames()
 {
     static bool TVPFontNamesInit = false;
@@ -156,10 +221,6 @@ void TVPInitFontNames()
     TVPFontNamesInit = true;
     do
     {
-        ttstr userFont = "";
-        if (!userFont.IsEmpty() && TVPEnumFontsProc(userFont))
-            break;
-
         if (TVPEnumFontsProc(TVPProjectDir + "default.ttf"))
             break;
         if (TVPEnumFontsProc(TVPProjectDir + "default.ttc"))
@@ -168,6 +229,13 @@ void TVPInitFontNames()
             break;
         if (TVPEnumFontsProc(TVPProjectDir + "default.otc"))
             break;
+
+        if (!TVPSettings.default_font.empty())
+        {
+            if (TVPLoadUserFont(TVPSettings.default_font))
+                break;
+            TVPAddImportantLog(TJS_N("Invalid or unavailable default font, using bundled font"));
+        }
 
         auto stream = GetResourceStream("DroidSansFallback.ttf");
         if (stream != nullptr)
@@ -182,7 +250,11 @@ void TVPInitFontNames()
     if (TVPFontNames.GetCount() > 0)
     {
         // set default fontface name
-        TVPDefaultFontName = TVPFontNames.GetLast().GetKey();
+        const ttstr userFallback(TJS_N("TVP User Fallback"));
+        if (!TVPSettings.default_font.empty() && TVPFontNames.Find(userFallback))
+            TVPDefaultFontName = userFallback;
+        else
+            TVPDefaultFontName = TVPFontNames.GetLast().GetKey();
     }
 
     // check exePath + "/fonts/*.ttf"

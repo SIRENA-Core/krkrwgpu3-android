@@ -25,7 +25,11 @@ struct TVPGlobalSettings
     bool ogl_accurate_render;
     std::string default_font;
     bool force_default_font;
+    double font_scale = 1.0;
     std::string renderer;
     int software_draw_thread;
 };
 extern TVPGlobalSettings TVPSettings;
+
+// Convert a logical, possibly negative font height to FreeType pixels once.
+int TVPFontPixelHeight(int height);

@@ -1,5 +1,7 @@
 #include "tjsCommHead.h"
 #include "RenderManager.h"
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "TVPMsg.h"
@@ -195,18 +197,18 @@ inline uint32_t SampleBilinear(const uint8_t* src, int srcW, int srcH, int srcPi
     int ix = (int)sx;
     int iy = (int)sy;
     if (ix < 0) ix = 0;
-    if (ix >= srcW - 1) ix = srcW - 2;
+    if (ix >= srcW - 1) ix = std::max(0, srcW - 2);
     if (iy < 0) iy = 0;
-    if (iy >= srcH - 1) iy = srcH - 2;
+    if (iy >= srcH - 1) iy = std::max(0, srcH - 2);
     float fx = sx - ix;
     float fy = sy - iy;
     float ifx = 1.0f - fx;
     float ify = 1.0f - fy;
 
     const uint8_t* p00 = src + iy * srcPitch + ix * 4;
-    const uint8_t* p10 = p00 + 4;
-    const uint8_t* p01 = p00 + srcPitch;
-    const uint8_t* p11 = p01 + 4;
+    const uint8_t* p10 = p00 + (srcW > 1 ? 4 : 0);
+    const uint8_t* p01 = p00 + (srcH > 1 ? srcPitch : 0);
+    const uint8_t* p11 = p01 + (srcW > 1 ? 4 : 0);
 
     uint8_t r = (uint8_t)(ifx * ify * p00[0] + fx * ify * p10[0] + ifx * fy * p01[0] + fx * fy * p11[0] + 0.5f);
     uint8_t g = (uint8_t)(ifx * ify * p00[1] + fx * ify * p10[1] + ifx * fy * p01[1] + fx * fy * p11[1] + 0.5f);
@@ -428,6 +430,34 @@ inline bool GetPerspectiveTransform(
     return true;
 }
 
+inline uint32_t SampleWarp(const uint8_t* src, int w, int h, int pitch,
+                           float x, float y, int mode, bool rectEdges,
+                           bool* covered = nullptr)
+{
+    if (rectEdges)
+    {
+        // Test coverage in edge coordinates, then sample in texel-center coordinates.
+        if (!(x >= 0 && x < w && y >= 0 && y < h))
+        {
+            if (covered)
+                *covered = false;
+            return 0;
+        }
+        x = std::clamp(x - 0.5f, 0.0f, float(w - 1));
+        y = std::clamp(y - 0.5f, 0.0f, float(h - 1));
+    }
+    else if (x < 0.5f || x >= w - 0.5f || y < 0.5f || y >= h - 0.5f)
+    {
+        if (covered)
+            *covered = false;
+        return 0;
+    }
+    if (covered)
+        *covered = true;
+    return mode == 0 ? SampleNearest(src, w, h, pitch, x, y)
+                     : SampleBilinear(src, w, h, pitch, x, y);
+}
+
 // ======================================================================
 // Warp image using affine transform (inverse mapping)
 // mat6 = [a,b,c,d,e,f] transforms src->dst: dst_x = a*src_x + b*src_y + c
@@ -437,7 +467,7 @@ inline void WarpAffineRGBA(
     const uint8_t* src, int srcW, int srcH, int srcPitch,
     uint8_t* dst, int dstW, int dstH, int dstPitch,
     const double* mat6, // [a,b,c,d,e,f] forward transform: dst = A * src + b
-    int mode)
+    int mode, bool rectEdges, uint8_t* coverage = nullptr)
 {
     // Invert the affine matrix: compute inverse of [[a,b],[d,e]] and adjust translation
     double a = mat6[0], b = mat6[1], c = mat6[2];
@@ -447,6 +477,8 @@ inline void WarpAffineRGBA(
     if (fabs(det) < 1e-15)
     {
         memset(dst, 0, dstPitch * dstH);
+        if (coverage)
+            memset(coverage, 0, static_cast<size_t>(dstW) * dstH);
         return;
     }
     double invDet = 1.0 / det;
@@ -459,25 +491,18 @@ inline void WarpAffineRGBA(
     for (int y = 0; y < dstH; ++y)
     {
         uint8_t* dline = dst + y * dstPitch;
+        uint8_t* cline = coverage ? coverage + static_cast<size_t>(y) * dstW : nullptr;
         for (int x = 0; x < dstW; ++x)
         {
             double cx = x + 0.5;
             double cy = y + 0.5;
             float sx = (float)(invA * cx + invB * cy + invC);
             float sy = (float)(invD * cx + invE * cy + invF);
-            if (sx < 0.5f || sx >= srcW - 0.5f || sy < 0.5f || sy >= srcH - 0.5f)
-            {
-                *(uint32_t*)dline = 0;
-                dline += 4;
-                continue;
-            }
-
-            uint32_t pixel;
-            if (mode == 0)
-                pixel = SampleNearest(src, srcW, srcH, srcPitch, sx, sy);
-            else
-                pixel = SampleBilinear(src, srcW, srcH, srcPitch, sx, sy);
-            *(uint32_t*)dline = pixel;
+            bool covered = false;
+            *(uint32_t*)dline =
+                SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges, &covered);
+            if (cline)
+                cline[x] = covered ? 1 : 0;
             dline += 4;
         }
     }
@@ -494,7 +519,7 @@ inline void WarpPerspectiveRGBA(
     const uint8_t* src, int srcW, int srcH, int srcPitch,
     uint8_t* dst, int dstW, int dstH, int dstPitch,
     const double* mat8, // [a,b,c,d,e,f,g,h]
-    int mode)
+    int mode, bool rectEdges = false, uint8_t* coverage = nullptr)
 {
     // For perspective transform, we iterate over destination pixels
     // and compute source coordinates using the inverse transform.
@@ -511,6 +536,8 @@ inline void WarpPerspectiveRGBA(
     if (fabs(det) < 1e-15)
     {
         memset(dst, 0, dstPitch * dstH);
+        if (coverage)
+            memset(coverage, 0, static_cast<size_t>(dstW) * dstH);
         return;
     }
     double invDet = 1.0 / det;
@@ -529,6 +556,7 @@ inline void WarpPerspectiveRGBA(
     for (int y = 0; y < dstH; ++y)
     {
         uint8_t* dline = dst + y * dstPitch;
+        uint8_t* cline = coverage ? coverage + static_cast<size_t>(y) * dstW : nullptr;
         for (int x = 0; x < dstW; ++x)
         {
             // Apply inverse perspective transform
@@ -538,24 +566,18 @@ inline void WarpPerspectiveRGBA(
             if (fabs(denom) < 1e-12)
             {
                 *(uint32_t*)dline = 0;
+                if (cline)
+                    cline[x] = 0;
                 dline += 4;
                 continue;
             }
             float sx = (float)((invA * cx + invB * cy + invC) / denom);
             float sy = (float)((invD * cx + invE * cy + invF) / denom);
-            if (sx < 0.5f || sx >= srcW - 0.5f || sy < 0.5f || sy >= srcH - 0.5f)
-            {
-                *(uint32_t*)dline = 0;
-                dline += 4;
-                continue;
-            }
-
-            uint32_t pixel;
-            if (mode == 0)
-                pixel = SampleNearest(src, srcW, srcH, srcPitch, sx, sy);
-            else
-                pixel = SampleBilinear(src, srcW, srcH, srcPitch, sx, sy);
-            *(uint32_t*)dline = pixel;
+            bool covered = false;
+            *(uint32_t*)dline =
+                SampleWarp(src, srcW, srcH, srcPitch, sx, sy, mode, rectEdges, &covered);
+            if (cline)
+                cline[x] = covered ? 1 : 0;
             dline += 4;
         }
     }
@@ -2846,6 +2868,37 @@ private:
         return tempTexture;
     }
 
+    // Only touch covered spans so warp fallback leaves clear=false background intact.
+    static void RenderWarpCoverage(tTVPRenderMethod_Software* method,
+                                   iTVPTexture2D* target,
+                                   const tTVPRect& rcclip,
+                                   iTVPTexture2D* source,
+                                   const uint8_t* coverage,
+                                   int width,
+                                   int height)
+    {
+        for (int y = 0; y < height; ++y)
+        {
+            const uint8_t* row = coverage + static_cast<size_t>(y) * width;
+            int x = 0;
+            while (x < width)
+            {
+                while (x < width && !row[x])
+                    ++x;
+                const int begin = x;
+                while (x < width && row[x])
+                    ++x;
+                if (begin >= x)
+                    continue;
+                const tTVPRect srcRect(begin, y, x, y + 1);
+                const tTVPRect dstRect(rcclip.left + begin, rcclip.top + y,
+                                       rcclip.left + x, rcclip.top + y + 1);
+                method->DoRender(target, dstRect, target, dstRect, source, srcRect, nullptr,
+                                 srcRect);
+            }
+        }
+    }
+
     tjs_int32 _drawCount;
 
 public:
@@ -3687,7 +3740,8 @@ public:
                                   iTVPTexture2D* reftar,
                                   const tTVPRect& rcclip,
                                   const tTVPPointD* pttar,
-                                  const tRenderTexQuadArray& textures) override
+                                  const tRenderTexQuadArray& textures,
+                                  bool affineBlt) override
     {
         ++_drawCount;
         assert(textures.size() == 1);
@@ -3709,10 +3763,21 @@ public:
             isDoubleEqual(dstpt[0].y, dstpt[1].y) && isDoubleEqual(dstpt[1].x, dstpt[5].x) &&
             isDoubleEqual(dstpt[0].x, dstpt[2].x) && isDoubleEqual(dstpt[2].y, dstpt[5].y);
 
-        while (isSrcRect && isDstRect)
+        while (affineBlt && isSrcRect && isDstRect)
         {
-            tTVPRect dstrect(dstpt[0].x, dstpt[0].y, dstpt[5].x, dstpt[5].y);
-            tTVPRect refrect(srcpt[0].x, srcpt[0].y, srcpt[5].x, srcpt[5].y);
+            const auto isNearInt = [](double v) { return std::abs(v - std::round(v)) < 1e-4; };
+            const double d0x = dstpt[0].x + 0.5;
+            const double d0y = dstpt[0].y + 0.5;
+            const double d5x = dstpt[5].x + 0.5;
+            const double d5y = dstpt[5].y + 0.5;
+            if (!isNearInt(d0x) || !isNearInt(d0y) || !isNearInt(d5x) || !isNearInt(d5y) ||
+                !isNearInt(srcpt[0].x) || !isNearInt(srcpt[0].y) ||
+                !isNearInt(srcpt[5].x) || !isNearInt(srcpt[5].y))
+                break;
+            tTVPRect dstrect((tjs_int)std::lround(d0x), (tjs_int)std::lround(d0y),
+                             (tjs_int)std::lround(d5x), (tjs_int)std::lround(d5y));
+            tTVPRect refrect((tjs_int)std::lround(srcpt[0].x), (tjs_int)std::lround(srcpt[0].y),
+                             (tjs_int)std::lround(srcpt[5].x), (tjs_int)std::lround(srcpt[5].y));
             if (dstrect.left > dstrect.right || dstrect.top > dstrect.bottom ||
                 refrect.left > refrect.right || refrect.top > refrect.bottom)
                 break;
@@ -3800,47 +3865,51 @@ public:
         sdata = (const uint8_t*)src->GetPixelData();
 
         // upper-left, upper-right, bottom-right, bottom-left
-        double pts_src_x[4] = { srcpt[0].x, srcpt[1].x + 1, srcpt[5].x + 1, srcpt[2].x };
-        double pts_src_y[4] = { srcpt[0].y, srcpt[1].y, srcpt[5].y + 1, srcpt[2].y + 1 };
-        double pts_dst_x[4] = { dstpt[0].x - rcclip.left, dstpt[1].x - rcclip.left, dstpt[5].x - rcclip.left, dstpt[2].x - rcclip.left };
-        double pts_dst_y[4] = { dstpt[0].y - rcclip.top, dstpt[1].y - rcclip.top, dstpt[5].y - rcclip.top, dstpt[2].y - rcclip.top };
+        const int corners[] = {0, 1, 5, 2};
+        double pts_src_x[4], pts_src_y[4], pts_dst_x[4], pts_dst_y[4];
+        for (int i = 0; i < 4; ++i)
+        {
+            const int k = corners[i];
+            pts_src_x[i] = srcpt[k].x + (affineBlt && !isSrcRect && (k == 1 || k == 5) ? 1 : 0);
+            pts_src_y[i] = srcpt[k].y + (affineBlt && !isSrcRect && (k == 2 || k == 5) ? 1 : 0);
+            pts_dst_x[i] = dstpt[k].x - rcclip.left + (affineBlt && isSrcRect ? 0.5 : 0.0);
+            pts_dst_y[i] = dstpt[k].y - rcclip.top + (affineBlt && isSrcRect ? 0.5 : 0.0);
+        }
 
         int src_img_w = src->GetWidth(), src_img_h = src->GetHeight();
-        // Track original source data pointer for src_img reference
-        if (isSrcRect)
+        // AffineBlt supplies exclusive right/bottom edges. Crop before filtering
+        // so a rotated tile cannot read its neighbors, even for a one-pixel axis.
+        if (affineBlt && isSrcRect)
         {
-            tTVPRect rcsrc(0x7FFFFFFF, 0x7FFFFFFF, -1, -1);
+            for (int k : {0, 5})
+            {
+                if (!(srcpt[k].x >= 0 && srcpt[k].x <= src_img_w &&
+                      srcpt[k].y >= 0 && srcpt[k].y <= src_img_h))
+                    return;
+            }
+            const int left = (int)std::min(srcpt[0].x, srcpt[5].x);
+            const int top = (int)std::min(srcpt[0].y, srcpt[5].y);
+            const int right = (int)std::ceil(std::max(srcpt[0].x, srcpt[5].x));
+            const int bottom = (int)std::ceil(std::max(srcpt[0].y, srcpt[5].y));
+            if (!sdata || left >= right || top >= bottom)
+                return;
+            sdata += top * spitch + left * 4;
+            src_img_w = right - left;
+            src_img_h = bottom - top;
             for (int i = 0; i < 4; ++i)
             {
-                tjs_int x = (tjs_int)pts_src_x[i];
-                if (x < rcsrc.left)
-                    rcsrc.left = x;
-                if (++x > rcsrc.right)
-                    rcsrc.right = x;
-                tjs_int y = (tjs_int)pts_src_y[i];
-                if (y < rcsrc.top)
-                    rcsrc.top = y;
-                if (++y > rcsrc.bottom)
-                    rcsrc.bottom = y;
+                pts_src_x[i] -= left;
+                pts_src_y[i] -= top;
             }
-            sdata += rcsrc.top * spitch + rcsrc.left * 4;
-            for (int i = 0; i < 4; ++i)
-            {
-                pts_src_x[i] -= rcsrc.left;
-                pts_src_y[i] -= rcsrc.top;
-            }
-            if (rcsrc.right > src_img_w)
-                rcsrc.set_width(src_img_w - rcsrc.left);
-            if (rcsrc.bottom > src_img_h)
-                rcsrc.set_height(src_img_h - rcsrc.top);
-            src_img_w = rcsrc.get_width();
-            src_img_h = rcsrc.get_height();
         }
 
         int dst_img_w = rcclip.get_width();
         int dst_img_h = rcclip.get_height();
+        if (dst_img_w <= 0 || dst_img_h <= 0)
+            return;
         size_t dstPitch = (dst_img_w * 4 + 7) & ~7;
         uint8_t* dstData = new uint8_t[dstPitch * dst_img_h];
+        std::vector<uint8_t> coverage(static_cast<size_t>(dst_img_w) * dst_img_h, 0);
 
         if (isSrcRect && checkQuadSquared(dstpt))
         {
@@ -3853,7 +3922,7 @@ public:
             TVPImageUtils::WarpAffineRGBA(
                 sdata, src_img_w, src_img_h, spitch,
                 dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                affineMat, stretchMode[StretchType]);
+                affineMat, stretchMode[StretchType], true, coverage.data());
         }
         else
         {
@@ -3862,15 +3931,14 @@ public:
             TVPImageUtils::WarpPerspectiveRGBA(
                 sdata, src_img_w, src_img_h, spitch,
                 dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                perspMat, stretchMode[StretchType]);
+                perspMat, stretchMode[StretchType], isSrcRect, coverage.data());
         }
 
         iTVPTexture2D* tmp =
             new tTVPSoftwareTexture2D_static(dstData, (int)dstPitch, dst_img_w,
                                                 dst_img_h, TVPTextureFormat::RGBA);
-        tTVPRect rc(0, 0, dst_img_w, dst_img_h);
-        ((tTVPRenderMethod_Software*)method)
-            ->DoRender(target, rcclip, target, rcclip, tmp, rc, nullptr, rc);
+        RenderWarpCoverage(static_cast<tTVPRenderMethod_Software*>(method), target, rcclip, tmp,
+                           coverage.data(), dst_img_w, dst_img_h);
         tmp->Release();
         delete[] dstData;
     }
@@ -4991,8 +5059,15 @@ public:
                 int spitch = src->GetPitch();
                 sdata = (const uint8_t*)src->GetPixelData();
                 int dst_img_w = rcclip.get_width(), dst_img_h = rcclip.get_height();
+                if (dst_img_w <= 0 || dst_img_h <= 0)
+                {
+                    dstpt += 4;
+                    srcpt += 4;
+                    continue;
+                }
                 size_t dstPitch = (dst_img_w * 4 + 7) & ~7;
                 uint8_t* dstData = new uint8_t[dstPitch * dst_img_h];
+                std::vector<uint8_t> coverage(static_cast<size_t>(dst_img_w) * dst_img_h, 0);
                 int src_img_w = src->GetWidth(), src_img_h = src->GetHeight();
 
                 // upper-left, upper-right, bottom-right, bottom-left
@@ -5006,14 +5081,12 @@ public:
                 TVPImageUtils::WarpPerspectiveRGBA(
                     sdata, src_img_w, src_img_h, spitch,
                     dstData, dst_img_w, dst_img_h, (int)dstPitch,
-                    perspMat, stretchMode[StretchType]);
+                    perspMat, stretchMode[StretchType], false, coverage.data());
 
                 iTVPTexture2D* tmp = new tTVPSoftwareTexture2D_static(
                     dstData, (int)dstPitch, dst_img_w, dst_img_h, TVPTextureFormat::RGBA);
-                tTVPRect rc(0, 0, dst_img_w, dst_img_h);
-
-                ((tTVPRenderMethod_Software*)method)
-                    ->DoRender(target, rcclip, target, rcclip, tmp, rc, nullptr, rc);
+                RenderWarpCoverage(static_cast<tTVPRenderMethod_Software*>(method), target, rcclip,
+                                   tmp, coverage.data(), dst_img_w, dst_img_h);
                 tmp->Release();
                 delete[] dstData;
             }

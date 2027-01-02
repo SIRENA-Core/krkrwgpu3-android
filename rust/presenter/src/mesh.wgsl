@@ -18,13 +18,15 @@ struct Uniforms {
 struct VsOut {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) uv_bounds: vec4f,
 }
 
 @vertex
-fn vs(@location(0) pos: vec2f, @location(1) uv: vec2f) -> VsOut {
+fn vs(@location(0) pos: vec2f, @location(1) uv: vec2f, @location(2) bounds: vec4f) -> VsOut {
     var out: VsOut;
     out.position = vec4f(pos, 0.0, 1.0);
     out.uv = uv;
+    out.uv_bounds = bounds;
     return out;
 }
 
@@ -63,7 +65,18 @@ fn layer(in: VsOut) -> vec4f {
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4f {
     if (u.layer_code >= 100u && u.layer_code <= 110u) { return layer(in); }
-    var color = textureSampleLevel(source_texture, source_sampler, in.uv, 0.0);
+    // Clamp after interpolation to preserve subpixel placement and interior gradients.
+    let uv = clamp(in.uv, in.uv_bounds.xy, in.uv_bounds.zw);
+    var color: vec4f;
+    if ((u.flags & 64u) != 0u) {
+        let dimensions = vec2i(textureDimensions(source_texture));
+        let max_texel = dimensions - vec2i(1);
+        let texel = clamp(vec2i(floor(uv * vec2f(max_texel) + 0.5)),
+                          vec2i(0), max_texel);
+        color = textureLoad(source_texture, texel, 0);
+    } else {
+        color = textureSampleLevel(source_texture, source_sampler, uv, 0.0);
+    }
     // Reference alpha test uses texel.a * modulation.a * opacity only (mask
     // coverage multiplies the source color and uniform_color is not part of the
     // threshold input).

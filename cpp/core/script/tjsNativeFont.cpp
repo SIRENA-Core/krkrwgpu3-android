@@ -3,6 +3,7 @@
 #include "tjsArray.h"
 #include "FontRasterizer.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
 #include "TVPMsg.h"
 
 #include "tjsNativeRect.h"
@@ -259,7 +260,7 @@ tjs_int tTJSNI_Font::GetTextHeight(const ttstr& text)
     if (Layer)
         return Layer->GetTextHeight(text);
     else
-        return std::abs(Font.Height);
+        return TVPFontPixelHeight(Font.Height);
 }
 //---------------------------------------------------------------------------
 double tTJSNI_Font::GetEscWidthX(const ttstr& text)
@@ -283,7 +284,7 @@ double tTJSNI_Font::GetEscHeightX(const ttstr& text)
     if (Layer)
         return Layer->GetEscHeightX(text);
     else
-        return std::sin(Font.Angle * (M_PI / 1800)) * std::abs(Font.Height);
+        return std::sin(Font.Angle * (M_PI / 1800)) * TVPFontPixelHeight(Font.Height);
 }
 //---------------------------------------------------------------------------
 double tTJSNI_Font::GetEscHeightY(const ttstr& text)
@@ -291,7 +292,7 @@ double tTJSNI_Font::GetEscHeightY(const ttstr& text)
     if (Layer)
         return Layer->GetEscHeightY(text);
     else
-        return std::cos(Font.Angle * (M_PI / 1800)) * std::abs(Font.Height);
+        return std::cos(Font.Angle * (M_PI / 1800)) * TVPFontPixelHeight(Font.Height);
 }
 //---------------------------------------------------------------------------
 void tTJSNI_Font::GetFontGlyphDrawRect(const ttstr& text, tTVPRect& area)

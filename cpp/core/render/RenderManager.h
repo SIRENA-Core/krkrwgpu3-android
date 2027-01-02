@@ -230,7 +230,8 @@ public:
                                   iTVPTexture2D* reftar,
                                   const tTVPRect& rcclip,
                                   const tTVPPointD* pttar,
-                                  const tRenderTexQuadArray& textures) = 0;
+                                  const tRenderTexQuadArray& textures,
+                                  bool affineBlt = false) = 0;
 
     // src -> tar
     virtual void OperatePerspective(iTVPRenderMethod* method,

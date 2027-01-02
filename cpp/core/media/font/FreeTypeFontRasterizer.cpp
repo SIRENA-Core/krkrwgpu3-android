@@ -3,50 +3,71 @@
 #include "FreeTypeImp.h"
 #include "TVPMsg.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
 
 extern void TVPUninitializeFreeFont();
 extern const ttstr& TVPGetDefaultFontName();
-void FreeTypeFontRasterizer::ApplyFallbackFace()
+namespace
 {
-    if (!FaceFallback && Face && Face->GetFontName() != TVPGetDefaultFontName())
+void ApplyRasterizationOptions(tFreeTypeFace* face, bool antialiased, bool hinting)
+{
+    if (antialiased)
     {
-        FaceFallback = new tFreeTypeFace(TVPGetDefaultFontName(), 0);
-    }
-    if (!FaceFallback)
-        return;
-    FaceFallback->SetHeight(CurrentFont.Height < 0 ? -CurrentFont.Height : CurrentFont.Height);
-    if (CurrentFont.Flags & TVP_TF_ITALIC)
-    {
-        FaceFallback->SetOption(TVP_TF_ITALIC);
+        face->ClearOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
     }
     else
     {
-        FaceFallback->ClearOption(TVP_TF_ITALIC);
+        face->SetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
     }
-    if (CurrentFont.Flags & TVP_TF_BOLD)
+    if (hinting)
     {
-        FaceFallback->SetOption(TVP_TF_BOLD);
+        face->ClearOption(TVP_FACE_OPTIONS_NO_HINTING);
+        // face->SetOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
     }
     else
     {
-        FaceFallback->ClearOption(TVP_TF_BOLD);
+        face->SetOption(TVP_FACE_OPTIONS_NO_HINTING);
+        // face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
     }
-    if (CurrentFont.Flags & TVP_TF_UNDERLINE)
+}
+
+void SyncRasterizationOptions(tFreeTypeFace* target, const tFreeTypeFace* source)
+{
+    ApplyRasterizationOptions(target, !source->GetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING),
+                              !source->GetOption(TVP_FACE_OPTIONS_NO_HINTING));
+}
+} // namespace
+
+void FreeTypeFontRasterizer::ApplyFallbackFace(tFreeTypeFace*& target, const ttstr& name)
+{
+    const auto height = Face->GetHeight();
+    if (!target)
     {
-        FaceFallback->SetOption(TVP_TF_UNDERLINE);
+        target = new tFreeTypeFace(name, 0);
+        target->SetHeight(height);
     }
-    else
+    else if (target->GetHeight() != height)
+        target->SetHeight(height);
+    constexpr auto styles = TVP_TF_ITALIC | TVP_TF_BOLD | TVP_TF_UNDERLINE | TVP_TF_STRIKEOUT;
+    target->ClearOption(styles);
+    target->SetOption(CurrentFont.Flags & styles);
+}
+
+template <typename Lookup> bool FreeTypeFontRasterizer::TryFallback(Lookup lookup)
+{
+    if (Face->GetFontName() != TVPGetDefaultFontName())
     {
-        FaceFallback->ClearOption(TVP_TF_UNDERLINE);
+        ApplyFallbackFace(FaceFallback, TVPGetDefaultFontName());
+        SyncRasterizationOptions(FaceFallback, Face);
+        if (lookup(FaceFallback))
+            return true;
     }
-    if (CurrentFont.Flags & TVP_TF_STRIKEOUT)
-    {
-        FaceFallback->SetOption(TVP_TF_STRIKEOUT);
-    }
-    else
-    {
-        FaceFallback->ClearOption(TVP_TF_STRIKEOUT);
-    }
+    const auto& secondary = TVPGetSecondaryFontName();
+    if (secondary.IsEmpty() || Face->GetFontName() == secondary)
+        return false;
+    ApplyFallbackFace(BundledFace, secondary);
+    SyncRasterizationOptions(BundledFace, Face);
+    return lookup(BundledFace);
 }
 
 FreeTypeFontRasterizer::FreeTypeFontRasterizer() : RefCount(0), Face(NULL), LastBitmap(NULL)
@@ -55,6 +76,7 @@ FreeTypeFontRasterizer::FreeTypeFontRasterizer() : RefCount(0), Face(NULL), Last
 }
 FreeTypeFontRasterizer::~FreeTypeFontRasterizer()
 {
+    delete BundledFace;
     if (Face)
         delete Face;
     Face = NULL;
@@ -91,12 +113,20 @@ void FreeTypeFontRasterizer::ApplyFont(class tTVPNativeBaseBitmap* bmp, bool for
 {
     if (bmp != LastBitmap || force)
     {
-        ApplyFont(bmp->GetFont());
+        const auto& font = bmp->GetFont();
+        ApplyFontAtHeight(font, TVPFontPixelHeight(font.Height));
         LastBitmap = bmp;
     }
 }
 //---------------------------------------------------------------------------
 void FreeTypeFontRasterizer::ApplyFont(const tTVPFont& font)
+{
+    if (TVPSettings.font_scale != 1.0)
+        LastBitmap = nullptr;
+    ApplyFontAtHeight(font, TVPFontPixelHeight(font.Height));
+}
+
+void FreeTypeFontRasterizer::ApplyFontAtHeight(const tTVPFont& font, int height)
 {
     CurrentFont = font;
     ttstr stdname = TVPGetBeingFont(font.Face);
@@ -124,7 +154,7 @@ void FreeTypeFontRasterizer::ApplyFont(const tTVPFont& font)
         Face = new tFreeTypeFace(stdname, opt);
         recreate = true;
     }
-    Face->SetHeight(font.Height < 0 ? -font.Height : font.Height);
+    Face->SetHeight(height);
     if (recreate == false)
     {
         if (font.Flags & TVP_TF_ITALIC)
@@ -168,7 +198,9 @@ void FreeTypeFontRasterizer::GetTextExtent(tjs_wchar ch, tjs_int& w, tjs_int& h)
     if (Face)
     {
         tGlyphMetrics metrics;
-        if (Face->GetGlyphSizeFromCharcode(ch, metrics))
+        if (Face->GetGlyphSizeFromCharcode(ch, metrics) ||
+            TryFallback([&](tFreeTypeFace* fallback)
+                        { return fallback->GetGlyphSizeFromCharcode(ch, metrics); }))
         {
             w = metrics.CellIncX;
             h = metrics.CellIncY;
@@ -187,43 +219,22 @@ tjs_int FreeTypeFontRasterizer::GetAscentHeight()
         return Face->GetAscent();
     return 0;
 }
-static bool isUnicodeSpace(char16_t ch)
-{
-    return (ch >= 0x0009 && ch <= 0x000D) || ch == 0x0020 || ch == 0x0085 || ch == 0x00A0 ||
-           ch == 0x1680 || (ch >= 0x2000 && ch <= 0x200A) || ch == 0x2028 || ch == 0x2029 ||
-           ch == 0x202F || ch == 0x205F || ch == 0x3000;
-}
 //---------------------------------------------------------------------------
 tTVPCharacterData* FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterData& font,
                                                      tjs_int aofsx,
                                                      tjs_int aofsy)
 {
-    if (font.Antialiased)
-    {
-        Face->ClearOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
-    }
-    else
-    {
-        Face->SetOption(TVP_FACE_OPTIONS_NO_ANTIALIASING);
-    }
-    if (font.Hinting)
-    {
-        Face->ClearOption(TVP_FACE_OPTIONS_NO_HINTING);
-        // Face->SetOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
-    }
-    else
-    {
-        Face->SetOption(TVP_FACE_OPTIONS_NO_HINTING);
-        // Face->ClearOption( TVP_FACE_OPTIONS_FORCE_AUTO_HINTING );
-    }
+    ApplyRasterizationOptions(Face, font.Antialiased, font.Hinting);
     tTVPCharacterData* data = Face->GetGlyphFromCharcode(font.Character);
-    if (!data && !isUnicodeSpace(font.Character))
+    if (!data)
     {
-        ApplyFallbackFace();
-        if (FaceFallback)
+        TryFallback([&](tFreeTypeFace* fallback)
         {
-            data = FaceFallback->GetGlyphFromCharcode(font.Character);
-        }
+            data = fallback->GetGlyphFromCharcode(font.Character);
+            if (data && fallback != Face)
+                data->OriginY += Face->GetAscent() - fallback->GetAscent();
+            return data != nullptr;
+        });
     }
     if (data == NULL)
     {
@@ -287,6 +298,15 @@ void FreeTypeFontRasterizer::GetGlyphDrawRect(std::vector<tjs_wchar> text, tTVPR
         tjs_int ax, ay;
         tTVPRect rt(0, 0, 0, 0);
         bool result = Face->GetGlyphRectFromCharcode(rt, ch, ax, ay);
+        if (!result)
+            result = TryFallback([&](tFreeTypeFace* fallback)
+            {
+                if (!fallback->GetGlyphRectFromCharcode(rt, ch, ax, ay))
+                    return false;
+                if (fallback != Face)
+                    rt.add_offsets(0, Face->GetAscent() - fallback->GetAscent());
+                return true;
+            });
         if (result == false)
             result = Face->GetGlyphRectFromCharcode(rt, Face->GetDefaultChar(), ax, ay);
         if (result == false)

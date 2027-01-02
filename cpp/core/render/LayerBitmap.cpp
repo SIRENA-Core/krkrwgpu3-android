@@ -10,6 +10,10 @@
 //---------------------------------------------------------------------------
 #include "tjsCommHead.h"
 #include "LayerBitmap.h"
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdint>
 
 #include "tjsUtils.h"
 #include "TVPDebug.h"
@@ -19,6 +23,7 @@
 #include "TVPSystem.h"
 #include "TVPStorage.h"
 #include "TVPFont.h"
+#include "TVPSettings.h"
 #include "TVPEvent.h"
 #include "FreeTypeFontRasterizer.h"
 #include "PrerenderedFont.h"
@@ -631,7 +636,7 @@ bool iTVPBaseBitmap::CopyRect(
 //---------------------------------------------------------------------------
 bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
 {
-    if (!Is32BPP())
+    if (!Is32BPP() || !ref->Is32BPP())
         return false;
 
     tjs_int w = ref->GetWidth();
@@ -645,64 +650,8 @@ bool iTVPBaseBitmap::Copy9Patch(const iTVPBaseBitmap* ref, tTVPRect& margin)
     if (dw < (w - 2) || dh < (h - 2))
         return false;
 
-    if (!TVPGetRenderManager()->IsSoftware())
-    {
-        static iTVPRenderMethod* method = TVPGetRenderManager()->GetRenderMethod("Copy");
-        iTVPTexture2D* reftex = GetTexture();
-        tTVPRect rcdest(0, 0, dw, dh);
-        iTVPTexture2D* dsttex = GetTextureForRender(method->IsBlendTarget(), &rcdest);
-        tRenderTexRectArray::Element src_tex;
-        tRenderTexRectArray srctex(&src_tex, 1);
-        src_tex.first = ref->GetTexture();
-        if (margin.top > 0)
-        {
-            src_tex.second.top = 0;
-            src_tex.second.bottom = margin.top;
-            tTVPRect rect(0, 0, 0, margin.top);
-            if (margin.left > 0)
-            { // LT
-                src_tex.second.left = 0;
-                src_tex.second.right = margin.left;
-                rect.left = 0;
-                rect.bottom = margin.left;
-                TVPGetRenderManager()->OperateRect(method, dsttex, reftex, rect, srctex);
-            }
-            if (margin.get_width() > 0)
-            { // T
-                src_tex.second.left = margin.left;
-                src_tex.second.right = margin.right;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex, tTVPRect(margin.left, 0, dw - margin.right, margin.top),
-                    srctex);
-            }
-            if (margin.right < w)
-            { // RT
-                src_tex.second.left = margin.right;
-                src_tex.second.right = w;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex, tTVPRect(dw - margin.right, 0, dw, margin.top), srctex);
-            }
-        }
-        if (margin.get_height() > 0)
-        {
-            if (margin.left > 0)
-            { // L
-                src_tex.second.left = 0;
-                src_tex.second.top = margin.top;
-                src_tex.second.right = margin.left;
-                src_tex.second.bottom = margin.bottom;
-                TVPGetRenderManager()->OperateRect(
-                    method, dsttex, reftex,
-                    tTVPRect(0, margin.top, margin.left, dh - margin.bottom), srctex);
-            }
-            if (margin.get_width() > 0)
-            { // C
-                ;
-            }
-        }
-        return false; // TODO implement universal version
-    }
-
+    // GPU-backed bitmaps synchronize scanlines too. Decode the marker frame
+    // before using the output margins and copy only the interior on every backend.
     const tjs_uint32* src = (const tjs_uint32*)ref->GetScanLine(0);
     const tjs_uint32* srcbottom = (const tjs_uint32*)ref->GetScanLine(h - 1);
     if (!src || !srcbottom)
@@ -1338,7 +1287,7 @@ bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect,
         tRenderTexQuadArray::Element(ref->GetTexture(), refpt)};
     iTVPTexture2D* reftex = GetTexture();
     mgr->OperateTriangles(_method, 2, GetTextureForRender(_method->IsBlendTarget(), &destrect),
-                          reftex, destrect, dstpt, tRenderTexQuadArray(src_tex));
+                          reftex, destrect, dstpt, tRenderTexQuadArray(src_tex), true);
     if (updaterect)
         *updaterect = destrect;
     return true;
@@ -1922,6 +1871,182 @@ struct tTVPClearFontCacheCallback : public tTVPCompactEventCallbackIntf
 } static TVPClearFontCacheCallback;
 static bool TVPClearFontCacheCallbackInit = false;
 //---------------------------------------------------------------------------
+static tjs_int TVPScalePrerenderedMetric(tjs_int value)
+{
+    return static_cast<tjs_int>(std::lround(static_cast<double>(value) * TVPSettings.font_scale));
+}
+
+// Per-glyph byte cap for prerendered glyph bitmaps (source and destination).
+inline constexpr uint64_t kMaxPrerenderedGlyphBytes = 4ull * 1024ull * 1024ull;
+
+struct tTVPPrerenderedGlyphLayout
+{
+    tjs_uint Width = 0;
+    tjs_uint Height = 0;
+    tjs_int Pitch = 0;
+    tjs_int SourcePitch = 0;
+    size_t SourceBytes = 0;
+    size_t TotalBytes = 0;
+    tjs_int Left = 0;
+    tjs_int Top = 0;
+};
+
+static bool TVPAlignPrerenderedPitch(tjs_uint width, tjs_int& pitch)
+{
+    if (width == 0)
+    {
+        pitch = 0;
+        return true;
+    }
+    const uint64_t aligned = (static_cast<uint64_t>(width) + 3u) & ~uint64_t(3u);
+    if (aligned > static_cast<uint64_t>(INT_MAX))
+        return false;
+    pitch = static_cast<tjs_int>(aligned);
+    return true;
+}
+
+static bool TVPComputePrerenderedGlyphLayout(const tTVPPrerenderedCharacterItem* item,
+                                             double scale,
+                                             bool scaled,
+                                             tTVPPrerenderedGlyphLayout& layout)
+{
+    tjs_int left = item->OriginX;
+    tjs_int top = -item->OriginY;
+    tjs_uint width = 0;
+    tjs_uint height = 0;
+    if (scaled)
+    {
+        if (item->Width == 0 || item->Height == 0 || !std::isfinite(scale) ||
+            scale < 0.5 || scale > 2.0)
+            return false;
+        const double leftF = static_cast<double>(item->OriginX) * scale;
+        const double rightF = static_cast<double>(item->OriginX + item->Width) * scale;
+        const double topF = static_cast<double>(-item->OriginY) * scale;
+        const double bottomF = static_cast<double>(-item->OriginY + item->Height) * scale;
+        if (!std::isfinite(leftF) || !std::isfinite(rightF) || !std::isfinite(topF) ||
+            !std::isfinite(bottomF))
+            return false;
+        const double leftFloor = std::floor(leftF);
+        const double rightCeil = std::ceil(rightF);
+        const double topFloor = std::floor(topF);
+        const double bottomCeil = std::ceil(bottomF);
+        if (leftFloor < INT_MIN || leftFloor > INT_MAX || rightCeil < INT_MIN ||
+            rightCeil > INT_MAX || topFloor < INT_MIN || topFloor > INT_MAX ||
+            bottomCeil < INT_MIN || bottomCeil > INT_MAX)
+            return false;
+        left = static_cast<tjs_int>(leftFloor);
+        top = static_cast<tjs_int>(topFloor);
+        const int64_t width64 = static_cast<int64_t>(rightCeil) - static_cast<int64_t>(leftFloor);
+        const int64_t height64 = static_cast<int64_t>(bottomCeil) - static_cast<int64_t>(topFloor);
+        const int64_t widthClamped = std::max<int64_t>(1, width64);
+        const int64_t heightClamped = std::max<int64_t>(1, height64);
+        if (widthClamped > INT_MAX || heightClamped > INT_MAX)
+            return false;
+        width = static_cast<tjs_uint>(widthClamped);
+        height = static_cast<tjs_uint>(heightClamped);
+    }
+    else
+    {
+        width = item->Width;
+        height = item->Height;
+    }
+
+    tjs_int pitch = 0;
+    if (width != 0 && height != 0)
+    {
+        if (!TVPAlignPrerenderedPitch(width, pitch))
+            return false;
+        const uint64_t total = static_cast<uint64_t>(pitch) * height;
+        if (total > static_cast<uint64_t>(INT_MAX) || total > kMaxPrerenderedGlyphBytes)
+            return false;
+        layout.TotalBytes = static_cast<size_t>(total);
+    }
+    tjs_int sourcePitch = 0;
+    size_t sourceBytes = 0;
+    if (scaled)
+    {
+        if (item->Width == 0 || item->Height == 0 ||
+            !TVPAlignPrerenderedPitch(item->Width, sourcePitch))
+            return false;
+        const uint64_t sourceLinear =
+            static_cast<uint64_t>(item->Width) * static_cast<uint64_t>(item->Height);
+        const uint64_t sourceSize = static_cast<uint64_t>(sourcePitch) * item->Height;
+        if (sourceLinear > static_cast<uint64_t>(INT_MAX) ||
+            sourceSize > static_cast<uint64_t>(INT_MAX) || sourceSize > kMaxPrerenderedGlyphBytes)
+            return false;
+        sourceBytes = static_cast<size_t>(sourceSize);
+    }
+
+    layout.Width = width;
+    layout.Height = height;
+    layout.Pitch = pitch;
+    layout.SourcePitch = sourcePitch;
+    layout.SourceBytes = sourceBytes;
+    layout.Left = left;
+    layout.Top = top;
+    return true;
+}
+
+static tjs_uint8 TVPSamplePrerenderedPixel(const tjs_uint8* src,
+                                           tjs_int srcWidth,
+                                           tjs_int srcHeight,
+                                           tjs_int srcPitch,
+                                           tjs_int x,
+                                           tjs_int y)
+{
+    if (x < 0 || y < 0 || x >= srcWidth || y >= srcHeight)
+        return 0;
+    const size_t offset = static_cast<size_t>(y) * static_cast<size_t>(srcPitch) +
+                          static_cast<size_t>(x);
+    return src[offset];
+}
+
+static void TVPResamplePrerenderedGlyph(const tjs_uint8* src,
+                                        tjs_int srcWidth,
+                                        tjs_int srcHeight,
+                                        tjs_int srcPitch,
+                                        tjs_int srcOriginX,
+                                        tjs_int srcOriginY,
+                                        tjs_uint8* dst,
+                                        tjs_int dstWidth,
+                                        tjs_int dstHeight,
+                                        tjs_int dstPitch,
+                                        tjs_int dstLeft,
+                                        tjs_int dstTop,
+                                        double scale)
+{
+    // Anchor sampling to the glyph origin/baseline so per-glyph rounding never
+    // introduces vertical ±1px wave artifacts across a line of text.
+    const double invScale = 1.0 / scale;
+    for (tjs_int y = 0; y < dstHeight; y++)
+    {
+        const double gy =
+            (static_cast<double>(dstTop) + static_cast<double>(y) + 0.5) * invScale + srcOriginY -
+            0.5;
+        const tjs_int y0 = static_cast<tjs_int>(std::floor(gy));
+        const double wy = gy - y0;
+        const tjs_int y1 = y0 + 1;
+        tjs_uint8* out = dst + static_cast<size_t>(y) * static_cast<size_t>(dstPitch);
+        for (tjs_int x = 0; x < dstWidth; x++)
+        {
+            const double gx =
+                (static_cast<double>(dstLeft) + static_cast<double>(x) + 0.5) * invScale -
+                srcOriginX - 0.5;
+            const tjs_int x0 = static_cast<tjs_int>(std::floor(gx));
+            const double wx = gx - x0;
+            const tjs_int x1 = x0 + 1;
+            const double p00 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x0, y0);
+            const double p10 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x1, y0);
+            const double p01 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x0, y1);
+            const double p11 = TVPSamplePrerenderedPixel(src, srcWidth, srcHeight, srcPitch, x1, y1);
+            const double top = p00 * (1.0 - wx) + p10 * wx;
+            const double bottom = p01 * (1.0 - wx) + p11 * wx;
+            const double val = std::clamp(top * (1.0 - wy) + bottom * wy, 0.0, 255.0);
+            out[x] = static_cast<tjs_uint8>(std::lround(val));
+        }
+    }
+}
+
 static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
                                           tTVPNativeBaseBitmap* bmp,
                                           tTVPPrerenderedFont* pfont,
@@ -1958,13 +2083,20 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
     if (pitem)
     {
         // prerendered font
+        const double fontScale = TVPSettings.font_scale;
+        const bool scale =
+            std::isfinite(fontScale) && fontScale >= 0.5 && fontScale <= 2.0 &&
+            fontScale != 1.0;
+        tTVPPrerenderedGlyphLayout layout;
+        const bool layoutValid = TVPComputePrerenderedGlyphLayout(pitem, fontScale, scale, layout);
         tTVPCharacterData* data = new tTVPCharacterData();
-        data->BlackBoxX = pitem->Width;
-        data->BlackBoxY = pitem->Height;
-        data->Metrics.CellIncX = pitem->IncX;
-        data->Metrics.CellIncY = pitem->IncY;
-        data->OriginX = pitem->OriginX + aofsx;
-        data->OriginY = -pitem->OriginY + aofsy;
+        data->BlackBoxX = layoutValid ? layout.Width : 0;
+        data->BlackBoxY = layoutValid ? layout.Height : 0;
+        data->Pitch = layoutValid ? layout.Pitch : 0;
+        data->Metrics.CellIncX = scale ? TVPScalePrerenderedMetric(pitem->IncX) : pitem->IncX;
+        data->Metrics.CellIncY = scale ? TVPScalePrerenderedMetric(pitem->IncY) : pitem->IncY;
+        data->OriginX = (layoutValid ? layout.Left : pitem->OriginX) + aofsx;
+        data->OriginY = (layoutValid ? layout.Top : -pitem->OriginY) + aofsy;
 
         data->Antialiased = font.Antialiased;
 
@@ -1979,12 +2111,23 @@ static tTVPCharacterData* TVPGetCharacter(const tTVPFontAndCharacterData& font,
             if (data->BlackBoxX && data->BlackBoxY)
             {
                 // render
-                tjs_int newpitch = (((pitem->Width - 1) >> 2) + 1) << 2;
-                data->Pitch = newpitch;
+                data->Alloc(static_cast<tjs_int>(layout.TotalBytes));
 
-                data->Alloc(newpitch * data->BlackBoxY);
-
-                pfont->Retrieve(pitem, data->GetData(), newpitch);
+                if (scale)
+                {
+                    std::vector<tjs_uint8> source(layout.SourceBytes);
+                    pfont->Retrieve(pitem, source.data(), layout.SourcePitch);
+                    TVPResamplePrerenderedGlyph(source.data(), pitem->Width, pitem->Height,
+                                                layout.SourcePitch, pitem->OriginX, pitem->OriginY,
+                                                data->GetData(),
+                                                static_cast<tjs_int>(data->BlackBoxX),
+                                                static_cast<tjs_int>(data->BlackBoxY), layout.Pitch,
+                                                layout.Left, layout.Top, fontScale);
+                }
+                else
+                {
+                    pfont->Retrieve(pitem, data->GetData(), layout.Pitch);
+                }
                 data->Gray = 256;
                 // apply blur
                 if (font.Blured)
@@ -2668,6 +2811,8 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
 {
     if (!Is32BPP())
         TVPThrowExceptionMessage(TVPInvalidOperationFor8BPP);
+    if (!glyph)
+        TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
 
     if (bltmode == bmAlphaOnAlpha)
     {
@@ -2718,7 +2863,20 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
         glyphitem[i] = tmp;
     }
 
-    if (TJS_FAILED(glyph->PropGetByNum(TJS_MEMBERMUSTEXIST, GLYPH_BITMAP, &tmp, glyph)))
+    tTJSVariant bitmap;
+    if (TJS_FAILED(glyph->PropGetByNum(TJS_MEMBERMUSTEXIST, GLYPH_BITMAP, &bitmap, glyph)))
+        TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
+    if (bitmap.Type() != tvtOctet)
+        TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
+    tTJSVariantOctet* o = bitmap.AsOctetNoAddRef();
+    const tjs_int glyphWidth = glyphitem[GLYPH_WIDTH];
+    const tjs_int glyphHeight = glyphitem[GLYPH_HEIGHT];
+    constexpr uint64_t maxGlyphBitmapBytes = 64u * 1024u * 1024u;
+    if (!o || !o->GetData() || glyphWidth <= 0 || glyphHeight <= 0 ||
+        static_cast<uint64_t>(glyphWidth) * static_cast<uint64_t>(glyphHeight) >
+            maxGlyphBitmapBytes ||
+        o->GetLength() < static_cast<uint64_t>(glyphWidth) *
+                             static_cast<uint64_t>(glyphHeight))
         TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
 
     tjs_int numcolor = 256;
@@ -2728,7 +2886,6 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
             TVPThrowExceptionMessage(TVPFaildGlyphForDrawGlyph);
         numcolor = tmp;
     }
-    tTJSVariantOctet* o = tmp.AsOctetNoAddRef();
 
     Independ();
     ApplyFont();
@@ -2747,10 +2904,10 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
         tGlyphMetrics metrics;
         metrics.CellIncX = glyphitem[GLYPH_INCX];
         metrics.CellIncY = glyphitem[GLYPH_INCY];
-        data = new tTVPCharacterData(o->GetData(), glyphitem[GLYPH_WIDTH],
+        data = new tTVPCharacterData(o->GetData(), glyphWidth,
                                      glyphitem[GLYPH_ORIGINX] + AscentOfsX,
-                                     -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphitem[GLYPH_WIDTH],
-                                     glyphitem[GLYPH_HEIGHT], metrics, numcolor > 256);
+                                     -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphWidth,
+                                     glyphHeight, metrics, numcolor > 256);
 
         data->Antialiased = aa;
         data->Blured = false;
@@ -2769,9 +2926,9 @@ void tTVPNativeBaseBitmap::DrawGlyph(iTJSDispatch2* glyph,
             {
                 // blured shadow
                 shadow = new tTVPCharacterData(
-                    o->GetData(), glyphitem[GLYPH_WIDTH], glyphitem[GLYPH_ORIGINX] + AscentOfsX,
-                    -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphitem[GLYPH_WIDTH],
-                    glyphitem[GLYPH_HEIGHT], metrics, numcolor > 256);
+                    o->GetData(), glyphWidth, glyphitem[GLYPH_ORIGINX] + AscentOfsX,
+                    -glyphitem[GLYPH_ORIGINY] + AscentOfsY, glyphWidth,
+                    glyphHeight, metrics, numcolor > 256);
                 shadow->Antialiased = aa;
                 shadow->Blured = true;
                 shadow->BlurWidth = shwidth;
@@ -3243,7 +3400,9 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 const tTVPPrerenderedCharacterItem* item = PrerenderedFont->Find(*buf);
                 if (item != NULL)
                 {
-                    width += item->Inc;
+                    width += TVPSettings.font_scale == 1.0
+                                 ? item->Inc
+                                 : static_cast<tjs_uint>(TVPScalePrerenderedMetric(item->Inc));
                 }
                 else
                 {
@@ -3253,7 +3412,7 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 }
             }
             TextWidth = width;
-            TextHeight = std::abs(Font.Height);
+            TextHeight = TVPFontPixelHeight(Font.Height);
         }
         else
         {
@@ -3266,7 +3425,7 @@ void tTVPNativeBaseBitmap::GetTextSize(const ttstr& text)
                 width += w;
             }
             TextWidth = width;
-            TextHeight = std::abs(Font.Height);
+            TextHeight = TVPFontPixelHeight(Font.Height);
         }
     }
 }

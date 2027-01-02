@@ -1,5 +1,10 @@
 #include "tjsCommHead.h"
 #include "TVPSettings.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <locale>
+#include <sstream>
 
 #include "WindowIntf.h"
 
@@ -13,6 +18,30 @@
 #include "PlatformFile.h"
 
 TVPGlobalSettings TVPSettings;
+static bool ParseFontScale(const std::string& value, double& scale)
+{
+    std::istringstream input(value);
+    input.imbue(std::locale::classic());
+    double parsed;
+    if (!(input >> std::noskipws >> parsed) || !input.eof() || !std::isfinite(parsed) ||
+        parsed < 0.5 || parsed > 2.0)
+        return false;
+    scale = parsed;
+    return true;
+}
+
+int TVPFontPixelHeight(int height)
+{
+    if (height == 0)
+        return 0;
+    if (TVPSettings.font_scale == 1.0)
+        return height == std::numeric_limits<int>::min() ? std::numeric_limits<int>::max()
+                                                         : std::abs(height);
+    const double pixels = std::abs(static_cast<double>(height)) * TVPSettings.font_scale;
+    // FreeType pixel sizes are unsigned 16-bit values.
+    return static_cast<int>(std::lround(std::clamp(pixels, 1.0, 65535.0)));
+}
+
 static std::vector<ttstr> TVPProgramArguments;
 static void TVPDumpOptions()
 {
@@ -175,7 +204,26 @@ bool TVPParseArguments(int argc, char* argv[])
     // set log output directory
     TVPSetLogLocation(TVPNativeDataPath);
 
-    // args
+    TVPSettings.font_scale = 1.0;
+    tTJSVariant scale;
+    if (TVPGetCommandLine(TJS_N("-font-scale"), &scale) &&
+        !ParseFontScale(ttstr(scale).AsStdString(), TVPSettings.font_scale))
+        TVPAddImportantLog(TJS_N("Invalid font scale, using 1.0"));
+
+    // Consume the host-only path before logging or exposing options to scripts.
+    tTJSVariant font;
+    TVPSettings.default_font.clear();
+    if (TVPGetCommandLine(TJS_N("-default-font"), &font))
+    {
+        TVPSettings.default_font = ttstr(font).AsStdString();
+        if (TVPSettings.default_font.empty())
+            TVPAddImportantLog(TJS_N("Ignoring empty default font option"));
+        for (auto& arg : TVPProgramArguments)
+        {
+            if (arg.IndexOf(TJS_N("-default-font=")) == 0)
+                arg = TJS_N("-default-font=<redacted>");
+        }
+    }
     TVPDumpOptions();
 
     // check CPU type
@@ -186,7 +234,6 @@ bool TVPParseArguments(int argc, char* argv[])
 
     // 其他设置
     TVPSettings.ogl_accurate_render = false;
-    TVPSettings.default_font = "";
     TVPSettings.force_default_font = false;
     TVPSettings.software_draw_thread = 0;
 

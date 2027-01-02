@@ -2,6 +2,16 @@
 
 面向 [Tyranor Next（TYN）](https://github.com/SIRENA-Core/Tyranor-Next) 的 Android 版 **krkrwgpu3** 内核仓库：维护吉里吉里/TJS2 引擎、原生插件、Android 原生单库宿主与独立 macOS Metal 宿主。当前交付以 arm64-v8a 原生单库为中心，唯一运行库为 `libkrkrwgpu3.so`。
 
+## 字体缩放
+
+原生宿主可选传 `-font-scale=0.95` 缩小动态文字。有效倍率为 0.5 至 2.0，缺省为 1.0，非法值告警后恢复原始大小。启动时确定倍率，字体来源和界面语言不影响倍率。FreeType 主字体和补字字体使用相同的像素高度，测量与绘制均按四舍五入后的高度执行。脚本读取的字体大小仍为逻辑值，避免重复缩放。TextRender 保留显式行距、最小行高和行内图片尺寸。映射的预渲染字体按相同倍率缩放字形、步进和基线度量，保留原字体外观；脚本自行计算的固定布局可能无法随文字调整。
+
+## 备用字体
+
+原生宿主可在启动时传入单个参数 `-default-font=<绝对路径>`。宿主应先将用户选择的单字体 TTF 或 OTF 导入应用私有目录，大小上限为 64 MiB。内核优先尝试游戏目录中的 `default.ttf`、`default.ttc`、`default.otf`、`default.otc`，再尝试导入字体，最后使用内置字体。导入字体缺字时由内置字体补充。游戏指定的可用字体与预渲染字形仍优先，切换需重新启动游戏。
+
+`-font-scale` 与 `-default-font` 作用于 FreeType 动态文字、TJS 原生文字和 TextRender；LayerExDraw 自带的 GDI+ 矢量文字（plutovg）不读取这两个参数。
+
 ## 交付路线
 
 | 路线 | 状态 | 说明 |

@@ -5,6 +5,7 @@
 
 void TVPGetAllFontList(std::vector<ttstr>& list);
 void TVPInitFontNames();
+const ttstr& TVPGetSecondaryFontName();
 int TVPEnumFontsProc(const ttstr& FontPath);
 const ttstr& TVPGetDefaultFontName();
 tTJSBinaryStream* TVPCreateFontStream(const ttstr& fontname);

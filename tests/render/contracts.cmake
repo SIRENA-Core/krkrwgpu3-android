@@ -37,6 +37,26 @@ function(add_render_contracts)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/layer_contract.cpp")
     target_compile_options(layer_contract PRIVATE -UNDEBUG)
     target_link_libraries(layer_contract PRIVATE krkrwgpu3)
+    add_executable(render_font_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/render_font_contract.cpp")
+    target_compile_options(render_font_contract PRIVATE -UNDEBUG)
+    if(KR_WGPU_ACTIVE)
+        target_compile_definitions(render_font_contract PRIVATE KR_CONTRACT_WGPU=1)
+        target_include_directories(render_font_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+        add_executable(mesh_stride_contract EXCLUDE_FROM_ALL
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/mesh_stride_contract.cpp")
+        target_compile_options(mesh_stride_contract PRIVATE -UNDEBUG)
+        target_compile_definitions(mesh_stride_contract PRIVATE KR_CONTRACT_WGPU=1)
+        target_include_directories(mesh_stride_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/presenter")
+        target_link_libraries(mesh_stride_contract PRIVATE krkrwgpu3)
+    endif()
+    target_link_libraries(render_font_contract PRIVATE krkrwgpu3)
+    add_executable(path_gradient_contract EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/path_gradient_contract.cpp")
+    target_compile_options(path_gradient_contract PRIVATE -UNDEBUG)
+    target_link_libraries(path_gradient_contract PRIVATE krkrwgpu3 plutovg::plutovg)
     add_executable(debug_contract EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../core/debug_contract.cpp")
     target_compile_options(debug_contract PRIVATE -UNDEBUG)

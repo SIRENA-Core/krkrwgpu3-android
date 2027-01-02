@@ -441,8 +441,8 @@ fn mesh_mask_target_contract() {
     assert!(!r.draw_mesh(&MeshDraw { mask: dst, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 6, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { blend: 99, ..good }));
-    // Bit 29 is reserved (stencil bits 2..3 are valid motion extension flags).
-    assert!(!r.draw_mesh(&MeshDraw { flags: 1 << 29, ..good }));
+    // Bit 31 selects nearest-neighbor texture sampling.
+    assert!(r.draw_mesh(&MeshDraw { flags: 1 << 31, ..good }));
     assert!(!r.draw_mesh(&MeshDraw { indices: &[0, 2, 4], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { vertices: &QUAD_VERTS[..12], ..good }));
     assert!(!r.draw_mesh(&MeshDraw { opacity: f32::NAN, ..good }));
@@ -1372,4 +1372,81 @@ fn read_target_rect_rejects_zero_extent() {
     let mut out = vec![0u8; 4 * 4 * 4];
     assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 0, &mut out, 16));
     assert!(!r.read_target_rect_top_down(target, 0, 0, 0, 1, &mut out, 16));
+}
+
+#[test]
+fn filtered_atlas_edges_preserve_interior_and_separate_quads() {
+    let (device, queue) = test_device().unwrap();
+    let mut r = Renderer::new(&device, &queue);
+    let tex = r.create_texture(8, 4);
+    let mut pixels = [255, 0, 255, 255].repeat(32);
+    for y in 1..3 {
+        for (x, green) in [(1, 0), (2, 200), (5, 100)] {
+            let offset = (y * 8 + x) * 4;
+            pixels[offset..offset + 4].copy_from_slice(&[0, green, 0, 255]);
+        }
+    }
+    assert!(r.upload_texture(tex, 0, 0, 8, 4, 32, &pixels));
+    let dst = r.create_target(16, 8);
+    let mut verts = Vec::new();
+    for (left, u0, u1) in [(-1.0, 1.0, 3.0), (0.0, 6.0, 5.0)] {
+        for v in QUAD_VERTS.chunks_exact(4) {
+            let t = v[2];
+            verts.extend([left + t, v[1], (u0 + t * (u1 - u0)) / 8.0, 0.25 + v[3] * 0.5]);
+        }
+    }
+    let draw = MeshDraw {
+        target: dst,
+        texture: tex,
+        mask: 0,
+        flags: 1 << 30,
+        blend: 50,
+        opacity: 1.0,
+        modulation: [1.0; 4],
+        uniform_color: [0.0; 4],
+        vertices: &verts,
+        indices: &[0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7],
+        scissor: None,
+    };
+    assert!(r.draw_mesh(&draw));
+    let mut out = [0; 16 * 8 * 4];
+    assert!(r.read_target(dst, &mut out, 64));
+    for row in out.chunks_exact(64) {
+        for (x, pixel) in row.chunks_exact(4).enumerate() {
+            let green = [0, 0, 25, 75, 125, 175, 200, 200].get(x).copied().unwrap_or(100);
+            assert_eq!(pixel, [0, green, 0, 255]);
+        }
+    }
+
+    // A triangle pair shares bounds even with duplicated vertices.
+    assert!(r.clear_target(dst, 0));
+    let mut pair = Vec::new();
+    for index in [0, 1, 2, 1, 2, 3] {
+        pair.extend_from_slice(&verts[index * 4..index * 4 + 4]);
+    }
+    assert!(r.draw_mesh(&MeshDraw {
+        flags: 1 << 29,
+        vertices: &pair,
+        indices: &[0, 1, 2, 3, 4, 5],
+        ..draw
+    }));
+    let mut affine = [0; 16 * 8 * 4];
+    assert!(r.read_target(dst, &mut affine, 64));
+    for (row, expected) in affine.chunks_exact(64).zip(out.chunks_exact(64)) {
+        assert_eq!(&row[..32], &expected[..32]);
+    }
+
+    for uv_mode in [1 << 29, 1 << 30] {
+        assert!(r.clear_target(dst, 0));
+        assert!(r.draw_mesh(&MeshDraw {
+            flags: uv_mode | (1 << 31),
+            ..draw
+        }));
+        let mut nearest = [0; 16 * 8 * 4];
+        assert!(r.read_target(dst, &mut nearest, 64));
+        for pixel in nearest.chunks_exact(4) {
+            assert!(matches!(pixel[1], 0 | 100 | 200));
+            assert_eq!(pixel[3], 255);
+        }
+    }
 }

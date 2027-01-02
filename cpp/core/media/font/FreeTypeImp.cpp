@@ -659,7 +659,7 @@ bool tFreeTypeFace::GetGlyphSizeFromCharcode(tjs_wchar code, tGlyphMetrics& metr
         return false;
 
     // メトリック構造体を作成
-    metrics.CellIncX = FT_PosToInt(FTFace->glyph->metrics.horiAdvance);
+    metrics.CellIncX = FT_PosToInt(FTFace->glyph->advance.x);
     metrics.CellIncY = FT_PosToInt(FTFace->glyph->metrics.vertAdvance);
 
     return true;

@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "FreeTypeFontRasterizer.h"
+#include "TVPSettings.h"
 #include "Platform.h"
 #include "TVPScript.h"
 #include "tjsNativeLayer.h"
@@ -1400,7 +1401,9 @@ void TextRenderBase::clear()
     else if (m_state.valign == kTextRenderAlignmentRight)
     {
         // 从底部开始
-        curr_y = m_boxTop + m_boxHeight - m_state.fontsize;
+        const int height = TVPSettings.font_scale == 1.0 ? m_state.fontsize
+                                                          : TVPFontPixelHeight(m_state.fontsize);
+        curr_y = m_boxTop + m_boxHeight - height;
         m_renderTop = m_boxTop + m_boxHeight;
         m_renderBottom = m_boxTop + m_boxHeight;
     }
@@ -1646,18 +1649,22 @@ std::vector<TextRenderBase::LineMetric> TextRenderBase::collectLineMetrics() con
     std::vector<LineMetric> lines;
     for (const auto& ch : m_characters)
     {
+        // Keep the exported size logical. A layer can draw these characters again.
+        const int pixels = (ch.graph || TVPSettings.font_scale == 1.0)
+                               ? ch.size
+                               : TVPFontPixelHeight(ch.size);
+        const int lineHeight = std::max(pixels, m_state.lineSize);
         if (lines.empty() || lines.back().top != ch.y)
         {
             LineMetric metric;
             metric.top = ch.y;
-            metric.height = std::max(ch.size, m_state.lineSize);
+            metric.height = lineHeight;
             metric.bottom = ch.y + metric.height;
             lines.push_back(metric);
         }
         else
         {
-            lines.back().height = std::max(lines.back().height,
-                                           std::max(ch.size, m_state.lineSize));
+            lines.back().height = std::max(lines.back().height, lineHeight);
             lines.back().bottom = std::max(lines.back().bottom, ch.y + lines.back().height);
         }
     }

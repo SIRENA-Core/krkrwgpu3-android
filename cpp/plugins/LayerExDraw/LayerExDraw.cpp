@@ -1,5 +1,6 @@
 #include "ncbind/ncbind.hpp"
 #include "LayerExDraw.hpp"
+#include "PathGradient.h"
 #include "TVPStorage.h"
 #include "TVPFont.h"
 #include "PlatformFile.h"
@@ -622,6 +623,54 @@ static SoftBrush* createBrush(const tTJSVariant colorOrBrush)
                 if (points.empty())
                     TVPThrowExceptionMessage(TJS_N("must set points"));
 
+                tTJSVariant var;
+                bool hasCenterColor = false;
+                tjs_uint32 centerColor = 0;
+                if (info.checkVariant(TJS_N("centerColor"), var))
+                {
+                    hasCenterColor = true;
+                    centerColor = (tjs_uint32)(tjs_int)var;
+                }
+
+                std::vector<tjs_uint32> surroundColors;
+                if (info.checkVariant(TJS_N("surroundColors"), var))
+                    getColors(var, surroundColors);
+
+                float centerPointXY[2] = { 0.0f, 0.0f };
+                bool hasCenterPoint = false;
+                if (info.checkVariant(TJS_N("centerPoint"), var))
+                {
+                    PointF cp = getPoint(var);
+                    centerPointXY[0] = (float)cp.x;
+                    centerPointXY[1] = (float)cp.y;
+                    hasCenterPoint = true;
+                }
+
+                if (points.size() >= 3 &&
+                    points.size() <= static_cast<size_t>(path_gradient::kMaxPoints))
+                {
+                    std::vector<float> pointXY(points.size() * 2);
+                    for (size_t i = 0; i < points.size(); ++i)
+                    {
+                        pointXY[i * 2] = (float)points[i].x;
+                        pointXY[i * 2 + 1] = (float)points[i].y;
+                    }
+                    double originX = 0.0, originY = 0.0;
+                    plutovg_surface_t* surface = path_gradient::createSurface(
+                        pointXY.data(), (int)points.size(),
+                        surroundColors.empty() ? nullptr : surroundColors.data(),
+                        (int)surroundColors.size(), hasCenterPoint ? centerPointXY : nullptr,
+                        hasCenterColor, centerColor, originX, originY);
+                    if (surface)
+                    {
+                        SoftBrush* brush = new SoftBrush(surface, PLUTOVG_TEXTURE_TYPE_PLAIN);
+                        plutovg_matrix_init_translate(&brush->texMatrix, originX, originY);
+                        brush->hasTexMatrix = true;
+                        return brush;
+                    }
+                }
+
+                // Degenerate input fallback: single-color radial gradient.
                 auto* gd = new SoftBrush::GradientData();
                 gd->isLinear = false;
                 gd->spread = PLUTOVG_SPREAD_METHOD_PAD;
@@ -634,25 +683,19 @@ static SoftBrush* createBrush(const tTJSVariant colorOrBrush)
                 gd->fy = gd->cy;
                 gd->fr = 0;
 
-                tTJSVariant var;
-                if (info.checkVariant(TJS_N("centerColor"), var))
+                if (hasCenterColor)
                 {
                     plutovg_gradient_stop_t stop;
                     stop.offset = 0.0f;
-                    plutovg_color_init_argb32(&stop.color, (tjs_uint32)(tjs_int)var);
+                    plutovg_color_init_argb32(&stop.color, centerColor);
                     gd->stops.push_back(stop);
                 }
-                if (info.checkVariant(TJS_N("surroundColors"), var))
+                if (!surroundColors.empty())
                 {
-                    std::vector<tjs_uint32> colors;
-                    getColors(var, colors);
-                    if (!colors.empty())
-                    {
-                        plutovg_gradient_stop_t stop;
-                        stop.offset = 1.0f;
-                        plutovg_color_init_argb32(&stop.color, colors[0]);
-                        gd->stops.push_back(stop);
-                    }
+                    plutovg_gradient_stop_t stop;
+                    stop.offset = 1.0f;
+                    plutovg_color_init_argb32(&stop.color, surroundColors[0]);
+                    gd->stops.push_back(stop);
                 }
                 return new SoftBrush(gd);
             }
